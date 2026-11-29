@@ -125,16 +125,18 @@ class HLGHead(Head):
             bin_probs = cdf_evals[1:] - cdf_evals[:-1]
             return bin_probs / z
 
-        target_probs = jax.vmap(f)(target)
         pred_actions = self.decode(logits)
 
         if actions is None:
             logits = logits.squeeze(1)
             pred = pred_actions.squeeze(1)
         else:
-            logits = jnp.take_along_axis(logits, actions[:, jnp.newaxis], axis=1).squeeze(1)
-            pred = jnp.take_along_axis(pred_actions, actions[:, jnp.newaxis], axis=1).squeeze(1)
+            actions = actions.reshape(logits.shape[0])
+            target = target.reshape(logits.shape[0])
+            logits = jnp.take_along_axis(logits, actions[:, None, None], axis=1).squeeze(1)
+            pred = jnp.take_along_axis(pred_actions, actions[:, None], axis=1).squeeze(1)
 
+        target_probs = jax.vmap(f)(target)
         sce = optax.softmax_cross_entropy(logits, target_probs)
         diff = target - pred
         log_infos = (

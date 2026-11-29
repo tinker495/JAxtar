@@ -48,11 +48,16 @@ class ResMLPSpec(BackboneBase):
     @classmethod
     def _registered(cls, value: str, info) -> str:
         registry = {
-            "norm_fn": NORM_FN_REGISTRY,
+            "norm_fn": [name for name in NORM_FN_REGISTRY if name != "instance"],
             "activation": ACTIVATION_FN_REGISTRY,
             "resblock_fn": RESBLOCK_REGISTRY,
         }[info.field_name]
         if value not in registry:
+            if info.field_name == "norm_fn" and value == "instance":
+                raise ValueError(
+                    "ResMLP has no spatial axes for instance normalization. "
+                    "Use norm_fn='layer' to normalize the feature axis."
+                )
             raise ValueError(f"unknown {info.field_name} '{value}'; choose from {list(registry)}")
         return value
 
