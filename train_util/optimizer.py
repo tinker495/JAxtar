@@ -1,6 +1,7 @@
 from typing import Any, Optional
 
 import jax
+import jax.numpy as jnp
 import optax
 
 PyTree = Any
@@ -54,6 +55,11 @@ OPTIMIZERS = {
     "prodigy": optax.contrib.prodigy,
     "lamb_adam": optax.lamb,
 }
+
+
+def init_optimizer_state(tx: optax.GradientTransformation, params: PyTree) -> optax.OptState:
+    # Prodigy retains its initial parameters, which must outlive updates to donated weights.
+    return tx.init(jax.tree.map(jnp.copy, params))
 
 
 def setup_optimizer(
@@ -128,7 +134,7 @@ def setup_optimizer(
         return scaler
 
     optimizer = optax.inject_hyperparams(optimizer_fn)(lr_schedule)
-    opt_state = optimizer.init(params)
+    opt_state = init_optimizer_state(optimizer, params)
 
     # test get eval params
     eval_params = get_eval_params(opt_state, params)
