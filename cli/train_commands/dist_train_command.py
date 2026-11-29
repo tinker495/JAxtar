@@ -20,7 +20,7 @@ from qfunction.neuralq.neuralq_base import NeuralQFunctionBase
 from qfunction.neuralq.target_dataset_builder import get_qfunction_dataset_builder
 from train_util.distance_train_builder import distance_train_builder
 from train_util.distance_train_builder import target_online_gap as _target_online_gap
-from train_util.optimizer import get_learning_rate
+from train_util.optimizer import get_learning_rate, init_optimizer_state
 from train_util.train_logs import TrainLogInfo
 from train_util.train_state import hard_update_target, soft_update_target
 
@@ -241,8 +241,7 @@ def _run_distance_training(
 
     print("warming up dataset + train function")
     dataset_key, train_key = jax.random.split(jax.random.PRNGKey(0))
-    warmup_dataset = get_datasets(state, dataset_key, 0)
-    compile_with_example(train_fn, train_key, warmup_dataset, state)
+    compile_with_example(train_fn, train_key, get_datasets(state, dataset_key, 0), state)
 
     eval_interval = steps
     if train_options.eval_count > 0:
@@ -267,6 +266,7 @@ def _run_distance_training(
         dataset = get_datasets(state, subkey, i)
         target = dataset["distance"]
         state, loss, log_infos, diagnostics = train_fn(key, dataset, state)
+        del dataset
         log_info_leaves = jax.tree_util.tree_leaves(
             log_infos, is_leaf=lambda value: isinstance(value, TrainLogInfo)
         )
@@ -311,7 +311,7 @@ def _run_distance_training(
 
         target_updated = False
         if train_options.use_soft_update:
-            state = soft_update_target(state, soft_update_tau)
+            state = soft_update_target(state, soft_update_tau, donate=n_devices == 1)
             target_updated = True
         elif _should_update_hard_target(
             iteration=i,
@@ -321,9 +321,9 @@ def _run_distance_training(
             loss=loss,
             loss_threshold=train_options.loss_threshold,
         ):
-            state = hard_update_target(state)
+            state = hard_update_target(state, donate=n_devices == 1)
             if train_options.opt_state_reset:
-                state = state.replace(opt_state=optimizer.init(state.params))
+                state = state.replace(opt_state=init_optimizer_state(optimizer, state.params))
             last_update_iteration = i
             target_updated = True
         # Warm the diagnostic on iteration zero; unchanged targets reuse the existing gap.
@@ -338,7 +338,7 @@ def _run_distance_training(
         )
 
         if train_options.eval_count > 0 and i % eval_interval == 0 and i != 0:
-            search_model.params = state.get_full_eval_params()
+            search_model.params = jax.tree.map(jnp.copy, state.get_full_eval_params())
             backup_path = os.path.join(logger.log_dir, f"{save_prefix}_{i}.pkl")
             search_model.save_model(path=backup_path)
             if eval_options.num_eval > 0:

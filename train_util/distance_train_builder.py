@@ -70,7 +70,7 @@ def distance_train_builder(
     loss_args: dict[str, Any] | None = None,
     replay_ratio: int = 1,
 ):
-    """Build the shared train loop for heuristic and Q-function distance models."""
+    """Build a train step. Single-device calls consume the supplied training state."""
     train_loss = build_distance_train_loss(
         model, preproc_fn, loss_type, loss_args, n_devices=n_devices
     )
@@ -199,4 +199,4 @@ def distance_train_builder(
 
         return pmap_train
 
-    return jax.jit(train)
+    return jax.jit(train, donate_argnums=(2,))
