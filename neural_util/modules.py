@@ -466,7 +466,12 @@ _ROW_INDEPENDENT_ACTIVATION_FNS = (
     ACTIVATION_FN_REGISTRY["tanh"],
     ACTIVATION_FN_REGISTRY["relu6"],
 )
-_ROW_INDEPENDENT_RESBLOCK_FNS = (ResBlock, PreActivationResBlock, DeltaResBlock, KeelResBlock)
+_ROW_INDEPENDENT_RESBLOCK_FNS = (
+    ResBlock,
+    PreActivationResBlock,
+    DeltaResBlock,
+    KeelResBlock,
+)
 
 
 def is_row_independent_mlp(norm_fn: object, activation: object, resblock_fn: object) -> bool:

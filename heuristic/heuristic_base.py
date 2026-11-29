@@ -50,7 +50,9 @@ class Heuristic(ABC):
         return solve_config
 
     def batched_distance(
-        self, heuristic_parameters: Union[Puzzle.SolveConfig, Any], current: Puzzle.State
+        self,
+        heuristic_parameters: Union[Puzzle.SolveConfig, Any],
+        current: Puzzle.State,
     ) -> chex.Array:
         """
         This function should return the distance between the state and the target.
@@ -69,7 +71,10 @@ class Heuristic(ABC):
 
     @abstractmethod
     def distance(
-        self, heuristic_parameters: Union[Puzzle.SolveConfig, Any], current: Puzzle.State, /
+        self,
+        heuristic_parameters: Union[Puzzle.SolveConfig, Any],
+        current: Puzzle.State,
+        /,
     ) -> float | jax.Array:
         """
         This function should return the distance between the state and the target.

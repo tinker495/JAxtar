@@ -2,11 +2,11 @@
 
 A blueprint describes a neural heuristic or Q-function as three validated parts:
 
--   `encoder`: maps a `(solve_config, state)` pair to a network input row (`rubikscube_onehot`, `slidepuzzle_onehot`, `slidepuzzle_conv`, `lightsout_flat`, `lightsout_conv`, `pancake_onehot`, `sokoban_onehot`, `world_model_latent`). Goal-capable encoders (`rubikscube_onehot`, `slidepuzzle_onehot`, `lightsout_flat`, `pancake_onehot`) include the goal only when `goal: random`. Fixed encoders (`slidepuzzle_conv`, `lightsout_conv`, `sokoban_onehot`, `world_model_latent`) always encode both state and goal and expose no `goal` field.
--   `backbone`: the network body (`resmlp`, `conv_res`) and its hyperparameters.
+-   `encoder`: maps a `(solve_config, state)` pair to a network input row (`rubikscube_onehot`, `rubikscube_tokens`, `slidepuzzle_onehot`, `slidepuzzle_conv`, `lightsout_flat`, `lightsout_conv`, `pancake_onehot`, `sokoban_onehot`, `world_model_latent`). Goal-capable encoders (`rubikscube_onehot`, `rubikscube_tokens`, `slidepuzzle_onehot`, `lightsout_flat`, `pancake_onehot`) include the goal only when `goal: random`. Fixed encoders (`slidepuzzle_conv`, `lightsout_conv`, `sokoban_onehot`, `world_model_latent`) always encode both state and goal and expose no `goal` field.
+-   `backbone`: the network body (`resmlp`, `swiglu_resmlp`, `token_gmlp`, `conv_res`) and its hyperparameters.
 -   `head`: `scalar` regression or `hlg` (histogram loss with Gaussian targets over distance bins).
 
-Blueprints are validated by Pydantic in `neural_util/blueprint.py`. Unknown fields fail, and an encoder whose `input_kind` (`flat` or `grid`) does not match the backbone fails. Building or loading a model also rejects pairing a `goal: fixed` encoder (`is_fixed=True`) with a goal-sampling puzzle (`Puzzle.fixed_target=False`), or requesting AQT quantization on a non-quantizable backbone (`conv_res`). Whether a network acts as a heuristic or Q-function is determined by the command (`role`: `"heuristic"` or `"qfunction"`).
+Blueprints are validated by Pydantic in `neural_util/blueprint.py`. Unknown fields fail, and an encoder whose `input_kind` (`flat`, `tokens`, or `grid`) does not match the backbone fails. Building or loading a model also rejects pairing a `goal: fixed` encoder (`is_fixed=True`) with a goal-sampling puzzle (`Puzzle.fixed_target=False`), or requesting AQT quantization on a non-quantizable backbone (`conv_res`). Whether a network acts as a heuristic or Q-function is determined by the command (`role`: `"heuristic"` or `"qfunction"`).
 
 `resmlp` uses `activation: swish` by default.
 
@@ -15,11 +15,11 @@ Blueprints are validated by Pydantic in `neural_util/blueprint.py`. Unknown fiel
 Built-in presets live in `neural_util/blueprints/<family>/<name>.yaml`:
 
 ```yaml
-# neural_util/blueprints/rubikscube/resmlp.yaml
+# neural_util/blueprints/rubikscube/token-gmlp.yaml
 encoder:
-  kind: rubikscube_onehot
+  kind: rubikscube_tokens
 backbone:
-  kind: resmlp
+  kind: token_gmlp
 head:
   kind: scalar
 ```
@@ -40,11 +40,10 @@ When a child preset or dotlist override changes a component's `kind`, that compo
 
 ## Training (`-bp`, `-bo`, `--checkpoint`)
 
-Fresh training builds `float32` weights from `-bp` (preset name or YAML path), falling back to the puzzle's `default_blueprint` in `config/puzzle_registry.py` when `-bp` is omitted:
+Fresh training builds `float32` weights from `-bp` (preset name or YAML path), falling back to the puzzle's `default_blueprint` in `config/puzzle_registry.py` when `-bp` is omitted. For a fixed-goal 3×3 Rubik's Cube, `swiglu` and `token-gmlp` each have about 14.5M parameters (matching the default ResMLP); select `swiglu-4m` or `token-gmlp-4m` for the 4M models.
 
 ```bash
-uv run jaxtar distance-train heuristic -p rubikscube -bp rubikscube/resmlp-4m \
-  -bo backbone.hidden_dim=512 -bo head.kind=hlg
+uv run jaxtar distance-train heuristic -p rubikscube -bp rubikscube/token-gmlp -bo backbone.num_blocks=6
 ```
 
 Repeat `-bo <key=value>` once per override. To warm-start training from an existing local checkpoint in `float32` (with a fresh optimizer and LR schedule, leaving the source file unmodified), pass `--checkpoint`:

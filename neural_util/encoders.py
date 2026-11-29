@@ -12,12 +12,14 @@ from typing import Annotated, Any, ClassVar, Literal
 import chex
 import jax
 import jax.numpy as jnp
+from puxle import Puzzle
 from pydantic import BaseModel, ConfigDict, Field
 
 from neural_util.dtypes import DTYPE
 from neural_util.preprocessing import (
     lightsout_pre_process,
     pancake_pre_process,
+    rubikscube_face_tokens,
     rubikscube_pre_process,
     rubikscube_random_pre_process,
     slidepuzzle_diff_pos,
@@ -25,7 +27,7 @@ from neural_util.preprocessing import (
     slidepuzzle_zero_pos,
 )
 
-InputKind = Literal["flat", "grid"]
+InputKind = Literal["flat", "tokens", "grid"]
 GoalMode = Literal["fixed", "random"]
 
 
@@ -38,6 +40,10 @@ class Encoder(BaseModel):
     @property
     def is_fixed(self) -> bool:
         return False
+
+    def model_kwargs(self, puzzle: Puzzle) -> dict[str, Any]:
+        """Puzzle-derived model fields that are not part of the persisted blueprint."""
+        return {}
 
     @abstractmethod
     def encode(self, puzzle: Any, solve_config: Any, current: Any) -> chex.Array:
@@ -74,6 +80,26 @@ class RubiksCubeOneHotEncoder(_GoalEncoder):
         return rubikscube_random_pre_process(
             one_hot, puzzle.metric, puzzle.size, current_faces, target_faces
         )
+
+
+class RubiksCubeTokenEncoder(_GoalEncoder):
+    input_kind: ClassVar[InputKind] = "tokens"
+    supported_puzzles: ClassVar[tuple[str, ...]] = ("RubiksCube",)
+    kind: Literal["rubikscube_tokens"] = "rubikscube_tokens"
+
+    def model_kwargs(self, puzzle: Puzzle) -> dict[str, Any]:
+        return {"vocab_size": _rubikscube_classes(puzzle)}
+
+    def encode(self, puzzle, solve_config, current) -> chex.Array:
+        current_tokens = rubikscube_face_tokens(
+            puzzle.metric, puzzle.size, current.faces_unpacked.flatten()
+        )
+        if self.is_fixed:
+            return current_tokens
+        target_tokens = rubikscube_face_tokens(
+            puzzle.metric, puzzle.size, solve_config.GoalSpec.faces_unpacked.flatten()
+        )
+        return jnp.concatenate([target_tokens, current_tokens], axis=-1)
 
 
 class SlidePuzzleOneHotEncoder(_GoalEncoder):
@@ -170,6 +196,7 @@ class WorldModelLatentEncoder(Encoder):
 
 EncoderSpec = Annotated[
     RubiksCubeOneHotEncoder
+    | RubiksCubeTokenEncoder
     | SlidePuzzleOneHotEncoder
     | SlidePuzzleConvEncoder
     | LightsOutFlatEncoder
@@ -182,6 +209,7 @@ EncoderSpec = Annotated[
 
 ENCODER_CLASSES_BY_KIND: dict[str, type[Encoder]] = {
     "rubikscube_onehot": RubiksCubeOneHotEncoder,
+    "rubikscube_tokens": RubiksCubeTokenEncoder,
     "slidepuzzle_onehot": SlidePuzzleOneHotEncoder,
     "slidepuzzle_conv": SlidePuzzleConvEncoder,
     "lightsout_flat": LightsOutFlatEncoder,
