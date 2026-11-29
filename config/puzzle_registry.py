@@ -61,28 +61,27 @@ def _rubikscube_checkpoints(
     *,
     legacy_overrides: tuple[str, ...] = (),
 ) -> Dict[str, PretrainedCheckpoint]:
+    # The unsuffixed SwiGLU and Token-gMLP checkpoint files contain the 4M models.
     return {
-        "default": PretrainedCheckpoint(
-            path=f"{params_dir}/{prefix}_{{size}}_v2.pkl",
-            legacy_blueprint="rubikscube/resmlp",
+        alias: PretrainedCheckpoint(
+            path=f"{params_dir}/{prefix}{suffix}_v2.pkl",
+            legacy_blueprint=f"rubikscube/{preset}",
             legacy_overrides=legacy_overrides,
-        ),
-        "4M": PretrainedCheckpoint(
-            path=f"{params_dir}/{prefix}_{{size}}_4M_v2.pkl",
-            legacy_blueprint="rubikscube/resmlp-4m",
-            legacy_overrides=legacy_overrides,
-        ),
-        "hlg": PretrainedCheckpoint(
-            path=f"{params_dir}/{prefix}-hlg_{{size}}_v2.pkl",
-            legacy_blueprint="rubikscube/resmlp-hlg",
-            legacy_overrides=legacy_overrides,
-        ),
+        )
+        for alias, preset, suffix in (
+            ("default", "resmlp", "_{size}"),
+            ("4M", "resmlp-4m", "_{size}_4M"),
+            ("hlg", "resmlp-hlg", "-hlg_{size}"),
+            ("swiglu", "swiglu", "-swiglu_{size}_14.5M"),
+            ("swiglu-4m", "swiglu-4m", "-swiglu_{size}"),
+            ("token-gmlp", "token-gmlp", "-token-gmlp_{size}_14.5M"),
+            ("token-gmlp-4m", "token-gmlp-4m", "-token-gmlp_{size}"),
+        )
     }
 
 
 _H_PARAMS = "heuristic/neuralheuristic/model/params"
 _Q_PARAMS = "qfunction/neuralq/model/params"
-
 puzzle_bundles: Dict[str, PuzzleBundle] = {
     "n-puzzle": PuzzleBundle(
         puzzle=SlidePuzzle,

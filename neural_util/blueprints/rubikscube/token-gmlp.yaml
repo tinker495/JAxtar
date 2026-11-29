@@ -1,0 +1,6 @@
+encoder:
+  kind: rubikscube_tokens
+backbone:
+  kind: token_gmlp
+head:
+  kind: scalar
