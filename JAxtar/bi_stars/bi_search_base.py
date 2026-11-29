@@ -120,7 +120,7 @@ class BiDirectionalSearchResult(Generic[SearchResultT]):
         return self.meeting.total_cost
 
     @property
-    def generated_size(self) -> int:
+    def generated_size(self) -> jax.Array:
         """States generated across both directions.
 
         Forward and backward share one hash table, so it already covers the union of

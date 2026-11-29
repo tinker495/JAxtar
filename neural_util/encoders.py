@@ -72,7 +72,6 @@ class RubiksCubeOneHotEncoder(_GoalEncoder):
         )
 
 
-
 class SlidePuzzleOneHotEncoder(_GoalEncoder):
     kind: Literal["slidepuzzle_onehot"] = "slidepuzzle_onehot"
 

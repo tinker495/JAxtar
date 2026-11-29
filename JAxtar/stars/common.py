@@ -428,7 +428,7 @@ class SearchResult:
         return self.priority_queue.batch_size
 
     @property
-    def generated_size(self) -> int:
+    def generated_size(self) -> jax.Array:
         """Number of states the search generated.
 
         Eager expansion inserts every child into the hash table, so hash usage is the

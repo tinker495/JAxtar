@@ -57,7 +57,6 @@ class ResMLPSpec(BackboneBase):
         return value
 
 
-
 class ConvResSpec(BackboneBase):
     input_kind: ClassVar[InputKind] = "grid"
     quantizable: ClassVar[bool] = False
@@ -74,9 +73,7 @@ class ConvResSpec(BackboneBase):
         return value
 
 
-BackboneSpec = Annotated[
-    ResMLPSpec | ConvResSpec, Field(discriminator="kind")
-]
+BackboneSpec = Annotated[ResMLPSpec | ConvResSpec, Field(discriminator="kind")]
 
 
 class Blueprint(Spec):

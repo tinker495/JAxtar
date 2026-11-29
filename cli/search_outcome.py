@@ -52,16 +52,11 @@ class SearchOutcome:
 
     @property
     def path_dists(self) -> list[float]:
-        return [
-            float(step.dist) if step.dist is not None else np.inf
-            for step in self.path_steps
-        ]
+        return [float(step.dist) if step.dist is not None else np.inf for step in self.path_steps]
 
     @property
     def path_actions(self) -> list[int]:
-        return [
-            int(step.action) for step in self.path_steps[:-1] if step.action is not None
-        ]
+        return [int(step.action) for step in self.path_steps[:-1] if step.action is not None]
 
     @property
     def solution_state(self) -> Any | None:
@@ -97,9 +92,7 @@ def normalise_search_result(
         generated_size=as_int(search_result.generated_size),
         solved_cost=as_float(search_result.solved_cost) if solved else None,
         workload_signature=(
-            extract_xtructure_signature(search_result)
-            if emit_workload_signature
-            else {}
+            extract_xtructure_signature(search_result) if emit_workload_signature else {}
         ),
     )
 
@@ -159,9 +152,7 @@ def apply_benchmark_verification(
     if verification.path_action_strings is not None:
         result_item["path_action_strings"] = verification.path_action_strings
     if verification.benchmark_verification_error is not None:
-        result_item["benchmark_verification_error"] = (
-            verification.benchmark_verification_error
-        )
+        result_item["benchmark_verification_error"] = verification.benchmark_verification_error
     if (
         verification.matches_optimal_path is not None
         or verification.benchmark_verification_error is not None
@@ -189,9 +180,7 @@ def build_evaluation_result_item(
         "path_analysis": None,
         "expansion_analysis": None,
         "path_state_count": len(outcome.path_steps) if outcome.path_steps else None,
-        "path_action_count": (
-            max(0, len(outcome.path_steps) - 1) if outcome.path_steps else None
-        ),
+        "path_action_count": (max(0, len(outcome.path_steps) - 1) if outcome.path_steps else None),
         "matches_optimal_path": None,
         "path_actions": outcome.path_actions if outcome.path_steps else None,
         "path_action_strings": None,
@@ -207,9 +196,7 @@ def build_evaluation_result_item(
     return result_item
 
 
-def attach_expansion_analysis(
-    result_item: dict, search_result: SearchAlgorithmResult
-) -> None:
+def attach_expansion_analysis(result_item: dict, search_result: SearchAlgorithmResult) -> None:
     """Populate ``result_item["expansion_analysis"]`` from the result's Expansion Trace.
 
     Result families without expansion facts return ``None`` from
@@ -296,9 +283,7 @@ def _benchmark_reference_facts(benchmark_sample: Any, run_identifier: int) -> di
             action_val if isinstance(action_val, str) else int(action_val)
             for action_val in optimal_action_sequence
         ]
-        facts["benchmark_optimal_action_count"] = len(
-            facts["benchmark_optimal_action_sequence"]
-        )
+        facts["benchmark_optimal_action_count"] = len(facts["benchmark_optimal_action_sequence"])
     elif optimal_path is not None:
         facts["benchmark_optimal_action_count"] = max(0, len(optimal_path) - 1)
 
