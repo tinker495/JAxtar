@@ -3,14 +3,12 @@ from __future__ import annotations
 from _lazy_imports import lazy_dir, load_lazy_export
 
 __all__ = [
+    "NeuralHeuristic",
     "Heuristic",
     "DotKnotHeuristic",
     "EmptyHeuristic",
     "LightsOutHeuristic",
     "MazeHeuristic",
-    "LightsOutNeuralHeuristic",
-    "RubiksCubeNeuralHeuristic",
-    "SlidePuzzleNeuralHeuristic",
     "PancakeHeuristic",
     "PDDLHeuristic",
     "RubiksCubeHeuristic",
@@ -20,23 +18,12 @@ __all__ = [
 ]
 
 _EXPORTS = {
+    "NeuralHeuristic": ("heuristic.neuralheuristic", "NeuralHeuristic"),
     "Heuristic": ("heuristic.heuristic_base", "Heuristic"),
     "DotKnotHeuristic": ("heuristic.dotknot_heuristic", "DotKnotHeuristic"),
     "EmptyHeuristic": ("heuristic.empty_heuristic", "EmptyHeuristic"),
     "LightsOutHeuristic": ("heuristic.lightsout_heuristic", "LightsOutHeuristic"),
     "MazeHeuristic": ("heuristic.maze_heuristic", "MazeHeuristic"),
-    "LightsOutNeuralHeuristic": (
-        "heuristic.neuralheuristic",
-        "LightsOutNeuralHeuristic",
-    ),
-    "RubiksCubeNeuralHeuristic": (
-        "heuristic.neuralheuristic",
-        "RubiksCubeNeuralHeuristic",
-    ),
-    "SlidePuzzleNeuralHeuristic": (
-        "heuristic.neuralheuristic",
-        "SlidePuzzleNeuralHeuristic",
-    ),
     "PancakeHeuristic": ("heuristic.pancake_heuristic", "PancakeHeuristic"),
     "PDDLHeuristic": ("heuristic.pddl_heuristic", "PDDLHeuristic"),
     "RubiksCubeHeuristic": ("heuristic.rubikscube_heuristic", "RubiksCubeHeuristic"),

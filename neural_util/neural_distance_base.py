@@ -1,17 +1,22 @@
 import pickle
-from abc import ABC, abstractmethod
 from typing import Any
 
 import chex
 import jax
 import jax.numpy as jnp
 import numpy as np
-from puxle import Puzzle
+from puxle import Puzzle, PuzzleMetadata
 
-from neural_util.aqt_utils import convert_to_serving
-from neural_util.basemodel import DistanceHLGModel, DistanceModel, ResMLPModel
+from neural_util.aqt_utils import convert_to_serving, get_aqt_cfg
+from neural_util.basemodel import ResMLPModel
+from neural_util.blueprint import (
+    Blueprint,
+    ConvResSpec,
+    ResMLPSpec,
+    blueprint_from_metadata,
+)
+from neural_util.conv_models import ConvResModel
 from neural_util.dtypes import INFERENCE_PARAM_DTYPE, PARAM_DTYPE
-from neural_util.nn_metadata import resolve_model_kwargs
 from neural_util.param_manager import (
     align_params_dtype,
     load_params_with_metadata,
@@ -20,53 +25,71 @@ from neural_util.param_manager import (
 )
 from neural_util.util import download_model, is_model_downloaded, resolve_model_path
 
+_MODEL_CLASSES = {
+    ResMLPSpec: ResMLPModel,
+    ConvResSpec: ConvResModel,
+}
 
-class NeuralDistanceBase(ABC):
+
+class NeuralDistanceBase:
+    """Builds a distance network from a blueprint and owns its parameters and checkpoint."""
+
     load_error_name = "NeuralDistance"
 
     def __init__(
         self,
         puzzle: Puzzle,
-        model: DistanceModel | DistanceHLGModel = ResMLPModel,
-        init_params: bool = True,
+        blueprint: Blueprint,
         path: str | None = None,
-        **kwargs,
+        init_params: bool = True,
+        aqt_cfg: str | None = None,
     ):
         self.puzzle = puzzle
-        self._configure_puzzle(puzzle)
         self.path = resolve_model_path(path) if path is not None else None
         self.metadata = {}
-        self.nn_args_metadata = {}
         self._preloaded_params = None
-
-        saved_metadata = {}
         if self.path is not None and not init_params:
-            saved_metadata = self._preload_metadata()
-
-        resolved_kwargs, nn_args = resolve_model_kwargs(kwargs, saved_metadata.get("nn_args"))
-        self.nn_args_metadata = nn_args
-        self.aqt_cfg = kwargs.get("aqt_cfg")
-        self.model_cls = model
-        self.model_kwargs = self._model_kwargs(resolved_kwargs)
-        self.model = self._build_model(model, resolved_kwargs)
-
-        self.metadata = saved_metadata or {}
-        self.metadata["nn_args"] = self.nn_args_metadata
+            self.metadata = self._preload_metadata()
+            saved_puzzle = self.metadata.get("puzzle")
+            if saved_puzzle is not None:
+                trained_on = PuzzleMetadata.from_dict(saved_puzzle)
+                current = puzzle.export_metadata()
+                if trained_on != current:
+                    raise ValueError(
+                        f"{self.path} was trained on {trained_on.to_dict()}, "
+                        f"not on {current.to_dict()}"
+                    )
+            # The checkpoint's own blueprint describes its weights; the request only fills gaps
+            # in checkpoints written before blueprints existed.
+            blueprint = blueprint_from_metadata(self.metadata, blueprint)
+        if blueprint.encoder.is_fixed and not puzzle.fixed_target:
+            raise ValueError(
+                f"encoder '{blueprint.encoder.kind}' omits the goal (goal: fixed) but "
+                f"{type(puzzle).__name__} samples goals; set encoder.goal=random"
+            )
+        if aqt_cfg is not None and not blueprint.backbone.quantizable:
+            raise ValueError(f"backbone '{blueprint.backbone.kind}' does not support AQT.")
+        self.blueprint = blueprint
+        self.is_fixed = blueprint.encoder.is_fixed
+        self.aqt_cfg = aqt_cfg
+        self.model_cls = _MODEL_CLASSES[type(blueprint.backbone)]
+        self.model_kwargs = {
+            "cfg": blueprint.backbone,
+            "head": blueprint.head,
+            "action_size": self._action_size(puzzle),
+            "aqt_cfg": get_aqt_cfg(aqt_cfg),
+        }
+        self.model = self.model_cls(**self.model_kwargs)
         if self.path is not None and not init_params:
             self.params = self.load_model()
         else:
             self.params = self.get_new_params()
 
-    def _configure_puzzle(self, puzzle: Puzzle) -> None:
-        pass
-
-    def _model_kwargs(self, resolved_kwargs: dict[str, Any]) -> dict[str, Any]:
-        return resolved_kwargs
-
-    def _build_model(self, model, resolved_kwargs: dict[str, Any]):
-        return model(**resolved_kwargs)
+    def _action_size(self, puzzle: Puzzle) -> int:
+        return 1
 
     def get_new_params(self):
+
         return self.model.init(
             jax.random.PRNGKey(np.random.randint(0, 2**32 - 1)),
             self._sample_input(),
@@ -88,7 +111,6 @@ class NeuralDistanceBase(ABC):
                 self.path = resolved_path
             assert params is not None, f"Failed to load parameters from {self.path}"
             self.metadata = metadata or {}
-            self.metadata["nn_args"] = self.nn_args_metadata
 
             params = align_params_dtype(params, PARAM_DTYPE)
             params = merge_params(self.get_new_params(), params)
@@ -134,9 +156,15 @@ class NeuralDistanceBase(ABC):
         path = path or self.path
         if metadata is None:
             metadata = {}
-        combined_metadata = {**self.metadata, **metadata}
-        combined_metadata["puzzle_type"] = str(type(self.puzzle))
-        combined_metadata["nn_args"] = self.nn_args_metadata
+        combined_metadata = {
+            **self.metadata,
+            **metadata,
+            "puzzle": self.puzzle.export_metadata().to_dict(),
+            "blueprint": self.blueprint.model_dump(mode="json"),
+        }
+        # Superseded by ``blueprint`` and ``puzzle`` once the checkpoint is written again.
+        combined_metadata.pop("nn_args", None)
+        combined_metadata.pop("puzzle_type", None)
         save_params_with_metadata(path, self.params, combined_metadata)
         self.metadata = combined_metadata
 
@@ -170,9 +198,8 @@ class NeuralDistanceBase(ABC):
         dummy_current = self.puzzle.State.default()
         return jnp.expand_dims(self.pre_process(dummy_solve_config, dummy_current), axis=0)
 
-    @abstractmethod
     def pre_process(self, solve_config: Puzzle.SolveConfig, current: Puzzle.State) -> chex.Array:
-        pass
+        return self.blueprint.encoder.encode(self.puzzle, solve_config, current)
 
     def post_process(self, x: jax.Array) -> jax.Array:
         return x

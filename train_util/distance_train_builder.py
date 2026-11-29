@@ -10,7 +10,7 @@ import jax
 import jax.numpy as jnp
 import optax
 
-from neural_util.basemodel import DistanceHLGModel, DistanceModel
+from neural_util.basemodel import DistanceModel
 from train_util.optimizer import get_eval_params
 from train_util.sampling import minibatch_datasets
 from train_util.train_state import TrainStateExtended
@@ -61,7 +61,7 @@ def target_online_gap(state: TrainStateExtended) -> chex.Array:
 def distance_train_builder(
     *,
     minibatch_size: int,
-    model: DistanceModel | DistanceHLGModel,
+    model: DistanceModel,
     optimizer: optax.GradientTransformation,
     preproc_fn: Callable,
     target_keys: tuple[str, ...],

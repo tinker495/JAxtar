@@ -36,41 +36,11 @@ from heuristic import (
     SokobanHeuristic,
     TSPHeuristic,
 )
-from heuristic.neuralheuristic import (
-    LightsOutConvNeuralHeuristic,
-    LightsOutNeuralHeuristic,
-    LightsOutRandomNeuralHeuristic,
-    PancakeNeuralHeuristic,
-    RubiksCubeHLGNeuralHeuristic,
-    RubiksCubeNeuralHeuristic,
-    RubiksCubeRandomHLGNeuralHeuristic,
-    RubiksCubeRandomNeuralHeuristic,
-    SlidePuzzleConvNeuralHeuristic,
-    SlidePuzzleNeuralHeuristic,
-    SlidePuzzleRandomNeuralHeuristic,
-    SokobanNeuralHeuristic,
-    WorldModelNeuralHeuristic,
-)
 from qfunction.q_base import QFromHeuristic
-from qfunction.neuralq import (
-    LightsOutConvNeuralQ,
-    LightsOutNeuralQ,
-    LightsOutRandomNeuralQ,
-    PancakeNeuralQ,
-    RubiksCubeHLGNeuralQ,
-    RubiksCubeNeuralQ,
-    RubiksCubeRandomHLGNeuralQ,
-    RubiksCubeRandomNeuralQ,
-    SlidePuzzleConvNeuralQ,
-    SlidePuzzleNeuralQ,
-    SlidePuzzleRandomNeuralQ,
-    SokobanNeuralQ,
-    WorldModelNeuralQ,
-)
 
 from .pydantic_models import (
     EvalOptions,
-    NeuralCallableConfig,
+    NeuralModelConfig,
     PuzzleBundle,
     PuzzleConfig,
     SearchOptions,
@@ -93,22 +63,22 @@ puzzle_bundles: Dict[str, PuzzleBundle] = {
         heuristic=SlidePuzzleHeuristic,
         q_function=_q_from_heuristic(SlidePuzzleHeuristic),
         heuristic_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=SlidePuzzleNeuralHeuristic,
+            "default": NeuralModelConfig(
+                blueprint="slidepuzzle/resmlp",
                 param_path="heuristic/neuralheuristic/model/params/n-puzzle_{size}_v2.pkl",
             ),
-            "conv": NeuralCallableConfig(
-                callable=SlidePuzzleConvNeuralHeuristic,
+            "conv": NeuralModelConfig(
+                blueprint="slidepuzzle/conv",
                 param_path="heuristic/neuralheuristic/model/params/n-puzzle-conv_{size}_v2.pkl",
             ),
         },
         q_function_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=SlidePuzzleNeuralQ,
+            "default": NeuralModelConfig(
+                blueprint="slidepuzzle/resmlp",
                 param_path="qfunction/neuralq/model/params/n-puzzle_{size}_v2.pkl",
             ),
-            "conv": NeuralCallableConfig(
-                callable=SlidePuzzleConvNeuralQ,
+            "conv": NeuralModelConfig(
+                blueprint="slidepuzzle/conv",
                 param_path="qfunction/neuralq/model/params/n-puzzle-conv_{size}_v2.pkl",
             ),
         },
@@ -120,22 +90,24 @@ puzzle_bundles: Dict[str, PuzzleBundle] = {
         heuristic=SlidePuzzleHeuristic,
         q_function=_q_from_heuristic(SlidePuzzleHeuristic),
         heuristic_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=SlidePuzzleRandomNeuralHeuristic,
+            "default": NeuralModelConfig(
+                blueprint="slidepuzzle/resmlp",
+                overrides=("encoder.goal=random",),
                 param_path="heuristic/neuralheuristic/model/params/n-puzzle-random_{size}_v2.pkl",
             ),
-            "conv": NeuralCallableConfig(
-                callable=SlidePuzzleConvNeuralHeuristic,
+            "conv": NeuralModelConfig(
+                blueprint="slidepuzzle/conv",
                 param_path="heuristic/neuralheuristic/model/params/n-puzzle-conv_{size}_v2.pkl",
             ),
         },
         q_function_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=SlidePuzzleRandomNeuralQ,
+            "default": NeuralModelConfig(
+                blueprint="slidepuzzle/resmlp",
+                overrides=("encoder.goal=random",),
                 param_path="qfunction/neuralq/model/params/n-puzzle-random_{size}_v2.pkl",
             ),
-            "conv": NeuralCallableConfig(
-                callable=SlidePuzzleConvNeuralQ,
+            "conv": NeuralModelConfig(
+                blueprint="slidepuzzle/conv",
                 param_path="qfunction/neuralq/model/params/n-puzzle-conv_{size}_v2.pkl",
             ),
         },
@@ -146,22 +118,23 @@ puzzle_bundles: Dict[str, PuzzleBundle] = {
         heuristic=LightsOutHeuristic,
         q_function=_q_from_heuristic(LightsOutHeuristic),
         heuristic_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=LightsOutNeuralHeuristic,
+            "default": NeuralModelConfig(
+                blueprint="lightsout/resmlp",
                 param_path="heuristic/neuralheuristic/model/params/lightsout_{size}_v2.pkl",
             ),
-            "conv": NeuralCallableConfig(
-                callable=LightsOutConvNeuralHeuristic,
+            "conv": NeuralModelConfig(
+                blueprint="lightsout/conv",
                 param_path="heuristic/neuralheuristic/model/params/lightsout-conv_{size}_v2.pkl",
             ),
         },
         q_function_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=LightsOutNeuralQ,
+            "default": NeuralModelConfig(
+                blueprint="lightsout/resmlp",
                 param_path="qfunction/neuralq/model/params/lightsout_{size}_v2.pkl",
             ),
-            "conv": NeuralCallableConfig(
-                callable=LightsOutConvNeuralQ,
+            "conv": NeuralModelConfig(
+                blueprint="lightsout/conv",
+                overrides=("backbone.dense_dim=1024",),
                 param_path="qfunction/neuralq/model/params/lightsout-conv_{size}_v2.pkl",
             ),
         },
@@ -187,14 +160,16 @@ puzzle_bundles: Dict[str, PuzzleBundle] = {
         heuristic=LightsOutHeuristic,
         q_function=_q_from_heuristic(LightsOutHeuristic),
         heuristic_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=LightsOutRandomNeuralHeuristic,
+            "default": NeuralModelConfig(
+                blueprint="lightsout/resmlp",
+                overrides=("encoder.goal=random",),
                 param_path="heuristic/neuralheuristic/model/params/lightsout-random_{size}_v2.pkl",
             ),
         },
         q_function_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=LightsOutRandomNeuralQ,
+            "default": NeuralModelConfig(
+                blueprint="lightsout/resmlp",
+                overrides=("encoder.goal=random",),
                 param_path="qfunction/neuralq/model/params/lightsout-random_{size}_v2.pkl",
             ),
         },
@@ -206,30 +181,30 @@ puzzle_bundles: Dict[str, PuzzleBundle] = {
         heuristic=RubiksCubeHeuristic,
         q_function=_q_from_heuristic(RubiksCubeHeuristic),
         heuristic_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=RubiksCubeNeuralHeuristic,
+            "default": NeuralModelConfig(
+                blueprint="rubikscube/resmlp",
                 param_path="heuristic/neuralheuristic/model/params/rubikscube_{size}_v2.pkl",
             ),
-            "4M": NeuralCallableConfig(
-                callable=RubiksCubeNeuralHeuristic,
+            "4M": NeuralModelConfig(
+                blueprint="rubikscube/resmlp-4m",
                 param_path="heuristic/neuralheuristic/model/params/rubikscube_{size}_4M_v2.pkl",
             ),
-            "hlg": NeuralCallableConfig(
-                callable=RubiksCubeHLGNeuralHeuristic,
+            "hlg": NeuralModelConfig(
+                blueprint="rubikscube/resmlp-hlg",
                 param_path="heuristic/neuralheuristic/model/params/rubikscube-hlg_{size}_v2.pkl",
             ),
         },
         q_function_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=RubiksCubeNeuralQ,
+            "default": NeuralModelConfig(
+                blueprint="rubikscube/resmlp",
                 param_path="qfunction/neuralq/model/params/rubikscube_{size}_v2.pkl",
             ),
-            "4M": NeuralCallableConfig(
-                callable=RubiksCubeNeuralQ,
+            "4M": NeuralModelConfig(
+                blueprint="rubikscube/resmlp-4m",
                 param_path="qfunction/neuralq/model/params/rubikscube_{size}_4M_v2.pkl",
             ),
-            "hlg": NeuralCallableConfig(
-                callable=RubiksCubeHLGNeuralQ,
+            "hlg": NeuralModelConfig(
+                blueprint="rubikscube/resmlp-hlg",
                 param_path="qfunction/neuralq/model/params/rubikscube-hlg_{size}_v2.pkl",
             ),
         },
@@ -241,30 +216,36 @@ puzzle_bundles: Dict[str, PuzzleBundle] = {
         heuristic=RubiksCubeHeuristic,
         q_function=_q_from_heuristic(RubiksCubeHeuristic),
         heuristic_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=RubiksCubeRandomNeuralHeuristic,
+            "default": NeuralModelConfig(
+                blueprint="rubikscube/resmlp",
+                overrides=("encoder.goal=random",),
                 param_path="heuristic/neuralheuristic/model/params/rubikscube-random_{size}_v2.pkl",
             ),
-            "4M": NeuralCallableConfig(
-                callable=RubiksCubeRandomNeuralHeuristic,
+            "4M": NeuralModelConfig(
+                blueprint="rubikscube/resmlp-4m",
+                overrides=("encoder.goal=random",),
                 param_path="heuristic/neuralheuristic/model/params/rubikscube-random_{size}_4M_v2.pkl",
             ),
-            "hlg": NeuralCallableConfig(
-                callable=RubiksCubeRandomHLGNeuralHeuristic,
+            "hlg": NeuralModelConfig(
+                blueprint="rubikscube/resmlp-hlg",
+                overrides=("encoder.goal=random",),
                 param_path="heuristic/neuralheuristic/model/params/rubikscube-random-hlg_{size}_v2.pkl",
             ),
         },
         q_function_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=RubiksCubeRandomNeuralQ,
+            "default": NeuralModelConfig(
+                blueprint="rubikscube/resmlp",
+                overrides=("encoder.goal=random",),
                 param_path="qfunction/neuralq/model/params/rubikscube-random_{size}_v2.pkl",
             ),
-            "4M": NeuralCallableConfig(
-                callable=RubiksCubeRandomNeuralQ,
+            "4M": NeuralModelConfig(
+                blueprint="rubikscube/resmlp-4m",
+                overrides=("encoder.goal=random",),
                 param_path="qfunction/neuralq/model/params/rubikscube-random_{size}_4M_v2.pkl",
             ),
-            "hlg": NeuralCallableConfig(
-                callable=RubiksCubeRandomHLGNeuralQ,
+            "hlg": NeuralModelConfig(
+                blueprint="rubikscube/resmlp-hlg",
+                overrides=("encoder.goal=random",),
                 param_path="qfunction/neuralq/model/params/rubikscube-random-hlg_{size}_v2.pkl",
             ),
         },
@@ -278,30 +259,30 @@ puzzle_bundles: Dict[str, PuzzleBundle] = {
         heuristic=RubiksCubeHeuristic,
         q_function=_q_from_heuristic(RubiksCubeHeuristic),
         heuristic_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=RubiksCubeNeuralHeuristic,
+            "default": NeuralModelConfig(
+                blueprint="rubikscube/resmlp",
                 param_path="heuristic/neuralheuristic/model/params/rubikscube-uqtm_{size}_v2.pkl",
             ),
-            "4M": NeuralCallableConfig(
-                callable=RubiksCubeNeuralHeuristic,
+            "4M": NeuralModelConfig(
+                blueprint="rubikscube/resmlp-4m",
                 param_path="heuristic/neuralheuristic/model/params/rubikscube-uqtm_{size}_4M_v2.pkl",
             ),
-            "hlg": NeuralCallableConfig(
-                callable=RubiksCubeHLGNeuralHeuristic,
+            "hlg": NeuralModelConfig(
+                blueprint="rubikscube/resmlp-hlg",
                 param_path="heuristic/neuralheuristic/model/params/rubikscube-uqtm-hlg_{size}_v2.pkl",
             ),
         },
         q_function_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=RubiksCubeNeuralQ,
+            "default": NeuralModelConfig(
+                blueprint="rubikscube/resmlp",
                 param_path="qfunction/neuralq/model/params/rubikscube-uqtm_{size}_v2.pkl",
             ),
-            "4M": NeuralCallableConfig(
-                callable=RubiksCubeNeuralQ,
+            "4M": NeuralModelConfig(
+                blueprint="rubikscube/resmlp-4m",
                 param_path="qfunction/neuralq/model/params/rubikscube-uqtm_{size}_4M_v2.pkl",
             ),
-            "hlg": NeuralCallableConfig(
-                callable=RubiksCubeHLGNeuralQ,
+            "hlg": NeuralModelConfig(
+                blueprint="rubikscube/resmlp-hlg",
                 param_path="qfunction/neuralq/model/params/rubikscube-uqtm-hlg_{size}_v2.pkl",
             ),
         },
@@ -316,30 +297,36 @@ puzzle_bundles: Dict[str, PuzzleBundle] = {
         heuristic=RubiksCubeHeuristic,
         q_function=_q_from_heuristic(RubiksCubeHeuristic),
         heuristic_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=RubiksCubeRandomNeuralHeuristic,
+            "default": NeuralModelConfig(
+                blueprint="rubikscube/resmlp",
+                overrides=("encoder.goal=random",),
                 param_path="heuristic/neuralheuristic/model/params/rubikscube-uqtm-random_{size}_v2.pkl",
             ),
-            "4M": NeuralCallableConfig(
-                callable=RubiksCubeRandomNeuralHeuristic,
+            "4M": NeuralModelConfig(
+                blueprint="rubikscube/resmlp-4m",
+                overrides=("encoder.goal=random",),
                 param_path="heuristic/neuralheuristic/model/params/rubikscube-uqtm-random_{size}_4M_v2.pkl",
             ),
-            "hlg": NeuralCallableConfig(
-                callable=RubiksCubeRandomHLGNeuralHeuristic,
+            "hlg": NeuralModelConfig(
+                blueprint="rubikscube/resmlp-hlg",
+                overrides=("encoder.goal=random",),
                 param_path="heuristic/neuralheuristic/model/params/rubikscube-uqtm-random-hlg_{size}_v2.pkl",
             ),
         },
         q_function_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=RubiksCubeRandomNeuralQ,
+            "default": NeuralModelConfig(
+                blueprint="rubikscube/resmlp",
+                overrides=("encoder.goal=random",),
                 param_path="qfunction/neuralq/model/params/rubikscube-uqtm-random_{size}_v2.pkl",
             ),
-            "4M": NeuralCallableConfig(
-                callable=RubiksCubeRandomNeuralQ,
+            "4M": NeuralModelConfig(
+                blueprint="rubikscube/resmlp-4m",
+                overrides=("encoder.goal=random",),
                 param_path="qfunction/neuralq/model/params/rubikscube-uqtm-random_{size}_4M_v2.pkl",
             ),
-            "hlg": NeuralCallableConfig(
-                callable=RubiksCubeRandomHLGNeuralQ,
+            "hlg": NeuralModelConfig(
+                blueprint="rubikscube/resmlp-hlg",
+                overrides=("encoder.goal=random",),
                 param_path="qfunction/neuralq/model/params/rubikscube-uqtm-random-hlg_{size}_v2.pkl",
             ),
         },
@@ -388,14 +375,14 @@ puzzle_bundles: Dict[str, PuzzleBundle] = {
         heuristic=SokobanHeuristic,
         q_function=_q_from_heuristic(SokobanHeuristic),
         heuristic_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=SokobanNeuralHeuristic,
+            "default": NeuralModelConfig(
+                blueprint="sokoban/resmlp",
                 param_path="heuristic/neuralheuristic/model/params/sokoban_{size}_v2.pkl",
             )
         },
         q_function_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=SokobanNeuralQ,
+            "default": NeuralModelConfig(
+                blueprint="sokoban/resmlp",
                 param_path="qfunction/neuralq/model/params/sokoban_{size}_v2.pkl",
             )
         },
@@ -406,14 +393,14 @@ puzzle_bundles: Dict[str, PuzzleBundle] = {
         heuristic=PancakeHeuristic,
         q_function=_q_from_heuristic(PancakeHeuristic),
         heuristic_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=PancakeNeuralHeuristic,
+            "default": NeuralModelConfig(
+                blueprint="pancake/resmlp",
                 param_path="heuristic/neuralheuristic/model/params/pancake_{size}_v2.pkl",
             )
         },
         q_function_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=PancakeNeuralQ,
+            "default": NeuralModelConfig(
+                blueprint="pancake/resmlp",
                 param_path="qfunction/neuralq/model/params/pancake_{size}_v2.pkl",
             )
         },
@@ -449,14 +436,14 @@ puzzle_bundles: Dict[str, PuzzleBundle] = {
         puzzle=PuzzleConfig(callable=WorldModelPuzzle, kwargs=dict(WorldModelPresets.RUBIKSCUBE)),
         k_max=26,
         heuristic_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=WorldModelNeuralHeuristic,
+            "default": NeuralModelConfig(
+                blueprint="world-model/resmlp",
                 param_path="heuristic/neuralheuristic/model/params/rubikscube_world_model_None_v2.pkl",
             )
         },
         q_function_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=WorldModelNeuralQ,
+            "default": NeuralModelConfig(
+                blueprint="world-model/resmlp",
                 param_path="qfunction/neuralq/model/params/rubikscube_world_model_None_v2.pkl",
             )
         },
@@ -467,14 +454,14 @@ puzzle_bundles: Dict[str, PuzzleBundle] = {
         ),
         k_max=26,
         heuristic_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=WorldModelNeuralHeuristic,
+            "default": NeuralModelConfig(
+                blueprint="world-model/resmlp",
                 param_path="heuristic/neuralheuristic/model/params/rubikscube_world_model_None_v2.pkl",
             )
         },
         q_function_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=WorldModelNeuralQ,
+            "default": NeuralModelConfig(
+                blueprint="world-model/resmlp",
                 param_path="qfunction/neuralq/model/params/rubikscube_world_model_None_v2.pkl",
             )
         },
@@ -485,14 +472,14 @@ puzzle_bundles: Dict[str, PuzzleBundle] = {
         ),
         k_max=26,
         heuristic_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=WorldModelNeuralHeuristic,
+            "default": NeuralModelConfig(
+                blueprint="world-model/resmlp",
                 param_path="heuristic/neuralheuristic/model/params/rubikscube_world_model_None_v2.pkl",
             )
         },
         q_function_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=WorldModelNeuralQ,
+            "default": NeuralModelConfig(
+                blueprint="world-model/resmlp",
                 param_path="qfunction/neuralq/model/params/rubikscube_world_model_None_v2.pkl",
             )
         },
@@ -503,14 +490,14 @@ puzzle_bundles: Dict[str, PuzzleBundle] = {
         ),
         k_max=26,
         heuristic_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=WorldModelNeuralHeuristic,
+            "default": NeuralModelConfig(
+                blueprint="world-model/resmlp",
                 param_path="heuristic/neuralheuristic/model/params/rubikscube_world_model_optimized_None_v2.pkl",
             )
         },
         q_function_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=WorldModelNeuralQ,
+            "default": NeuralModelConfig(
+                blueprint="world-model/resmlp",
                 param_path="qfunction/neuralq/model/params/rubikscube_world_model_optimized_None_v2.pkl",
             )
         },
@@ -522,14 +509,14 @@ puzzle_bundles: Dict[str, PuzzleBundle] = {
         ),
         k_max=26,
         heuristic_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=WorldModelNeuralHeuristic,
+            "default": NeuralModelConfig(
+                blueprint="world-model/resmlp",
                 param_path="heuristic/neuralheuristic/model/params/rubikscube_world_model_optimized_None_v2.pkl",
             )
         },
         q_function_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=WorldModelNeuralQ,
+            "default": NeuralModelConfig(
+                blueprint="world-model/resmlp",
                 param_path="qfunction/neuralq/model/params/rubikscube_world_model_optimized_None_v2.pkl",
             )
         },
@@ -541,14 +528,14 @@ puzzle_bundles: Dict[str, PuzzleBundle] = {
         ),
         k_max=26,
         heuristic_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=WorldModelNeuralHeuristic,
+            "default": NeuralModelConfig(
+                blueprint="world-model/resmlp",
                 param_path="heuristic/neuralheuristic/model/params/rubikscube_world_model_optimized_None_v2.pkl",
             )
         },
         q_function_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=WorldModelNeuralQ,
+            "default": NeuralModelConfig(
+                blueprint="world-model/resmlp",
                 param_path="qfunction/neuralq/model/params/rubikscube_world_model_optimized_None_v2.pkl",
             )
         },
@@ -557,14 +544,14 @@ puzzle_bundles: Dict[str, PuzzleBundle] = {
         puzzle=PuzzleConfig(callable=WorldModelPuzzle, kwargs=dict(WorldModelPresets.SOKOBAN)),
         k_max=500,
         heuristic_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=WorldModelNeuralHeuristic,
+            "default": NeuralModelConfig(
+                blueprint="world-model/resmlp",
                 param_path="heuristic/neuralheuristic/model/params/sokoban_world_model_None_v2.pkl",
             )
         },
         q_function_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=WorldModelNeuralQ,
+            "default": NeuralModelConfig(
+                blueprint="world-model/resmlp",
                 param_path="qfunction/neuralq/model/params/sokoban_world_model_None_v2.pkl",
             )
         },
@@ -575,14 +562,14 @@ puzzle_bundles: Dict[str, PuzzleBundle] = {
         ),
         k_max=500,
         heuristic_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=WorldModelNeuralHeuristic,
+            "default": NeuralModelConfig(
+                blueprint="world-model/resmlp",
                 param_path="heuristic/neuralheuristic/model/params/sokoban_world_model_optimized_None_v2.pkl",
             )
         },
         q_function_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=WorldModelNeuralQ,
+            "default": NeuralModelConfig(
+                blueprint="world-model/resmlp",
                 param_path="qfunction/neuralq/model/params/sokoban_world_model_optimized_None_v2.pkl",
             )
         },

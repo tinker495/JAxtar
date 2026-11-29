@@ -26,6 +26,7 @@ These commands are used to solve puzzles using different search algorithms.
 These commands are used to train neural network models for heuristic search.
 
 -   [**`distance_train heuristic`**](./heuristic_train.md): Trains a neural network to act as a heuristic function by predicting the distance to the goal.
+-   [**`jaxtar blueprint`**](./blueprint.md): Shows the model blueprint a preset, YAML file or checkpoint resolves to, then builds it once.
 -   [**`distance_train qfunction`**](./qfunction_train.md): Trains a neural network to serve as a Q-function for estimating action costs.
 
 Interactive puzzle play and world-model training are provided by the `PuXle` CLI;

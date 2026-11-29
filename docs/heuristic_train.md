@@ -112,8 +112,14 @@ This group contains options for specifying the neural network model to be traine
 
 -   `--param-path`: Path to the heuristic parameter file.
     -   Type: `String`
--   `-nc, --neural_config`: Neural configuration JSON string. Overrides the default configuration.
+-   `--model-type`: Registry entry for the puzzle; selects the default blueprint preset and checkpoint path.
     -   Type: `String`
+-   `-bp, --blueprint`: Blueprint preset name (for example `rubikscube/resmlp-4m`) or YAML path. Replaces the `--model-type` preset together with its registry overrides.
+    -   Type: `String`
+-   `-bo, --blueprint-override`: Dotlist overrides applied to the blueprint, for example `-bo backbone.hidden_dim=512 head.kind=hlg`. Only valid with fresh weights (`--reset true`); a resumed checkpoint keeps the blueprint saved with it.
+    -   Type: `String` (repeatable)
+
+See [Model blueprints](./blueprint.md) for the file format and checkpoint behaviour.
 
 ### Evaluation Options (`@eval_options`)
 

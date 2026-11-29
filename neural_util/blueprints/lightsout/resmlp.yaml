@@ -1,0 +1,7 @@
+encoder:
+  kind: lightsout_flat
+  goal: fixed
+backbone:
+  kind: resmlp
+head:
+  kind: scalar

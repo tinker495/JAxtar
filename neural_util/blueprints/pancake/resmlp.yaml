@@ -1,0 +1,7 @@
+encoder:
+  kind: pancake_onehot
+  goal: fixed
+backbone:
+  kind: resmlp
+head:
+  kind: scalar

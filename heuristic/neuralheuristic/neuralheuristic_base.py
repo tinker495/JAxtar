@@ -7,7 +7,7 @@ from heuristic.heuristic_base import Heuristic
 from neural_util.neural_distance_base import NeuralDistanceBase
 
 
-class NeuralHeuristicBase(NeuralDistanceBase, Heuristic):
+class NeuralHeuristic(NeuralDistanceBase, Heuristic):
     load_error_name = "NeuralHeuristic"
 
     def prepare_heuristic_parameters(

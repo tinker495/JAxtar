@@ -1,0 +1,9 @@
+encoder:
+  kind: slidepuzzle_conv
+backbone:
+  kind: conv_res
+  channels: 256
+  dense_dim: 512
+  norm_fn: batch
+head:
+  kind: scalar

@@ -257,11 +257,12 @@ class DistTrainOptions(BaseModel):
     )
 
 
-class NeuralCallableConfig(BaseModel):
-    callable: Callable
-    param_path: Optional[str] = None
+class NeuralModelConfig(BaseModel):
+    """Registry entry: a blueprint preset, dotlist overrides and the default checkpoint path."""
 
-    model_config = ConfigDict(arbitrary_types_allowed=True)
+    blueprint: str
+    overrides: tuple[str, ...] = ()
+    param_path: Optional[str] = None
 
 
 class PuzzleConfig(BaseModel):
@@ -275,9 +276,9 @@ class PuzzleBundle(BaseModel):
     puzzle_hard: Optional[Union[Callable, PuzzleConfig]] = None
     eval_benchmark: Optional[str] = None
     heuristic: Callable = EmptyHeuristic
-    heuristic_nn_configs: Optional[Dict[str, NeuralCallableConfig]] = None
+    heuristic_nn_configs: Optional[Dict[str, NeuralModelConfig]] = None
     q_function: Callable = EmptyQFunction
-    q_function_nn_configs: Optional[Dict[str, NeuralCallableConfig]] = None
+    q_function_nn_configs: Optional[Dict[str, NeuralModelConfig]] = None
     k_max: int = 50
     eval_options_configs: Dict[str, EvalOptions] = Field(default_factory=_default_eval_configs)
     search_options_configs: Dict[str, SearchOptions] = Field(
@@ -290,8 +291,8 @@ class PuzzleBundle(BaseModel):
 class BenchmarkBundle(BaseModel):
     benchmark: Callable
     benchmark_args: Dict[str, Any] = Field(default_factory=dict)
-    heuristic_nn_configs: Optional[Dict[str, NeuralCallableConfig]] = None
-    q_function_nn_configs: Optional[Dict[str, NeuralCallableConfig]] = None
+    heuristic_nn_configs: Optional[Dict[str, NeuralModelConfig]] = None
+    q_function_nn_configs: Optional[Dict[str, NeuralModelConfig]] = None
     eval_options_configs: Dict[str, EvalOptions] = Field(default_factory=_default_eval_configs)
     search_options_configs: Dict[str, SearchOptions] = Field(
         default_factory=_default_search_configs

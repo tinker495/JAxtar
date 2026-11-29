@@ -1,0 +1,4 @@
+base: rubikscube/resmlp
+backbone:
+  initial_dim: 700
+  hidden_dim: 640

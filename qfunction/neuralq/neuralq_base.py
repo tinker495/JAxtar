@@ -7,17 +7,11 @@ from neural_util.neural_distance_base import NeuralDistanceBase
 from qfunction.q_base import QFunction
 
 
-class NeuralQFunctionBase(NeuralDistanceBase, QFunction):
+class NeuralQFunction(NeuralDistanceBase, QFunction):
     load_error_name = "NeuralQFunction"
 
-    def _configure_puzzle(self, puzzle: Puzzle) -> None:
-        self.action_size = puzzle.action_size
-
-    def _model_kwargs(self, resolved_kwargs: dict[str, Any]) -> dict[str, Any]:
-        return {**resolved_kwargs, "action_size": self.action_size}
-
-    def _build_model(self, model, resolved_kwargs: dict[str, Any]):
-        return model(self.action_size, **resolved_kwargs)
+    def _action_size(self, puzzle: Puzzle) -> int:
+        return puzzle.action_size
 
     def prepare_q_parameters(
         self, solve_config: Puzzle.SolveConfig, **kwargs: Any

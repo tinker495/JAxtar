@@ -1,25 +1,32 @@
-from typing import Callable
-
 import jax.numpy as jnp
 from flax import linen as nn
 
 from neural_util.basemodel import DistanceModel
+from neural_util.blueprint import ConvResSpec
 from neural_util.dtypes import DTYPE, PARAM_DTYPE
-from neural_util.modules import DEFAULT_NORM_FN, ConvResBlock, ResBlock, apply_norm
+from neural_util.modules import ConvResBlock, ResBlock, apply_norm, get_norm_fn
 
 
-class SlidePuzzleConvModel(DistanceModel):
-    norm_fn: Callable[[], nn.Module] | None = DEFAULT_NORM_FN
+class ConvResModel(DistanceModel):
+    """Conv stem and residual block over a 2D board, then a dense residual block."""
+
+    cfg: ConvResSpec = ConvResSpec()
 
     @nn.compact
-    def __call__(self, x, training=False):
-        x = nn.Conv(256, (3, 3), strides=1, padding="SAME", dtype=DTYPE, param_dtype=PARAM_DTYPE)(x)
-        x = apply_norm(self.norm_fn, x, training)
+    def get_logits(self, x, training=False):
+        cfg = self.cfg
+        norm_fn = get_norm_fn(cfg.norm_fn)
+        x = nn.Conv(
+            cfg.channels, (3, 3), strides=1, padding="SAME", dtype=DTYPE, param_dtype=PARAM_DTYPE
+        )(x)
+        x = apply_norm(norm_fn, x, training)
         x = nn.relu(x)
-        x = ConvResBlock(256, (3, 3), strides=1, norm_fn=self.norm_fn)(x, training)
+        x = ConvResBlock(cfg.channels, (3, 3), strides=1, norm_fn=norm_fn)(x, training)
         x = jnp.reshape(x, (x.shape[0], -1))
-        x = nn.Dense(512, dtype=DTYPE, param_dtype=PARAM_DTYPE)(x)
-        x = apply_norm(self.norm_fn, x, training)
+        x = nn.Dense(cfg.dense_dim, dtype=DTYPE, param_dtype=PARAM_DTYPE)(x)
+        x = apply_norm(norm_fn, x, training)
         x = nn.relu(x)
-        x = ResBlock(512, norm_fn=self.norm_fn)(x, training)
-        return nn.Dense(self.action_size, dtype=DTYPE, param_dtype=PARAM_DTYPE)(x)
+        x = ResBlock(cfg.dense_dim, norm_fn=norm_fn)(x, training)
+        return self.head_logits(
+            nn.Dense(self.out_features, dtype=DTYPE, param_dtype=PARAM_DTYPE)(x)
+        )
