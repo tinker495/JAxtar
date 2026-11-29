@@ -52,6 +52,12 @@ decision needed. Preserve the tests and pause only dependent changes. Do not
 preserve incorrect product behavior to satisfy a conflicting test. Implement
 new tests only after the user authorizes their scope and expected behavior.
 
+## Public CLI changes
+
+Prefer existing commands for feature verification. Add a top-level command, command
+group, or standalone CLI entry point only when the user explicitly requests or
+approves that interface.
+
 ## Repository Independence and Validation
 
 This repository owns its dependency updates and CI configuration. Git dependencies

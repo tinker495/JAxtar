@@ -80,14 +80,3 @@ interpret its states, actions and goals, such as `size` and `metric`. Loading th
 fails. Goal-sampling variants (`RubiksCubeRandom`, `SlidePuzzleHard`) share their family's
 metadata, so they can load each other's checkpoints. Checkpoints written before this field
 existed are not checked.
-
-## Inspecting a blueprint
-
-```bash
-uv run jaxtar blueprint -p rubikscube --param-path heuristic/neuralheuristic/model/params/rubikscube_3_4M_v2.pkl
-```
-
-The command prints where the blueprint came from, the parameter count, the network output for
-one start state, and the resolved blueprint as YAML. Without `--param-path` it builds the preset
-selected by `--model-type`, `-bp` and `-bo` with fresh weights. Use `--role qfunction` to build
-the Q-function variant. The YAML output can be saved and passed back to `-bp`.
