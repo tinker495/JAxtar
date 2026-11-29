@@ -12,11 +12,13 @@ from puxle import Puzzle, PuzzleMetadata
 from rich.console import Console
 
 from neural_util.aqt_utils import convert_to_serving, get_aqt_cfg
-from neural_util.basemodel import ResMLPModel
+from neural_util.basemodel import ResMLPModel, SwiGLUResMLPModel, TokenGMLPSwiGLUModel
 from neural_util.blueprint import (
     Blueprint,
     ConvResSpec,
     ResMLPSpec,
+    SwiGLUResMLPSpec,
+    TokenGMLPSpec,
     blueprint_from_metadata,
 )
 from neural_util.conv_models import ConvResModel
@@ -30,6 +32,8 @@ from neural_util.param_manager import (
 
 _MODEL_CLASSES = {
     ResMLPSpec: ResMLPModel,
+    SwiGLUResMLPSpec: SwiGLUResMLPModel,
+    TokenGMLPSpec: TokenGMLPSwiGLUModel,
     ConvResSpec: ConvResModel,
 }
 
@@ -73,6 +77,7 @@ class NeuralDistanceBase:
             "head": blueprint.head,
             "action_size": self._action_size(puzzle),
             "aqt_cfg": None,
+            **blueprint.encoder.model_kwargs(puzzle),
         }
         self.model = self.model_cls(**self.model_kwargs)
         self.params: Any = None
