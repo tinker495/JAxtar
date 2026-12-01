@@ -164,10 +164,20 @@ def _run_distance_training(
         else 0.0
     )
 
+    runtime_meta = search_model.runtime_metadata
+    if runtime_meta.get("checkpoint_path"):
+        print(
+            f"Warm-starting weights from checkpoint: {runtime_meta['checkpoint_path']} "
+            "(optimizer/LR fresh; source file read-only)"
+        )
+    else:
+        blueprint_label = runtime_meta.get("blueprint_source") or "blueprint"
+        print(f"Fresh training from blueprint: {blueprint_label}")
+
     config = {
         "puzzle_options": puzzle_opts,
         search_model_name: search_model.__class__.__name__,
-        f"{search_model_name}_metadata": getattr(search_model, "metadata", {}),
+        f"{search_model_name}_metadata": search_model.display_metadata(),
         "train_options": train_options,
         "eval_options": eval_options,
         config_key: model_config,

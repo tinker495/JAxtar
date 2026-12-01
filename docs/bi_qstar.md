@@ -39,12 +39,11 @@ The `bi_qstar` command uses similar option groups to the `qstar` command.
 -   `--show_compile_time`: Print compile time.
 -   `--search-preset`: Apply puzzle-specific search defaults.
 
-### Q-Function Options (`@qfunction_options`)
+### Q-Function Options
 
--   `-nn, --neural_qfunction`: Use neural network Q-function.
--   `--param-path`: Path to Q-function parameters.
--   `--model-type`: Q-function model type.
--   `-q, --use-quantize`: Enable quantized neural inference.
+-   `-nn, --neural`: Use the default neural network Q-function (shorthand for `--model default`).
+-   `--model`: Registered pretrained model alias or local checkpoint path (`.pkl`). Activates neural mode automatically.
+-   `-q, --use-quantize`: Enable quantized neural inference (requires `-nn` or `--model`).
 -   `--quant-type`: Quantization preset (`int8`, `int4`, `int4_w8a`, `int8_w_only`).
 
 ### Visualization Options (`@visualize_options`)
@@ -76,7 +75,7 @@ uv run benchmark bi-qstar \
   --num-eval 1 \
   --batch-size 16 \
   --max-node-size 4096 \
-  --param-path qfunction/neuralq/model/params/rubikscube_3_v2.pkl \
+  --model qfunction/neuralq/model/params/rubikscube_3_v2.pkl \
   --use-quantize \
   --quant-type int8
 ```

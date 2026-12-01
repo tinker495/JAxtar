@@ -32,6 +32,7 @@ from helpers.visualization import (
 from JAxtar.search_build_spec import SearchBuildSpec
 from JAxtar.stars.common import SearchResult
 from heuristic.heuristic_base import Heuristic
+from neural_util.neural_distance_base import NeuralDistanceBase
 from qfunction.q_base import QFunction
 
 from .config_utils import enrich_config
@@ -273,11 +274,14 @@ def run_search_command(
     dist_fn_format,
     config_title: str,
 ):
+    component_metadata = (
+        component.display_metadata() if isinstance(component, NeuralDistanceBase) else {}
+    )
     config = {
         "puzzle_name": puzzle_name,
         "search_options": search_options.model_dump(),
         component_name: component.__class__.__name__,
-        f"{component_name}_metadata": getattr(component, "metadata", {}),
+        f"{component_name}_metadata": component_metadata,
         "visualize_options": visualize_options.model_dump(),
     }
     print_config(config_title, enrich_config(config))

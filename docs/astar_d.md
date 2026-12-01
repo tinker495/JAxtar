@@ -67,14 +67,16 @@ These options control the behavior of the search algorithm.
 -   `--show_compile_time`: Prints compilation time.
     -   Type: `Flag`
 
-### Heuristic Options (`@heuristic_options`)
+### Heuristic Options
 
--   `-nn, --neural_heuristic`: Use a pre-trained neural network as the heuristic function.
+-   `-nn, --neural`: Use the default neural network heuristic (shorthand for `--model default`).
     -   Type: `Flag`
--   `--param-path`: Path to the heuristic parameter file.
+-   `--model`: Registered pretrained model alias or local checkpoint path (`.pkl`). Activates neural mode automatically.
     -   Type: `String`
--   `--model-type`: Type of the heuristic model.
-    -   Type: `String`
+-   `-q, --use-quantize`: Enable AQT quantized neural inference (requires `-nn` or `--model`).
+    -   Type: `Flag`
+-   `--quant-type`: Quantization configuration (`int8`, `int4`, `int4_w8a`, `int8_w_only`).
+    -   Type: `Choice`
 
 ### Visualization Options (`@visualize_options`)
 

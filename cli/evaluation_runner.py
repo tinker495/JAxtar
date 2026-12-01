@@ -4,7 +4,7 @@ import json
 import os
 from datetime import datetime
 from pathlib import Path
-from typing import Callable, Iterable, List, Optional, Union
+from typing import Any, Callable, Iterable, List, Optional, Union
 
 import jax
 import jax.numpy as jnp
@@ -27,6 +27,7 @@ from helpers.rich_progress import trange
 from helpers.summaries import create_summary_panel
 from heuristic.heuristic_base import Heuristic
 from JAxtar.search_build_spec import SearchBuildSpec
+from neural_util.neural_distance_base import NeuralDistanceBase
 from qfunction.q_base import QFunction
 
 from .comparison_generator import ComparisonGenerator
@@ -125,6 +126,22 @@ def _bulk_actual_estimated_batch(
     return actual, dists, valid
 
 
+def _model_observability_fields(search_model: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    if isinstance(search_model, NeuralDistanceBase):
+        return search_model.display_metadata(), {
+            "model_source": str(search_model.runtime_metadata.get("model_source", "analytical")),
+            "model_backbone": search_model.blueprint.backbone.kind,
+            "model_head": search_model.blueprint.head.kind,
+            "aqt_cfg": search_model.aqt_cfg,
+        }
+    return {}, {
+        "model_source": "analytical",
+        "model_backbone": None,
+        "model_head": None,
+        "aqt_cfg": None,
+    }
+
+
 class EvaluationRunner:
     def __init__(
         self,
@@ -176,7 +193,7 @@ class EvaluationRunner:
         self.log_path = self.main_run_dir / "console.log"
 
     def run(self):
-        model_metadata = getattr(self.search_model, "metadata", {})
+        model_metadata, model_summary = _model_observability_fields(self.search_model)
 
         pop_ratios = (
             self.eval_options.pop_ratio
@@ -226,6 +243,7 @@ class EvaluationRunner:
                 "puzzle_options": self.puzzle_opts.model_dump(),
                 self.search_model_name: self.search_model.__class__.__name__,
                 f"{self.search_model_name}_metadata": model_metadata,
+                **model_summary,
                 "eval_options": current_eval_opts.model_dump(),
                 "node_metric_label": self.node_metric_label,
             }
@@ -826,13 +844,15 @@ def run_evaluation_sweep(
     with tee_console(runner.log_path):
         config_title_label = run_label if run_label else search_model_name
         config_title = f"{config_title_label.replace('_', ' ').title()} Evaluation Configuration"
+        model_metadata, model_summary = _model_observability_fields(search_model)
         print_config(
             config_title,
             enrich_config(
                 {
                     "puzzle_options": puzzle_opts.model_dump(),
                     search_model_name: search_model.__class__.__name__,
-                    f"{search_model_name}_metadata": getattr(search_model, "metadata", {}),
+                    f"{search_model_name}_metadata": model_metadata,
+                    **model_summary,
                     "eval_options": eval_options.model_dump(),
                 }
             ),

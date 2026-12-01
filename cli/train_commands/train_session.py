@@ -1,10 +1,4 @@
-"""Shared session plumbing for the distance-training commands.
-
-Everything here is identical between the dataset-driven trainer
-(`dist_train_command`) and the replay-driven WBS trainer
-(`wbs_train_command`): eval resolution, optimizer/state setup, in-training
-eval sweeps and final checkpointing.
-"""
+"""Shared session plumbing for the distance-training commands."""
 
 import os
 from pathlib import Path
@@ -182,6 +176,7 @@ def finalize_training(
     search_model.params = state.get_full_eval_params()
     backup_path = os.path.join(logger.log_dir, f"{save_prefix}_final.pkl")
     search_model.save_model(path=backup_path)
+    print(f"Saved final checkpoint to: {backup_path}")
     logger.log_artifact(backup_path, f"{save_prefix}_final", "model")
 
     if train_options.eval_count > 0 and eval_options.num_eval > 0:
