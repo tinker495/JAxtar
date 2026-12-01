@@ -20,7 +20,7 @@ uv run distance_train heuristic -p rubikscube -bp rubikscube/resmlp-4m \
 Warm-starting from a local checkpoint (`float32` weights, fresh optimizer/LR):
 
 ```bash
-uv run distance_train heuristic -p rubikscube --checkpoint runs/.../heuristic_final.pkl
+uv run distance_train heuristic -p rubikscube --checkpoint runs/.../heuristic_final.safetensors
 ```
 
 ## Options
@@ -104,7 +104,7 @@ uv run distance_train heuristic -p rubikscube --checkpoint runs/.../heuristic_fi
     -   Type: `String`
 -   `-bo, --blueprint-override`: Repeatable dotlist override applied to the blueprint, e.g. `-bo backbone.hidden_dim=512 -bo head.kind=hlg`.
     -   Type: `String` (repeatable)
--   `--checkpoint`: Local checkpoint path (`.pkl`) to warm-start `float32` weights and restore architecture from. Mutually exclusive with `-bp` and `-bo`.
+-   `--checkpoint`: Local checkpoint path (`.safetensors` or legacy `.pkl`) to warm-start `float32` weights and restore architecture from. Mutually exclusive with `-bp` and `-bo`.
     -   Type: `String`
 
 See [Model Blueprints](./blueprint.md) for the blueprint schema, omitted-goal resolution, and checkpoint rules.

@@ -100,11 +100,21 @@ class NeuralDistanceBase:
         local_path: Path,
         *,
         fallback_blueprint: Blueprint | None = None,
+        allow_legacy_pickle: bool = False,
     ) -> Self:
         """Load canonical float32 weights and blueprint strictly from a local checkpoint file."""
-        params, metadata = load_params_with_metadata(str(local_path))
+        params, metadata = load_params_with_metadata(
+            str(local_path), allow_legacy_pickle=allow_legacy_pickle
+        )
         if params is None:
             raise ValueError(f"Checkpoint '{local_path}' contains no parameters.")
+
+        if local_path.suffix != ".pkl":
+            for required_key in ("role", "blueprint", "puzzle"):
+                if metadata.get(required_key) is None:
+                    raise ValueError(
+                        f"Checkpoint '{local_path}' is missing required metadata field '{required_key}'."
+                    )
 
         saved_puzzle = metadata.get("puzzle")
         if saved_puzzle is not None:
@@ -136,7 +146,8 @@ class NeuralDistanceBase:
                 f"Checkpoint '{local_path}' has role '{saved_role}', expected '{cls.role}'."
             )
 
-        blueprint, checkpoint_format = blueprint_from_metadata(metadata, fallback_blueprint)
+        effective_fallback = fallback_blueprint if allow_legacy_pickle else None
+        blueprint, checkpoint_format = blueprint_from_metadata(metadata, effective_fallback)
         if checkpoint_format == "legacy_nn_args":
             Console(stderr=True).print(
                 f"Notice: reconstructing legacy pre-blueprint checkpoint '{local_path}' "
@@ -234,14 +245,17 @@ class NeuralDistanceBase:
     def save_model(self, path: str, metadata: dict[str, Any] | None = None) -> None:
         if not path:
             raise ValueError("Checkpoint save path must be non-empty.")
-        persisted_metadata: dict[str, Any] = dict(metadata) if metadata is not None else {}
-        persisted_metadata.update(
-            {
-                "blueprint": self.blueprint.model_dump(mode="json"),
-                "puzzle": self.puzzle.export_metadata().to_dict(),
-                "role": self.role,
-            }
-        )
+        if self.aqt_cfg is not None:
+            raise ValueError(
+                "Cannot save quantized/serving parameters; save canonical float32 weights "
+                "before calling to_inference()."
+            )
+        persisted_metadata: dict[str, Any] = {
+            "blueprint": self.blueprint.model_dump(mode="json"),
+            "puzzle": self.puzzle.export_metadata().to_dict(),
+            "role": self.role,
+            "extra": dict(metadata) if metadata is not None else {},
+        }
         save_params_with_metadata(path, self.params, persisted_metadata)
 
     def _params_from_kwargs(self, **kwargs: Any):

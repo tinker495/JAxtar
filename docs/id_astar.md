@@ -41,7 +41,7 @@ The `id_astar` command uses the same option groups as `astar`.
 ### Heuristic Options
 
 -   `-nn, --neural`: Use the default neural network heuristic (shorthand for `--model default`).
--   `--model`: Registered pretrained model alias or local checkpoint path (`.pkl`). Activates neural mode automatically.
+-   `--model`: Registered pretrained model alias, `hf://` URI, or local checkpoint path (`.safetensors`/`.pkl`). Activates neural mode automatically.
 -   `-q, --use-quantize`: Enable AQT quantized neural inference (requires `-nn` or `--model`).
 -   `--quant-type`: Quantization preset (`int8`, `int4`, `int4_w8a`, `int8_w_only`).
 

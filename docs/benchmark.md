@@ -85,7 +85,7 @@ These options control the benchmark run for either target type.
 
 Neural inference is always enabled on `benchmark`. Specify either a registered pretrained alias or a local checkpoint path:
 
--   `--model`: Registered pretrained model alias (e.g. `default`, `4M`, `hlg`, `conv`) or local checkpoint path (`.pkl`). When omitted, uses the benchmark's default alias (e.g. `conv` for `slide15-deepcubea` heuristic, `default` otherwise).
+-   `--model`: Registered pretrained model alias (e.g. `default`, `4M`, `hlg`, `conv`), `hf://` URI, or local checkpoint path (`.safetensors`/`.pkl`). When omitted, uses the benchmark's default alias (e.g. `conv` for `slide15-deepcubea` heuristic, `default` otherwise).
     -   Type: `String`
 -   `-q, --use-quantize`: Enable AQT quantized neural inference (defaults to `int8`).
     -   Type: `Flag`

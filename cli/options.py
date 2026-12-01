@@ -12,7 +12,6 @@ from config.pydantic_models import (
     BenchmarkBundle,
     DistTrainOptions,
     EvalOptions,
-    PretrainedCheckpoint,
     PuzzleBundle,
     PuzzleConfig,
     PuzzleOptions,
@@ -23,8 +22,13 @@ from helpers.formatting import human_format_to_float, parse_human_int
 from helpers.param_stats import attach_runtime_metadata
 from helpers.util import map_kwargs_to_pydantic
 from heuristic.neuralheuristic import NeuralHeuristic
+from neural_util.artifact_hub import (
+    ArtifactProvenance,
+    download_artifact,
+    parse_hf_uri,
+    resolve_manifest_catalog,
+)
 from neural_util.blueprint import Blueprint, resolve_blueprint_for_puzzle
-from neural_util.util import download_model, is_model_downloaded, resolve_model_path
 from qfunction.neuralq import NeuralQFunction
 from train_util.optimizer import OPTIMIZERS
 
@@ -284,7 +288,10 @@ class BenchmarkModelArgs:
         str | None,
         tyro.conf.DisallowNone,
         tyro.conf.arg(
-            help="Registered pretrained model alias (e.g. default, 4M, hlg, conv) or local checkpoint path (.pkl)."
+            help=(
+                "Registered pretrained model alias (e.g. default, 4M, hlg, conv), "
+                "'hf://<owner>/<repo>[@rev]/<subpath>.safetensors' URI, or local checkpoint path (.safetensors/.pkl)."
+            )
         ),
     ] = None
     use_quantize: Annotated[
@@ -462,7 +469,7 @@ class TrainModelArgs:
         str | None,
         tyro.conf.DisallowNone,
         tyro.conf.arg(
-            help="Local checkpoint path (.pkl) to warm-start weights and restore architecture from."
+            help="Local checkpoint path (.safetensors or .pkl) to warm-start weights and restore architecture from."
         ),
     ] = None
 
@@ -529,33 +536,46 @@ _COMPONENT_CLASSES = {
 
 
 @dataclass(frozen=True)
+class ResolvedCheckpoint:
+    path: Path
+    fallback_blueprint: Blueprint | None
+    provenance: ArtifactProvenance | None
+    allow_legacy_pickle: bool
+
+
+@dataclass(frozen=True)
 class LocalCheckpointRef:
     path: Path
     fallback_blueprint: Blueprint | None = None
 
-    def resolve(self, puzzle: Any) -> tuple[Path, Blueprint | None]:
+    def resolve(self, puzzle: Any) -> ResolvedCheckpoint:
+        del puzzle
         if not self.path.is_file():
             raise FileNotFoundError(f"Checkpoint file not found: '{self.path}'")
-        return self.path, self.fallback_blueprint
+        return ResolvedCheckpoint(
+            path=self.path,
+            fallback_blueprint=self.fallback_blueprint,
+            provenance=None,
+            allow_legacy_pickle=(self.path.suffix == ".pkl"),
+        )
 
 
 @dataclass(frozen=True)
-class RegistryModelRef:
-    alias: str
-    path_template: str
-    legacy_blueprint: str | None = None
-    legacy_overrides: tuple[str, ...] = ()
+class RemoteCheckpointRef:
+    repo_id: str
+    filename: str
+    revision: str | None = None
+    alias: str | None = None
 
-    def resolve(self, puzzle: Any) -> tuple[Path, Blueprint | None]:
-        resolved_str = resolve_model_path(self.path_template)
-        if not is_model_downloaded(resolved_str):
-            resolved_str = download_model(resolved_str)
-        fallback_bp = (
-            resolve_blueprint_for_puzzle(self.legacy_blueprint, self.legacy_overrides, puzzle)
-            if self.legacy_blueprint is not None
-            else None
+    def resolve(self, puzzle: Any) -> ResolvedCheckpoint:
+        del puzzle
+        local_path, provenance = download_artifact(self.repo_id, self.filename, self.revision)
+        return ResolvedCheckpoint(
+            path=local_path,
+            fallback_blueprint=None,
+            provenance=provenance,
+            allow_legacy_pickle=False,
         )
-        return Path(resolved_str), fallback_bp
 
 
 def _resolve_source_puzzle_bundle(bundle: PuzzleBundle | BenchmarkBundle) -> PuzzleBundle:
@@ -564,18 +584,19 @@ def _resolve_source_puzzle_bundle(bundle: PuzzleBundle | BenchmarkBundle) -> Puz
     return bundle
 
 
-def resolve_checkpoint_catalog(
-    bundle: PuzzleBundle | BenchmarkBundle, role: ModelRole
-) -> dict[str, PretrainedCheckpoint]:
-    """Return the unformatted pretrained checkpoint catalog for a bundle and role."""
-    source_bundle = _resolve_source_puzzle_bundle(bundle)
-    if role == "heuristic":
-        return dict(source_bundle.heuristic_checkpoints)
-    return dict(source_bundle.q_function_checkpoints)
+def _resolve_base_bundle_name(bundle: PuzzleBundle | BenchmarkBundle, bundle_name: str) -> str:
+    if isinstance(bundle, BenchmarkBundle):
+        return bundle.puzzle_name
+    return bundle_name
 
 
 def _is_explicit_local_path(value: str) -> bool:
-    return value.endswith(".pkl") or "/" in value or "\\" in value or value.startswith((".", "~"))
+    return (
+        value.endswith((".safetensors", ".pkl"))
+        or "/" in value
+        or "\\" in value
+        or value.startswith((".", "~"))
+    )
 
 
 def _default_fallback_blueprint(
@@ -590,33 +611,41 @@ def _default_fallback_blueprint(
 def resolve_model_ref(
     model: str,
     bundle: PuzzleBundle | BenchmarkBundle,
+    bundle_name: str,
     role: ModelRole,
     puzzle: Any,
-) -> LocalCheckpointRef | RegistryModelRef:
-    """Resolve an inference ``--model`` token to a local checkpoint or registered Hub alias."""
+) -> LocalCheckpointRef | RemoteCheckpointRef:
+    """Resolve an inference ``--model`` token to an ``hf://`` URI, local file, or manifest alias."""
+    if model.startswith("hf://"):
+        parsed = parse_hf_uri(model)
+        return RemoteCheckpointRef(
+            repo_id=parsed.repo_id,
+            filename=parsed.subpath,
+            revision=parsed.revision,
+            alias=None,
+        )
+
     if _is_explicit_local_path(model):
         return LocalCheckpointRef(
             path=Path(model).expanduser(),
             fallback_blueprint=_default_fallback_blueprint(bundle, puzzle),
         )
 
-    catalog = resolve_checkpoint_catalog(bundle, role)
+    effective_bundle_name = _resolve_base_bundle_name(bundle, bundle_name)
+    catalog = resolve_manifest_catalog(effective_bundle_name, puzzle, role)
     entry = catalog.get(model)
     if entry is not None:
-        formatted_path = (
-            entry.path.format(size=puzzle.size) if "{size}" in entry.path else entry.path
-        )
-        return RegistryModelRef(
+        return RemoteCheckpointRef(
+            repo_id=entry.repo_id,
+            filename=entry.filename,
+            revision=entry.revision,
             alias=model,
-            path_template=formatted_path,
-            legacy_blueprint=entry.legacy_blueprint,
-            legacy_overrides=entry.legacy_overrides,
         )
 
     available = sorted(catalog)
     raise ValueError(
         f"Unknown {role} model alias '{model}'. Available aliases: {available}. "
-        "To load a local file, pass a path ending in '.pkl' or containing a path separator."
+        "Pass a local path (.safetensors/.pkl) or an 'hf://<owner>/<repo>/...safetensors' URI."
     )
 
 
@@ -822,6 +851,8 @@ def resolve_search_model(kwargs: dict, role: ModelRole, *, is_benchmark: bool) -
     puzzle = kwargs["puzzle"]
     puzzle_name = kwargs["puzzle_name"]
 
+    base_bundle_name = _resolve_base_bundle_name(puzzle_bundle, puzzle_name)
+
     if is_benchmark:
         if model is None:
             if isinstance(puzzle_bundle, BenchmarkBundle):
@@ -831,11 +862,11 @@ def resolve_search_model(kwargs: dict, role: ModelRole, *, is_benchmark: bool) -
                     else puzzle_bundle.default_q_function_model
                 )
             else:
-                catalog = resolve_checkpoint_catalog(puzzle_bundle, role)
+                catalog = resolve_manifest_catalog(base_bundle_name, puzzle, role)
                 if "default" not in catalog:
                     raise ValueError(
                         f"No default pretrained {role} checkpoint registered for puzzle "
-                        f"'{puzzle_name}'. Pass --model <path>."
+                        f"'{puzzle_name}'. Pass --model <path|hf://...>."
                     )
                 model = "default"
     else:
@@ -851,22 +882,27 @@ def resolve_search_model(kwargs: dict, role: ModelRole, *, is_benchmark: bool) -
         if model is None:
             model = "default"
 
-    ref = resolve_model_ref(model, puzzle_bundle, role, puzzle)
-    local_path, fallback_bp = ref.resolve(puzzle)
+    ref = resolve_model_ref(model, puzzle_bundle, base_bundle_name, role, puzzle)
+    resolved = ref.resolve(puzzle)
     component_cls = _COMPONENT_CLASSES[role]
     component = component_cls.from_checkpoint(
-        puzzle, local_path, fallback_blueprint=fallback_bp
+        puzzle,
+        resolved.path,
+        fallback_blueprint=resolved.fallback_blueprint,
+        allow_legacy_pickle=resolved.allow_legacy_pickle,
     ).to_inference(aqt_cfg=aqt_cfg)
-    model_source = (
-        f"alias:{ref.alias}"
-        if isinstance(ref, RegistryModelRef)
-        else f"checkpoint:{local_path.stem}"
-    )
+    if isinstance(ref, RemoteCheckpointRef):
+        model_source = (
+            f"alias:{ref.alias}" if ref.alias is not None else f"hf:{ref.repo_id}/{ref.filename}"
+        )
+    else:
+        model_source = f"checkpoint:{resolved.path.stem}"
     attach_runtime_metadata(
         component,
         model_source=model_source,
-        checkpoint_path=str(local_path),
+        checkpoint_path=str(resolved.path),
         aqt_cfg=aqt_cfg,
+        provenance=resolved.provenance,
     )
     kwargs[role] = component
     return kwargs
@@ -938,18 +974,26 @@ def resolve_train_model(kwargs: dict, role: ModelRole) -> dict:
 
     component_cls = _COMPONENT_CLASSES[role]
     if checkpoint is not None:
+        if checkpoint.startswith("hf://") or not _is_explicit_local_path(checkpoint):
+            raise ValueError(
+                "--checkpoint only accepts a local checkpoint file path (.safetensors or .pkl); "
+                "remote 'hf://' URIs and manifest aliases are not supported."
+            )
         ref = LocalCheckpointRef(
             path=Path(checkpoint).expanduser(),
             fallback_blueprint=_default_fallback_blueprint(puzzle_bundle, puzzle),
         )
-        local_path, fallback_bp = ref.resolve(puzzle)
+        resolved = ref.resolve(puzzle)
         component = component_cls.from_checkpoint(
-            puzzle, local_path, fallback_blueprint=fallback_bp
+            puzzle,
+            resolved.path,
+            fallback_blueprint=resolved.fallback_blueprint,
+            allow_legacy_pickle=resolved.allow_legacy_pickle,
         )
         attach_runtime_metadata(
             component,
-            model_source=f"checkpoint:{local_path.stem}",
-            checkpoint_path=str(local_path),
+            model_source=f"checkpoint:{resolved.path.stem}",
+            checkpoint_path=str(resolved.path),
         )
     else:
         source = blueprint or puzzle_bundle.default_blueprint
