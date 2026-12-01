@@ -9,8 +9,7 @@ from ..options import (
     QFunctionTrainArgs,
     resolve_puzzle,
     resolve_train,
-    resolve_train_heuristic,
-    resolve_train_qfunction,
+    resolve_train_model,
 )
 from ..runtime import run_cli
 
@@ -21,7 +20,7 @@ distance_train_app = tyro.extras.SubcommandApp()
 def _heuristic(options: HeuristicTrainArgs):
     kwargs = resolve_puzzle(asdict(options), default_hard=True, use_seeds_flag=False)
     kwargs = resolve_train(kwargs, preset_category="heuristic_train")
-    kwargs = resolve_train_heuristic(kwargs)
+    kwargs = resolve_train_model(kwargs, "heuristic")
     from .dist_train_command import run_heuristic_training
 
     return run_heuristic_training(**kwargs)
@@ -31,7 +30,7 @@ def _heuristic(options: HeuristicTrainArgs):
 def _qfunction(options: QFunctionTrainArgs):
     kwargs = resolve_puzzle(asdict(options), default_hard=True, use_seeds_flag=False)
     kwargs = resolve_train(kwargs, preset_category="qfunction_train")
-    kwargs = resolve_train_qfunction(kwargs)
+    kwargs = resolve_train_model(kwargs, "qfunction")
     from .dist_train_command import run_qfunction_training
 
     return run_qfunction_training(**kwargs)

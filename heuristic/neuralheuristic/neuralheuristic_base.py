@@ -9,7 +9,6 @@ from neural_util.neural_distance_base import NeuralDistanceBase
 
 class NeuralHeuristic(NeuralDistanceBase, Heuristic):
     role: ClassVar[Literal["heuristic", "qfunction"]] = "heuristic"
-    load_error_name = "NeuralHeuristic"
 
     def prepare_heuristic_parameters(
         self, solve_config: Puzzle.SolveConfig, **kwargs: Any

@@ -333,7 +333,6 @@ def get_qfunction_dataset_builder(
             create_hindsight_target_triangular_shuffled_path
         ),
         create_target_shuffled_path=create_target_shuffled_path,
-        fixed_target_error="Fixed target is not supported for hindsight target",
     )
 
     class SolveConfigsAndStatesAndActions(Xtructurable):

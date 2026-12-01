@@ -3,29 +3,29 @@
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 import jax
 import tyro
 
 from config.pydantic_models import (
+    BenchmarkBundle,
     DistTrainOptions,
     EvalOptions,
-    HeuristicOptions,
+    PretrainedCheckpoint,
+    PuzzleBundle,
     PuzzleConfig,
     PuzzleOptions,
-    QFunctionOptions,
     SearchOptions,
     VisualizeOptions,
 )
 from helpers.formatting import human_format_to_float, parse_human_int
 from helpers.param_stats import attach_runtime_metadata
 from helpers.util import map_kwargs_to_pydantic
-from heuristic.heuristic_base import Heuristic
 from heuristic.neuralheuristic import NeuralHeuristic
-from neural_util.blueprint import load_blueprint
+from neural_util.blueprint import Blueprint, resolve_blueprint_for_puzzle
+from neural_util.util import download_model, is_model_downloaded, resolve_model_path
 from qfunction.neuralq import NeuralQFunction
-from qfunction.q_base import QFunction
 from train_util.optimizer import OPTIMIZERS
 
 
@@ -150,7 +150,7 @@ class SearchArgs:
     max_node_size: Annotated[
         HumanInt | None,
         tyro.conf.DisallowNone,
-        tyro.conf.arg(aliases=["-m"], help="Size of the puzzle"),
+        tyro.conf.arg(aliases=["-m"], help="Maximum number of nodes to search."),
     ] = None
     batch_size: Annotated[
         HumanInt | None,
@@ -160,7 +160,7 @@ class SearchArgs:
     cost_weight: Annotated[
         HumanFloat | None,
         tyro.conf.DisallowNone,
-        tyro.conf.arg(aliases=["-w"], help="Weight for the A* search"),
+        tyro.conf.arg(aliases=["-w"], help="Weight for the search cost."),
     ] = None
     pop_ratio: Annotated[
         HumanFloat | None,
@@ -279,17 +279,13 @@ class EvalArgs:
 
 
 @dataclass
-class HeuristicArgs:
-    neural_heuristic: Annotated[
-        bool, tyro.conf.arg(aliases=["-nn"], help="Use neural heuristic")
-    ] = False
-    param_path: Annotated[
+class BenchmarkModelArgs:
+    model: Annotated[
         str | None,
         tyro.conf.DisallowNone,
-        tyro.conf.arg(help="Path to the heuristic parameter file."),
-    ] = None
-    model_type: Annotated[
-        str | None, tyro.conf.DisallowNone, tyro.conf.arg(help="Type of the heuristic model.")
+        tyro.conf.arg(
+            help="Registered pretrained model alias (e.g. default, 4M, hlg, conv) or local checkpoint path (.pkl)."
+        ),
     ] = None
     use_quantize: Annotated[
         bool, tyro.conf.arg(aliases=["-q"], help="Use quantization (defaults to int8).")
@@ -301,31 +297,17 @@ class HeuristicArgs:
 
 
 @dataclass
-class QFunctionArgs:
-    neural_qfunction: Annotated[
-        bool, tyro.conf.arg(aliases=["-nn"], help="Use neural q function")
+class SearchModelArgs(BenchmarkModelArgs):
+    neural: Annotated[
+        bool,
+        tyro.conf.arg(aliases=["-nn"], help="Use neural model (shorthand for --model default)."),
     ] = False
-    param_path: Annotated[
-        str | None,
-        tyro.conf.DisallowNone,
-        tyro.conf.arg(help="Path to the Q-function parameter file."),
-    ] = None
-    model_type: Annotated[
-        str | None, tyro.conf.DisallowNone, tyro.conf.arg(help="Type of the Q-function model.")
-    ] = None
-    use_quantize: Annotated[
-        bool, tyro.conf.arg(aliases=["-q"], help="Use quantization (defaults to int8).")
-    ] = False
-    quant_type: Annotated[
-        Literal["int8", "int4", "int4_w8a", "int8_w_only"],
-        tyro.conf.arg(help="Specific AQT quantization configuration to use."),
-    ] = "int8"
 
 
 @dataclass
 class VisualizeArgs:
     visualize_terminal: Annotated[
-        bool, tyro.conf.arg(aliases=["-vt"], help="Visualize the path with terminal")
+        bool, tyro.conf.arg(aliases=["-vt"], help="Visualize the path in terminal")
     ] = False
     visualize_imgs: Annotated[
         bool, tyro.conf.arg(aliases=["-vi"], help="Visualize the path with gif images")
@@ -355,7 +337,6 @@ class TrainArgs:
         HumanInt | None, tyro.conf.DisallowNone, tyro.conf.arg(aliases=["-tmb"])
     ] = None
     key: Annotated[int | None, tyro.conf.DisallowNone, tyro.conf.arg(aliases=["-k"])] = None
-    reset: Annotated[BoolValue | None, tyro.conf.DisallowNone, tyro.conf.arg(aliases=["-r"])] = None
     loss_threshold: Annotated[
         HumanFloat | None, tyro.conf.DisallowNone, tyro.conf.arg(aliases=["-lt"])
     ] = None
@@ -455,74 +436,64 @@ class TrainArgs:
     ] = None
     preset: Annotated[
         str,
-        tyro.conf.arg(aliases=["-pre"], help="Training configuration preset for heuristic train."),
+        tyro.conf.arg(aliases=["-pre"], help="Training configuration preset."),
     ] = "davi"
 
 
 @dataclass
-class NeuralArgs:
-    param_path: Annotated[
-        str | None,
-        tyro.conf.DisallowNone,
-        tyro.conf.arg(help="Path to the heuristic parameter file."),
-    ] = None
+class TrainModelArgs:
     blueprint: Annotated[
         str | None,
         tyro.conf.DisallowNone,
         tyro.conf.arg(
             aliases=["-bp"],
-            help="Blueprint preset name or YAML path. Replaces the --model-type preset and its "
-            "registry overrides.",
+            help="Blueprint preset name or YAML path for fresh training.",
         ),
     ] = None
     blueprint_override: Annotated[
         tuple[str, ...],
+        tyro.conf.UseAppendAction,
         tyro.conf.arg(
             aliases=["-bo"],
-            help="Dotlist overrides applied to the blueprint, e.g. backbone.hidden_dim=512.",
+            help="Repeatable dotlist override applied to the blueprint, e.g. -bo backbone.hidden_dim=512.",
         ),
     ] = ()
-    model_type: Annotated[
+    checkpoint: Annotated[
         str | None,
         tyro.conf.DisallowNone,
-        tyro.conf.arg(help="Registry entry that selects the default blueprint and checkpoint."),
+        tyro.conf.arg(
+            help="Local checkpoint path (.pkl) to warm-start weights and restore architecture from."
+        ),
     ] = None
-    use_quantize: Annotated[
-        bool, tyro.conf.arg(aliases=["-q"], help="Use quantization (defaults to int8).")
-    ] = False
-    quant_type: Annotated[
-        Literal["int8", "int4", "int4_w8a", "int8_w_only"],
-        tyro.conf.arg(help="Specific AQT quantization configuration to use."),
-    ] = "int8"
 
 
 @dataclass
-class HeuristicSearchArgs(PuzzleArgs, SearchArgs, VisualizeArgs, HeuristicArgs):
+class HeuristicSearchArgs(PuzzleArgs, SearchArgs, VisualizeArgs, SearchModelArgs):
     """Puzzle, search, visualization and heuristic settings."""
 
 
 @dataclass
-class QFunctionSearchArgs(PuzzleArgs, SearchArgs, VisualizeArgs, QFunctionArgs):
+class QFunctionSearchArgs(PuzzleArgs, SearchArgs, VisualizeArgs, SearchModelArgs):
     """Puzzle, search, visualization and Q-function settings."""
 
 
 @dataclass
-class HeuristicBenchmarkArgs(BenchmarkArgs, EvalArgs, HeuristicArgs):
+class HeuristicBenchmarkArgs(BenchmarkArgs, EvalArgs, BenchmarkModelArgs):
     output_dir: Path | None = None
 
 
 @dataclass
-class QFunctionBenchmarkArgs(BenchmarkArgs, EvalArgs, QFunctionArgs):
+class QFunctionBenchmarkArgs(BenchmarkArgs, EvalArgs, BenchmarkModelArgs):
     output_dir: Path | None = None
 
 
 @dataclass
-class HeuristicTrainArgs(TrainPuzzleArgs, TrainArgs, NeuralArgs):
+class HeuristicTrainArgs(TrainPuzzleArgs, TrainArgs, TrainModelArgs):
     """Train a neural heuristic. Unspecified values come from the preset."""
 
 
 @dataclass
-class QFunctionTrainArgs(TrainPuzzleArgs, TrainArgs, NeuralArgs):
+class QFunctionTrainArgs(TrainPuzzleArgs, TrainArgs, TrainModelArgs):
     """Train a neural Q-function. Unspecified values come from the preset."""
 
     preset: Annotated[str, tyro.conf.arg(aliases=["-pre"])] = "qlearning"
@@ -546,75 +517,107 @@ def _train_presets():
     return train_presets
 
 
-NeuralRole = Literal["heuristic", "qfunction"]
-_NEURAL_CONFIG_KEYS: dict[NeuralRole, str] = {
+ModelRole = Literal["heuristic", "qfunction"]
+_NEURAL_CONFIG_KEYS: dict[ModelRole, str] = {
     "heuristic": "heuristic_config",
     "qfunction": "q_config",
 }
+_COMPONENT_CLASSES = {
+    "heuristic": NeuralHeuristic,
+    "qfunction": NeuralQFunction,
+}
 
 
-def build_neural_component(
-    puzzle_bundle,
-    puzzle,
-    puzzle_name: str,
-    role: NeuralRole,
-    *,
-    param_path: str | None,
-    model_type: str,
-    reset_params: bool,
-    blueprint_source: str | None = None,
-    blueprint_overrides: tuple[str, ...] = (),
-    aqt_cfg: str | None = None,
-) -> dict:
-    """Build a neural heuristic or Q-function from its registry entry and optional blueprint."""
+@dataclass(frozen=True)
+class LocalCheckpointRef:
+    path: Path
+    fallback_blueprint: Blueprint | None = None
+
+    def resolve(self, puzzle: Any) -> tuple[Path, Blueprint | None]:
+        if not self.path.is_file():
+            raise FileNotFoundError(f"Checkpoint file not found: '{self.path}'")
+        return self.path, self.fallback_blueprint
+
+
+@dataclass(frozen=True)
+class RegistryModelRef:
+    alias: str
+    path_template: str
+    legacy_blueprint: str | None = None
+    legacy_overrides: tuple[str, ...] = ()
+
+    def resolve(self, puzzle: Any) -> tuple[Path, Blueprint | None]:
+        resolved_str = resolve_model_path(self.path_template)
+        if not is_model_downloaded(resolved_str):
+            resolved_str = download_model(resolved_str)
+        fallback_bp = (
+            resolve_blueprint_for_puzzle(self.legacy_blueprint, self.legacy_overrides, puzzle)
+            if self.legacy_blueprint is not None
+            else None
+        )
+        return Path(resolved_str), fallback_bp
+
+
+def _resolve_source_puzzle_bundle(bundle: PuzzleBundle | BenchmarkBundle) -> PuzzleBundle:
+    if isinstance(bundle, BenchmarkBundle):
+        return _puzzle_bundles()[bundle.puzzle_name]
+    return bundle
+
+
+def resolve_checkpoint_catalog(
+    bundle: PuzzleBundle | BenchmarkBundle, role: ModelRole
+) -> dict[str, PretrainedCheckpoint]:
+    """Return the unformatted pretrained checkpoint catalog for a bundle and role."""
+    source_bundle = _resolve_source_puzzle_bundle(bundle)
     if role == "heuristic":
-        nn_configs, component_cls, err_msg = (
-            puzzle_bundle.heuristic_nn_configs,
-            NeuralHeuristic,
-            "Neural heuristic",
-        )
-    else:
-        nn_configs, component_cls, err_msg = (
-            puzzle_bundle.q_function_nn_configs,
-            NeuralQFunction,
-            "Neural Q-function",
-        )
-    if nn_configs is None:
-        raise ValueError(f"{err_msg} not available for puzzle '{puzzle_name}'.")
-    nn_config = nn_configs.get(model_type)
-    if nn_config is None:
-        raise ValueError(
-            f"{err_msg} config type '{model_type}' not available for puzzle '{puzzle_name}'."
+        return dict(source_bundle.heuristic_checkpoints)
+    return dict(source_bundle.q_function_checkpoints)
+
+
+def _is_explicit_local_path(value: str) -> bool:
+    return value.endswith(".pkl") or "/" in value or "\\" in value or value.startswith((".", "~"))
+
+
+def _default_fallback_blueprint(
+    bundle: PuzzleBundle | BenchmarkBundle, puzzle: Any
+) -> Blueprint | None:
+    source_bundle = _resolve_source_puzzle_bundle(bundle)
+    if source_bundle.default_blueprint is None:
+        return None
+    return resolve_blueprint_for_puzzle(source_bundle.default_blueprint, (), puzzle)
+
+
+def resolve_model_ref(
+    model: str,
+    bundle: PuzzleBundle | BenchmarkBundle,
+    role: ModelRole,
+    puzzle: Any,
+) -> LocalCheckpointRef | RegistryModelRef:
+    """Resolve an inference ``--model`` token to a local checkpoint or registered Hub alias."""
+    if _is_explicit_local_path(model):
+        return LocalCheckpointRef(
+            path=Path(model).expanduser(),
+            fallback_blueprint=_default_fallback_blueprint(bundle, puzzle),
         )
 
-    if param_path is None:
-        if nn_config.param_path is None:
-            raise ValueError(f"Default parameter path not found for puzzle '{puzzle_name}'.")
-        param_path = (
-            nn_config.param_path.format(size=puzzle.size)
-            if "{size}" in nn_config.param_path
-            else nn_config.param_path
+    catalog = resolve_checkpoint_catalog(bundle, role)
+    entry = catalog.get(model)
+    if entry is not None:
+        formatted_path = (
+            entry.path.format(size=puzzle.size) if "{size}" in entry.path else entry.path
+        )
+        return RegistryModelRef(
+            alias=model,
+            path_template=formatted_path,
+            legacy_blueprint=entry.legacy_blueprint,
+            legacy_overrides=entry.legacy_overrides,
         )
 
-    if not reset_params and (blueprint_source is not None or blueprint_overrides):
-        raise ValueError(
-            "--blueprint/--blueprint-override only shape fresh weights; resuming a checkpoint "
-            "uses the blueprint saved with it. Pass --reset to start from new weights."
-        )
-    if blueprint_source is None:
-        overrides = (*nn_config.overrides, *blueprint_overrides)
-        blueprint = load_blueprint(nn_config.blueprint, overrides)
-    else:
-        blueprint = load_blueprint(blueprint_source, blueprint_overrides)
-
-    component = component_cls(
-        puzzle, blueprint, path=param_path, init_params=reset_params, aqt_cfg=aqt_cfg
+    available = sorted(catalog)
+    raise ValueError(
+        f"Unknown {role} model alias '{model}'. Available aliases: {available}. "
+        "To load a local file, pass a path ending in '.pkl' or containing a path separator."
     )
-    # Attach runtime metadata (model type / path / param stats) for nicer config printing.
-    attach_runtime_metadata(
-        component, model_type=model_type, param_path=param_path, extra={"aqt_cfg": aqt_cfg}
-    )
-    return {role: component, _NEURAL_CONFIG_KEYS[role]: component.blueprint.model_dump(mode="json")}
 
 
 def _build_puzzle(puzzle_opts: PuzzleOptions, *, default_hard: bool):
@@ -808,63 +811,64 @@ def resolve_eval(kwargs: dict, *, variant: str = "default") -> dict:
     return kwargs
 
 
-def resolve_heuristic(kwargs: dict) -> dict:
-    heuristic_kwargs = map_kwargs_to_pydantic(HeuristicOptions, kwargs)
-    heuristic_opts = HeuristicOptions(**heuristic_kwargs)
+def resolve_search_model(kwargs: dict, role: ModelRole, *, is_benchmark: bool) -> dict:
+    """Resolve the heuristic or Q-function for ``test`` or ``benchmark`` commands."""
+    model = kwargs.pop("model")
+    neural = False if is_benchmark else kwargs.pop("neural")
     use_quantize = kwargs.pop("use_quantize")
     quant_type = kwargs.pop("quant_type")
     aqt_cfg = quant_type if use_quantize else None
     puzzle_bundle = kwargs.pop("puzzle_bundle")
     puzzle = kwargs["puzzle"]
-    is_eval = kwargs.get("eval_options", None) is not None
-    if heuristic_opts.neural_heuristic or is_eval:
-        heuristic: Heuristic = build_neural_component(
-            puzzle_bundle,
-            puzzle,
-            kwargs["puzzle_name"],
-            "heuristic",
-            param_path=heuristic_opts.param_path,
-            model_type=heuristic_opts.model_type or "default",
-            reset_params=False,
-            aqt_cfg=aqt_cfg,
-        )["heuristic"]
-    else:
-        heuristic_callable = puzzle_bundle.heuristic
-        if heuristic_callable is None:
-            raise ValueError(f"Heuristic not available for puzzle '{kwargs['puzzle_name']}'.")
-        heuristic: Heuristic = heuristic_callable(puzzle)
-    kwargs["heuristic"] = heuristic
-    kwargs["heuristic_options"] = heuristic_opts
-    return kwargs
+    puzzle_name = kwargs["puzzle_name"]
 
-
-def resolve_qfunction(kwargs: dict) -> dict:
-    q_kwargs = map_kwargs_to_pydantic(QFunctionOptions, kwargs)
-    q_opts = QFunctionOptions(**q_kwargs)
-    use_quantize = kwargs.pop("use_quantize")
-    quant_type = kwargs.pop("quant_type")
-    aqt_cfg = quant_type if use_quantize else None
-    puzzle_bundle = kwargs.pop("puzzle_bundle")
-    puzzle = kwargs["puzzle"]
-    is_eval = kwargs.get("eval_options", None) is not None
-    if q_opts.neural_qfunction or is_eval:
-        qfunction: QFunction = build_neural_component(
-            puzzle_bundle,
-            puzzle,
-            kwargs["puzzle_name"],
-            "qfunction",
-            param_path=q_opts.param_path,
-            model_type=q_opts.model_type or "default",
-            reset_params=False,
-            aqt_cfg=aqt_cfg,
-        )["qfunction"]
+    if is_benchmark:
+        if model is None:
+            if isinstance(puzzle_bundle, BenchmarkBundle):
+                model = (
+                    puzzle_bundle.default_heuristic_model
+                    if role == "heuristic"
+                    else puzzle_bundle.default_q_function_model
+                )
+            else:
+                catalog = resolve_checkpoint_catalog(puzzle_bundle, role)
+                if "default" not in catalog:
+                    raise ValueError(
+                        f"No default pretrained {role} checkpoint registered for puzzle "
+                        f"'{puzzle_name}'. Pass --model <path>."
+                    )
+                model = "default"
     else:
-        q_callable = puzzle_bundle.q_function
-        if q_callable is None:
-            raise ValueError(f"Q-function not available for puzzle '{kwargs['puzzle_name']}'.")
-        qfunction: QFunction = q_callable(puzzle)
-    kwargs["qfunction"] = qfunction
-    kwargs["q_options"] = q_opts
+        use_neural = neural or (model is not None)
+        if not use_neural:
+            if use_quantize:
+                raise ValueError("--use-quantize (-q) requires --neural (-nn) or --model.")
+            builder = puzzle_bundle.heuristic if role == "heuristic" else puzzle_bundle.q_function
+            if builder is None:
+                raise ValueError(f"{role} not available for puzzle '{puzzle_name}'.")
+            kwargs[role] = builder(puzzle)
+            return kwargs
+        if model is None:
+            model = "default"
+
+    ref = resolve_model_ref(model, puzzle_bundle, role, puzzle)
+    local_path, fallback_bp = ref.resolve(puzzle)
+    component_cls = _COMPONENT_CLASSES[role]
+    component = component_cls.from_checkpoint(
+        puzzle, local_path, fallback_blueprint=fallback_bp
+    ).to_inference(aqt_cfg=aqt_cfg)
+    model_source = (
+        f"alias:{ref.alias}"
+        if isinstance(ref, RegistryModelRef)
+        else f"checkpoint:{local_path.stem}"
+    )
+    attach_runtime_metadata(
+        component,
+        model_source=model_source,
+        checkpoint_path=str(local_path),
+        aqt_cfg=aqt_cfg,
+    )
+    kwargs[role] = component
     return kwargs
 
 
@@ -910,49 +914,58 @@ def resolve_train(kwargs: dict, *, preset_category: str) -> dict:
     return kwargs
 
 
-def resolve_train_heuristic(kwargs: dict) -> dict:
+def resolve_train_model(kwargs: dict, role: ModelRole) -> dict:
+    """Build a fresh float32 blueprint model or warm-start from a local checkpoint."""
+    blueprint = kwargs.pop("blueprint")
+    blueprint_override = kwargs.pop("blueprint_override")
+    checkpoint = kwargs.pop("checkpoint")
+
+    if checkpoint is not None and (blueprint is not None or blueprint_override):
+        raise ValueError(
+            "--checkpoint cannot be combined with --blueprint (-bp) or --blueprint-override (-bo)."
+        )
+
     puzzle_bundle = kwargs["puzzle_bundle"]
     puzzle = kwargs["puzzle"]
     puzzle_name = kwargs["puzzle_name"]
-    reset = kwargs["train_options"].reset
-    use_quantize = kwargs.pop("use_quantize")
-    quant_type = kwargs.pop("quant_type")
-    aqt_cfg = quant_type if use_quantize else None
-    result = build_neural_component(
-        puzzle_bundle,
-        puzzle,
-        puzzle_name,
-        "heuristic",
-        param_path=kwargs.pop("param_path"),
-        model_type=kwargs.pop("model_type") or "default",
-        reset_params=reset,
-        blueprint_source=kwargs.pop("blueprint"),
-        blueprint_overrides=kwargs.pop("blueprint_override"),
-        aqt_cfg=aqt_cfg,
-    )
-    kwargs.update(result)
-    return kwargs
+    train_options: DistTrainOptions = kwargs["train_options"]
 
+    if train_options.using_hindsight_target and puzzle.fixed_target:
+        raise ValueError(
+            f"--using-hindsight-target (-her) is not supported for fixed-target puzzle "
+            f"'{puzzle_name}'; use a '*-random' puzzle variant instead."
+        )
 
-def resolve_train_qfunction(kwargs: dict) -> dict:
-    puzzle_bundle = kwargs["puzzle_bundle"]
-    puzzle = kwargs["puzzle"]
-    puzzle_name = kwargs["puzzle_name"]
-    reset = kwargs["train_options"].reset
-    use_quantize = kwargs.pop("use_quantize")
-    quant_type = kwargs.pop("quant_type")
-    aqt_cfg = quant_type if use_quantize else None
-    result = build_neural_component(
-        puzzle_bundle,
-        puzzle,
-        puzzle_name,
-        "qfunction",
-        param_path=kwargs.pop("param_path"),
-        model_type=kwargs.pop("model_type") or "default",
-        reset_params=reset,
-        blueprint_source=kwargs.pop("blueprint"),
-        blueprint_overrides=kwargs.pop("blueprint_override"),
-        aqt_cfg=aqt_cfg,
-    )
-    kwargs.update(result)
+    component_cls = _COMPONENT_CLASSES[role]
+    if checkpoint is not None:
+        ref = LocalCheckpointRef(
+            path=Path(checkpoint).expanduser(),
+            fallback_blueprint=_default_fallback_blueprint(puzzle_bundle, puzzle),
+        )
+        local_path, fallback_bp = ref.resolve(puzzle)
+        component = component_cls.from_checkpoint(
+            puzzle, local_path, fallback_blueprint=fallback_bp
+        )
+        attach_runtime_metadata(
+            component,
+            model_source=f"checkpoint:{local_path.stem}",
+            checkpoint_path=str(local_path),
+        )
+    else:
+        source = blueprint or puzzle_bundle.default_blueprint
+        if source is None:
+            raise ValueError(
+                f"Puzzle '{puzzle_name}' has no default blueprint; pass --blueprint (-bp) explicitly."
+            )
+        resolved_bp = resolve_blueprint_for_puzzle(source, blueprint_override, puzzle)
+        component = component_cls.from_blueprint(puzzle, resolved_bp)
+        attach_runtime_metadata(
+            component,
+            model_source="fresh",
+            blueprint_source=source,
+            blueprint_overrides=blueprint_override,
+        )
+
+    kwargs[role] = component
+    kwargs[_NEURAL_CONFIG_KEYS[role]] = component.blueprint.model_dump(mode="json")
     return kwargs

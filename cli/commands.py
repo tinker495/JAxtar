@@ -11,10 +11,9 @@ from helpers import heuristic_dist_format, qfunction_dist_format
 from .options import (
     HeuristicSearchArgs,
     QFunctionSearchArgs,
-    resolve_heuristic,
     resolve_puzzle,
-    resolve_qfunction,
     resolve_search,
+    resolve_search_model,
     resolve_visualize,
 )
 from .runtime import run_cli
@@ -29,8 +28,8 @@ def _build_search_command(entry: SearchAlgorithmEntry):
     def run(options):
         kwargs = resolve_puzzle(asdict(options))
         kwargs = resolve_search(kwargs, variant="beam" if entry.is_beam else "default")
-        resolver = resolve_heuristic if entry.component_kind == "heuristic" else resolve_qfunction
-        kwargs = resolve_visualize(resolver(kwargs))
+        kwargs = resolve_search_model(kwargs, entry.component_kind, is_benchmark=False)
+        kwargs = resolve_visualize(kwargs)
         component = kwargs[entry.component_kind]
         if entry.component_kind == "heuristic":
             dist_fn = component.distance

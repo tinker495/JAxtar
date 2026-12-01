@@ -4,6 +4,7 @@ import logging
 from typing import Any, Dict, Tuple
 
 import jax
+import jax.numpy as jnp
 from flax.core.frozen_dict import FrozenDict
 
 from .formatting import human_format
@@ -114,52 +115,46 @@ def jax_param_stats(params: Any, aqt_cfg: str | None = None) -> Dict[str, Any]:
     }
 
 
+def _extract_param_dtype(params: Any) -> str | None:
+    if params is None:
+        return None
+    tree = (
+        params["params"]
+        if isinstance(params, (dict, FrozenDict)) and "params" in params
+        else params
+    )
+    for leaf in jax.tree_util.tree_leaves(tree):
+        if leaf is not None and hasattr(leaf, "dtype") and jnp.issubdtype(leaf.dtype, jnp.floating):
+            return str(jnp.dtype(leaf.dtype))
+    return None
+
+
 def attach_runtime_metadata(
     component: Any,
     *,
-    model_type: str | None = None,
-    param_path: str | None = None,
-    extra: Dict[str, Any] | None = None,
+    model_source: str,
+    checkpoint_path: str | None = None,
+    blueprint_source: str | None = None,
+    blueprint_overrides: tuple[str, ...] = (),
+    aqt_cfg: str | None = None,
 ) -> None:
-    """
-    Attach a small runtime-only metadata block to a heuristic/qfunction instance.
-    This is used by CLI config printing (`*_metadata`) to show model type + param stats.
-    """
-    if component is None or not hasattr(component, "metadata"):
+    """Populate ephemeral runtime telemetry on a neural distance component."""
+    if component is None:
         return
 
-    md = getattr(component, "metadata", None)
-    if not isinstance(md, dict):
-        md = {}
-        setattr(component, "metadata", md)
+    runtime: dict[str, Any] = {
+        "model_source": model_source,
+        "checkpoint_path": checkpoint_path,
+        "blueprint_source": blueprint_source,
+        "blueprint_overrides": list(blueprint_overrides),
+        "checkpoint_format": component.checkpoint_format,
+        "param_dtype": _extract_param_dtype(component.params),
+        "aqt_cfg": aqt_cfg,
+    }
 
-    runtime = md.get("runtime")
-    if not isinstance(runtime, dict):
-        runtime = {}
-        md["runtime"] = runtime
+    try:
+        runtime["param_stats"] = jax_param_stats(component.params, aqt_cfg=aqt_cfg)
+    except (ValueError, RuntimeError, AttributeError, TypeError):
+        runtime["param_stats"] = {"error": "failed_to_compute"}
 
-    if model_type is not None:
-        runtime["model_type"] = model_type
-    if param_path is not None:
-        runtime["param_path"] = param_path
-
-    # Check for aqt_cfg
-    aqt_cfg = getattr(component, "aqt_cfg", None)
-    if aqt_cfg is None:
-        aqt_cfg = md.get("aqt_cfg")
-    if aqt_cfg is None and extra:
-        aqt_cfg = extra.get("aqt_cfg")
-
-    if aqt_cfg:
-        runtime["aqt_cfg"] = aqt_cfg
-
-    # Params can be large; we only compute small aggregated stats.
-    if hasattr(component, "params"):
-        try:
-            runtime["param_stats"] = jax_param_stats(getattr(component, "params"), aqt_cfg=aqt_cfg)
-        except (ValueError, RuntimeError, AttributeError, TypeError):
-            # Best-effort: don't break CLI for stats issues.
-            runtime.setdefault("param_stats", {"error": "failed_to_compute"})
-
-    if extra:
-        runtime.update(extra)
+    component.runtime_metadata = runtime

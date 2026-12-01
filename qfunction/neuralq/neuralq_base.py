@@ -9,7 +9,6 @@ from qfunction.q_base import QFunction
 
 class NeuralQFunction(NeuralDistanceBase, QFunction):
     role: ClassVar[Literal["heuristic", "qfunction"]] = "qfunction"
-    load_error_name = "NeuralQFunction"
 
     def _action_size(self, puzzle: Puzzle) -> int:
         return puzzle.action_size

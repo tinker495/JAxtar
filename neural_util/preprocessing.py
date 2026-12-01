@@ -235,30 +235,3 @@ def slidepuzzle_diff_pos(
         [pos(i, target_board_unpacked) for i in current_board_unpacked], dtype=jnp.int8
     )  # [size*size, 2]
     return base_xy - tpos
-
-
-def preload_metadata(path, is_model_downloaded_fn, download_model_fn, load_params_fn):
-    """Load metadata (and optionally cache params) from a saved model file.
-
-    This logic is shared between NeuralHeuristic and NeuralQFunction.
-
-    Args:
-        path: Path to the model file.
-        is_model_downloaded_fn: Callable to check if model is downloaded.
-        download_model_fn: Callable to download the model.
-        load_params_fn: Callable to load params and metadata from a file.
-
-    Returns:
-        Tuple of (params_or_none, metadata_dict, resolved_path).
-    """
-    import pickle
-
-    try:
-        resolved_path = path
-        if not is_model_downloaded_fn(resolved_path):
-            resolved_path = download_model_fn(resolved_path)
-        params, metadata = load_params_fn(resolved_path)
-        return params, metadata or {}, resolved_path
-    except (FileNotFoundError, pickle.PickleError, OSError, RuntimeError) as e:
-        print(f"Error loading metadata from {path}: {e}")
-        return None, {}, path

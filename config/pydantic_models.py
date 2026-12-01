@@ -176,18 +176,6 @@ class VisualizeOptions(BaseModel):
     max_animation_time: int = 10
 
 
-class HeuristicOptions(BaseModel):
-    neural_heuristic: bool = False
-    param_path: Optional[str] = None
-    model_type: Optional[str] = "default"
-
-
-class QFunctionOptions(BaseModel):
-    neural_qfunction: bool = False
-    param_path: Optional[str] = None
-    model_type: Optional[str] = "default"
-
-
 class DistTrainOptions(BaseModel):
     steps: int = int(5e3)
     dataset_batch_size: int = 8192 * 256
@@ -195,7 +183,6 @@ class DistTrainOptions(BaseModel):
     sampling_non_backtracking_steps: int = 1
     train_minibatch_size: int = 8192
     key: int = 0
-    reset: bool = True
     loss_threshold: float = float("inf")
     update_interval: int = 32
     force_update_interval: int = 2048
@@ -257,12 +244,12 @@ class DistTrainOptions(BaseModel):
     )
 
 
-class NeuralModelConfig(BaseModel):
-    """Registry entry: a blueprint preset, dotlist overrides and the default checkpoint path."""
+class PretrainedCheckpoint(BaseModel):
+    """Catalog entry pointing to a pretrained checkpoint path and optional legacy fallback."""
 
-    blueprint: str
-    overrides: tuple[str, ...] = ()
-    param_path: Optional[str] = None
+    path: str
+    legacy_blueprint: Optional[str] = None
+    legacy_overrides: tuple[str, ...] = ()
 
 
 class PuzzleConfig(BaseModel):
@@ -275,10 +262,11 @@ class PuzzleBundle(BaseModel):
     puzzle: Optional[Union[Callable, PuzzleConfig]] = None
     puzzle_hard: Optional[Union[Callable, PuzzleConfig]] = None
     eval_benchmark: Optional[str] = None
+    default_blueprint: Optional[str] = None
     heuristic: Callable = EmptyHeuristic
-    heuristic_nn_configs: Optional[Dict[str, NeuralModelConfig]] = None
+    heuristic_checkpoints: Dict[str, PretrainedCheckpoint] = Field(default_factory=dict)
     q_function: Callable = EmptyQFunction
-    q_function_nn_configs: Optional[Dict[str, NeuralModelConfig]] = None
+    q_function_checkpoints: Dict[str, PretrainedCheckpoint] = Field(default_factory=dict)
     k_max: int = 50
     eval_options_configs: Dict[str, EvalOptions] = Field(default_factory=_default_eval_configs)
     search_options_configs: Dict[str, SearchOptions] = Field(
@@ -290,9 +278,10 @@ class PuzzleBundle(BaseModel):
 
 class BenchmarkBundle(BaseModel):
     benchmark: Callable
+    puzzle_name: str
     benchmark_args: Dict[str, Any] = Field(default_factory=dict)
-    heuristic_nn_configs: Optional[Dict[str, NeuralModelConfig]] = None
-    q_function_nn_configs: Optional[Dict[str, NeuralModelConfig]] = None
+    default_heuristic_model: str = "default"
+    default_q_function_model: str = "default"
     eval_options_configs: Dict[str, EvalOptions] = Field(default_factory=_default_eval_configs)
     search_options_configs: Dict[str, SearchOptions] = Field(
         default_factory=_default_search_configs
