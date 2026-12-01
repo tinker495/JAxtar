@@ -40,7 +40,6 @@ from qfunction.q_base import QFromHeuristic
 
 from .pydantic_models import (
     EvalOptions,
-    PretrainedCheckpoint,
     PuzzleBundle,
     PuzzleConfig,
     SearchOptions,
@@ -55,34 +54,6 @@ def _q_from_heuristic(heuristic_cls):
     return build_q
 
 
-def _rubikscube_checkpoints(
-    params_dir: str,
-    prefix: str,
-    *,
-    legacy_overrides: tuple[str, ...] = (),
-) -> Dict[str, PretrainedCheckpoint]:
-    return {
-        "default": PretrainedCheckpoint(
-            path=f"{params_dir}/{prefix}_{{size}}_v2.pkl",
-            legacy_blueprint="rubikscube/resmlp",
-            legacy_overrides=legacy_overrides,
-        ),
-        "4M": PretrainedCheckpoint(
-            path=f"{params_dir}/{prefix}_{{size}}_4M_v2.pkl",
-            legacy_blueprint="rubikscube/resmlp-4m",
-            legacy_overrides=legacy_overrides,
-        ),
-        "hlg": PretrainedCheckpoint(
-            path=f"{params_dir}/{prefix}-hlg_{{size}}_v2.pkl",
-            legacy_blueprint="rubikscube/resmlp-hlg",
-            legacy_overrides=legacy_overrides,
-        ),
-    }
-
-
-_H_PARAMS = "heuristic/neuralheuristic/model/params"
-_Q_PARAMS = "qfunction/neuralq/model/params"
-
 puzzle_bundles: Dict[str, PuzzleBundle] = {
     "n-puzzle": PuzzleBundle(
         puzzle=SlidePuzzle,
@@ -91,26 +62,6 @@ puzzle_bundles: Dict[str, PuzzleBundle] = {
         default_blueprint="slidepuzzle/resmlp",
         heuristic=SlidePuzzleHeuristic,
         q_function=_q_from_heuristic(SlidePuzzleHeuristic),
-        heuristic_checkpoints={
-            "default": PretrainedCheckpoint(
-                path=f"{_H_PARAMS}/n-puzzle_{{size}}_v2.pkl",
-                legacy_blueprint="slidepuzzle/resmlp",
-            ),
-            "conv": PretrainedCheckpoint(
-                path=f"{_H_PARAMS}/n-puzzle-conv_{{size}}_v2.pkl",
-                legacy_blueprint="slidepuzzle/conv",
-            ),
-        },
-        q_function_checkpoints={
-            "default": PretrainedCheckpoint(
-                path=f"{_Q_PARAMS}/n-puzzle_{{size}}_v2.pkl",
-                legacy_blueprint="slidepuzzle/resmlp",
-            ),
-            "conv": PretrainedCheckpoint(
-                path=f"{_Q_PARAMS}/n-puzzle-conv_{{size}}_v2.pkl",
-                legacy_blueprint="slidepuzzle/conv",
-            ),
-        },
         eval_benchmark="slide15-deepcubea",
     ),
     "n-puzzle-random": PuzzleBundle(
@@ -119,28 +70,6 @@ puzzle_bundles: Dict[str, PuzzleBundle] = {
         default_blueprint="slidepuzzle/resmlp",
         heuristic=SlidePuzzleHeuristic,
         q_function=_q_from_heuristic(SlidePuzzleHeuristic),
-        heuristic_checkpoints={
-            "default": PretrainedCheckpoint(
-                path=f"{_H_PARAMS}/n-puzzle-random_{{size}}_v2.pkl",
-                legacy_blueprint="slidepuzzle/resmlp",
-                legacy_overrides=("encoder.goal=random",),
-            ),
-            "conv": PretrainedCheckpoint(
-                path=f"{_H_PARAMS}/n-puzzle-conv_{{size}}_v2.pkl",
-                legacy_blueprint="slidepuzzle/conv",
-            ),
-        },
-        q_function_checkpoints={
-            "default": PretrainedCheckpoint(
-                path=f"{_Q_PARAMS}/n-puzzle-random_{{size}}_v2.pkl",
-                legacy_blueprint="slidepuzzle/resmlp",
-                legacy_overrides=("encoder.goal=random",),
-            ),
-            "conv": PretrainedCheckpoint(
-                path=f"{_Q_PARAMS}/n-puzzle-conv_{{size}}_v2.pkl",
-                legacy_blueprint="slidepuzzle/conv",
-            ),
-        },
     ),
     "lightsout": PuzzleBundle(
         puzzle=LightsOut,
@@ -148,27 +77,6 @@ puzzle_bundles: Dict[str, PuzzleBundle] = {
         default_blueprint="lightsout/resmlp",
         heuristic=LightsOutHeuristic,
         q_function=_q_from_heuristic(LightsOutHeuristic),
-        heuristic_checkpoints={
-            "default": PretrainedCheckpoint(
-                path=f"{_H_PARAMS}/lightsout_{{size}}_v2.pkl",
-                legacy_blueprint="lightsout/resmlp",
-            ),
-            "conv": PretrainedCheckpoint(
-                path=f"{_H_PARAMS}/lightsout-conv_{{size}}_v2.pkl",
-                legacy_blueprint="lightsout/conv",
-            ),
-        },
-        q_function_checkpoints={
-            "default": PretrainedCheckpoint(
-                path=f"{_Q_PARAMS}/lightsout_{{size}}_v2.pkl",
-                legacy_blueprint="lightsout/resmlp",
-            ),
-            "conv": PretrainedCheckpoint(
-                path=f"{_Q_PARAMS}/lightsout-conv_{{size}}_v2.pkl",
-                legacy_blueprint="lightsout/conv",
-                legacy_overrides=("backbone.dense_dim=1024", "backbone.block_norm_fn=batch"),
-            ),
-        },
         eval_options_configs={
             "default": EvalOptions(
                 batch_size=1000,
@@ -191,20 +99,6 @@ puzzle_bundles: Dict[str, PuzzleBundle] = {
         default_blueprint="lightsout/resmlp",
         heuristic=LightsOutHeuristic,
         q_function=_q_from_heuristic(LightsOutHeuristic),
-        heuristic_checkpoints={
-            "default": PretrainedCheckpoint(
-                path=f"{_H_PARAMS}/lightsout-random_{{size}}_v2.pkl",
-                legacy_blueprint="lightsout/resmlp",
-                legacy_overrides=("encoder.goal=random",),
-            ),
-        },
-        q_function_checkpoints={
-            "default": PretrainedCheckpoint(
-                path=f"{_Q_PARAMS}/lightsout-random_{{size}}_v2.pkl",
-                legacy_blueprint="lightsout/resmlp",
-                legacy_overrides=("encoder.goal=random",),
-            ),
-        },
     ),
     "rubikscube": PuzzleBundle(
         puzzle=PuzzleConfig(callable=RubiksCube, initial_shuffle=10),
@@ -213,8 +107,6 @@ puzzle_bundles: Dict[str, PuzzleBundle] = {
         default_blueprint="rubikscube/resmlp",
         heuristic=RubiksCubeHeuristic,
         q_function=_q_from_heuristic(RubiksCubeHeuristic),
-        heuristic_checkpoints=_rubikscube_checkpoints(_H_PARAMS, "rubikscube"),
-        q_function_checkpoints=_rubikscube_checkpoints(_Q_PARAMS, "rubikscube"),
         eval_benchmark="rubikscube-deepcubea",
     ),
     "rubikscube-random": PuzzleBundle(
@@ -223,12 +115,6 @@ puzzle_bundles: Dict[str, PuzzleBundle] = {
         default_blueprint="rubikscube/resmlp",
         heuristic=RubiksCubeHeuristic,
         q_function=_q_from_heuristic(RubiksCubeHeuristic),
-        heuristic_checkpoints=_rubikscube_checkpoints(
-            _H_PARAMS, "rubikscube-random", legacy_overrides=("encoder.goal=random",)
-        ),
-        q_function_checkpoints=_rubikscube_checkpoints(
-            _Q_PARAMS, "rubikscube-random", legacy_overrides=("encoder.goal=random",)
-        ),
     ),
     "rubikscube-uqtm": PuzzleBundle(
         puzzle=PuzzleConfig(callable=RubiksCube, kwargs={"metric": "UQTM"}),
@@ -239,8 +125,6 @@ puzzle_bundles: Dict[str, PuzzleBundle] = {
         default_blueprint="rubikscube/resmlp",
         heuristic=RubiksCubeHeuristic,
         q_function=_q_from_heuristic(RubiksCubeHeuristic),
-        heuristic_checkpoints=_rubikscube_checkpoints(_H_PARAMS, "rubikscube-uqtm"),
-        q_function_checkpoints=_rubikscube_checkpoints(_Q_PARAMS, "rubikscube-uqtm"),
         eval_benchmark="rubikscube-santa333",
     ),
     "rubikscube-uqtm-random": PuzzleBundle(
@@ -252,12 +136,6 @@ puzzle_bundles: Dict[str, PuzzleBundle] = {
         default_blueprint="rubikscube/resmlp",
         heuristic=RubiksCubeHeuristic,
         q_function=_q_from_heuristic(RubiksCubeHeuristic),
-        heuristic_checkpoints=_rubikscube_checkpoints(
-            _H_PARAMS, "rubikscube-uqtm-random", legacy_overrides=("encoder.goal=random",)
-        ),
-        q_function_checkpoints=_rubikscube_checkpoints(
-            _Q_PARAMS, "rubikscube-uqtm-random", legacy_overrides=("encoder.goal=random",)
-        ),
     ),
     "cayley-pancake-7": PuzzleBundle(
         puzzle=lambda: CayleyPuzzle(**CayleyPresets.PANCAKE_7),
@@ -303,18 +181,6 @@ puzzle_bundles: Dict[str, PuzzleBundle] = {
         default_blueprint="sokoban/resmlp",
         heuristic=SokobanHeuristic,
         q_function=_q_from_heuristic(SokobanHeuristic),
-        heuristic_checkpoints={
-            "default": PretrainedCheckpoint(
-                path=f"{_H_PARAMS}/sokoban_{{size}}_v2.pkl",
-                legacy_blueprint="sokoban/resmlp",
-            )
-        },
-        q_function_checkpoints={
-            "default": PretrainedCheckpoint(
-                path=f"{_Q_PARAMS}/sokoban_{{size}}_v2.pkl",
-                legacy_blueprint="sokoban/resmlp",
-            )
-        },
         k_max=500,
     ),
     "pancake": PuzzleBundle(
@@ -322,18 +188,6 @@ puzzle_bundles: Dict[str, PuzzleBundle] = {
         default_blueprint="pancake/resmlp",
         heuristic=PancakeHeuristic,
         q_function=_q_from_heuristic(PancakeHeuristic),
-        heuristic_checkpoints={
-            "default": PretrainedCheckpoint(
-                path=f"{_H_PARAMS}/pancake_{{size}}_v2.pkl",
-                legacy_blueprint="pancake/resmlp",
-            )
-        },
-        q_function_checkpoints={
-            "default": PretrainedCheckpoint(
-                path=f"{_Q_PARAMS}/pancake_{{size}}_v2.pkl",
-                legacy_blueprint="pancake/resmlp",
-            )
-        },
     ),
     "hanoi": PuzzleBundle(puzzle=TowerOfHanoi),
     "topspin": PuzzleBundle(puzzle=TopSpin),
@@ -366,18 +220,6 @@ puzzle_bundles: Dict[str, PuzzleBundle] = {
         puzzle=PuzzleConfig(callable=WorldModelPuzzle, kwargs=dict(WorldModelPresets.RUBIKSCUBE)),
         k_max=26,
         default_blueprint="world-model/resmlp",
-        heuristic_checkpoints={
-            "default": PretrainedCheckpoint(
-                path=f"{_H_PARAMS}/rubikscube_world_model_None_v2.pkl",
-                legacy_blueprint="world-model/resmlp",
-            )
-        },
-        q_function_checkpoints={
-            "default": PretrainedCheckpoint(
-                path=f"{_Q_PARAMS}/rubikscube_world_model_None_v2.pkl",
-                legacy_blueprint="world-model/resmlp",
-            )
-        },
     ),
     "rubikscube_world_model_test": PuzzleBundle(
         puzzle=PuzzleConfig(
@@ -385,18 +227,6 @@ puzzle_bundles: Dict[str, PuzzleBundle] = {
         ),
         k_max=26,
         default_blueprint="world-model/resmlp",
-        heuristic_checkpoints={
-            "default": PretrainedCheckpoint(
-                path=f"{_H_PARAMS}/rubikscube_world_model_None_v2.pkl",
-                legacy_blueprint="world-model/resmlp",
-            )
-        },
-        q_function_checkpoints={
-            "default": PretrainedCheckpoint(
-                path=f"{_Q_PARAMS}/rubikscube_world_model_None_v2.pkl",
-                legacy_blueprint="world-model/resmlp",
-            )
-        },
     ),
     "rubikscube_world_model_reversed": PuzzleBundle(
         puzzle=PuzzleConfig(
@@ -404,18 +234,6 @@ puzzle_bundles: Dict[str, PuzzleBundle] = {
         ),
         k_max=26,
         default_blueprint="world-model/resmlp",
-        heuristic_checkpoints={
-            "default": PretrainedCheckpoint(
-                path=f"{_H_PARAMS}/rubikscube_world_model_None_v2.pkl",
-                legacy_blueprint="world-model/resmlp",
-            )
-        },
-        q_function_checkpoints={
-            "default": PretrainedCheckpoint(
-                path=f"{_Q_PARAMS}/rubikscube_world_model_None_v2.pkl",
-                legacy_blueprint="world-model/resmlp",
-            )
-        },
     ),
     "rubikscube_world_model_optimized": PuzzleBundle(
         puzzle=PuzzleConfig(
@@ -423,18 +241,6 @@ puzzle_bundles: Dict[str, PuzzleBundle] = {
         ),
         k_max=26,
         default_blueprint="world-model/resmlp",
-        heuristic_checkpoints={
-            "default": PretrainedCheckpoint(
-                path=f"{_H_PARAMS}/rubikscube_world_model_optimized_None_v2.pkl",
-                legacy_blueprint="world-model/resmlp",
-            )
-        },
-        q_function_checkpoints={
-            "default": PretrainedCheckpoint(
-                path=f"{_Q_PARAMS}/rubikscube_world_model_optimized_None_v2.pkl",
-                legacy_blueprint="world-model/resmlp",
-            )
-        },
     ),
     "rubikscube_world_model_optimized_test": PuzzleBundle(
         puzzle=PuzzleConfig(
@@ -443,18 +249,6 @@ puzzle_bundles: Dict[str, PuzzleBundle] = {
         ),
         k_max=26,
         default_blueprint="world-model/resmlp",
-        heuristic_checkpoints={
-            "default": PretrainedCheckpoint(
-                path=f"{_H_PARAMS}/rubikscube_world_model_optimized_None_v2.pkl",
-                legacy_blueprint="world-model/resmlp",
-            )
-        },
-        q_function_checkpoints={
-            "default": PretrainedCheckpoint(
-                path=f"{_Q_PARAMS}/rubikscube_world_model_optimized_None_v2.pkl",
-                legacy_blueprint="world-model/resmlp",
-            )
-        },
     ),
     "rubikscube_world_model_optimized_reversed": PuzzleBundle(
         puzzle=PuzzleConfig(
@@ -463,35 +257,11 @@ puzzle_bundles: Dict[str, PuzzleBundle] = {
         ),
         k_max=26,
         default_blueprint="world-model/resmlp",
-        heuristic_checkpoints={
-            "default": PretrainedCheckpoint(
-                path=f"{_H_PARAMS}/rubikscube_world_model_optimized_None_v2.pkl",
-                legacy_blueprint="world-model/resmlp",
-            )
-        },
-        q_function_checkpoints={
-            "default": PretrainedCheckpoint(
-                path=f"{_Q_PARAMS}/rubikscube_world_model_optimized_None_v2.pkl",
-                legacy_blueprint="world-model/resmlp",
-            )
-        },
     ),
     "sokoban_world_model": PuzzleBundle(
         puzzle=PuzzleConfig(callable=WorldModelPuzzle, kwargs=dict(WorldModelPresets.SOKOBAN)),
         k_max=500,
         default_blueprint="world-model/resmlp",
-        heuristic_checkpoints={
-            "default": PretrainedCheckpoint(
-                path=f"{_H_PARAMS}/sokoban_world_model_None_v2.pkl",
-                legacy_blueprint="world-model/resmlp",
-            )
-        },
-        q_function_checkpoints={
-            "default": PretrainedCheckpoint(
-                path=f"{_Q_PARAMS}/sokoban_world_model_None_v2.pkl",
-                legacy_blueprint="world-model/resmlp",
-            )
-        },
     ),
     "sokoban_world_model_optimized": PuzzleBundle(
         puzzle=PuzzleConfig(
@@ -499,18 +269,6 @@ puzzle_bundles: Dict[str, PuzzleBundle] = {
         ),
         k_max=500,
         default_blueprint="world-model/resmlp",
-        heuristic_checkpoints={
-            "default": PretrainedCheckpoint(
-                path=f"{_H_PARAMS}/sokoban_world_model_optimized_None_v2.pkl",
-                legacy_blueprint="world-model/resmlp",
-            )
-        },
-        q_function_checkpoints={
-            "default": PretrainedCheckpoint(
-                path=f"{_Q_PARAMS}/sokoban_world_model_optimized_None_v2.pkl",
-                legacy_blueprint="world-model/resmlp",
-            )
-        },
     ),
 }
 
@@ -528,7 +286,7 @@ def _sized_bundle(
 ) -> PuzzleBundle:
     """Create a size-bound copy of a base PuzzleBundle.
 
-    This preserves other bundle fields (default blueprint, checkpoint catalog, etc.).
+    This preserves other bundle fields (default blueprint, etc.).
     """
     sized_puzzle = PuzzleConfig(callable=puzzle_cls, kwargs={"size": size, **kwargs})
     if hard_cls is not None:

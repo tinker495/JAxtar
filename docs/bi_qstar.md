@@ -42,7 +42,7 @@ The `bi_qstar` command uses similar option groups to the `qstar` command.
 ### Q-Function Options
 
 -   `-nn, --neural`: Use the default neural network Q-function (shorthand for `--model default`).
--   `--model`: Registered pretrained model alias or local checkpoint path (`.pkl`). Activates neural mode automatically.
+-   `--model`: Registered pretrained model alias, `hf://` URI, or local checkpoint path (`.safetensors`/`.pkl`). Activates neural mode automatically.
 -   `-q, --use-quantize`: Enable quantized neural inference (requires `-nn` or `--model`).
 -   `--quant-type`: Quantization preset (`int8`, `int4`, `int4_w8a`, `int8_w_only`).
 
@@ -75,7 +75,7 @@ uv run benchmark bi-qstar \
   --num-eval 1 \
   --batch-size 16 \
   --max-node-size 4096 \
-  --model qfunction/neuralq/model/params/rubikscube_3_v2.pkl \
+  --model runs/qfunction_final.safetensors \
   --use-quantize \
   --quant-type int8
 ```

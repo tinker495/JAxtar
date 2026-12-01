@@ -349,7 +349,7 @@ def _run_distance_training(
 
         if train_options.eval_count > 0 and i % eval_interval == 0 and i != 0:
             search_model.params = jax.tree.map(jnp.copy, state.get_full_eval_params())
-            backup_path = os.path.join(logger.log_dir, f"{save_prefix}_{i}.pkl")
+            backup_path = os.path.join(logger.log_dir, f"{save_prefix}_{i}.safetensors")
             search_model.save_model(path=backup_path)
             if eval_options.num_eval > 0:
                 run_training_eval(

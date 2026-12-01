@@ -244,14 +244,6 @@ class DistTrainOptions(BaseModel):
     )
 
 
-class PretrainedCheckpoint(BaseModel):
-    """Catalog entry pointing to a pretrained checkpoint path and optional legacy fallback."""
-
-    path: str
-    legacy_blueprint: Optional[str] = None
-    legacy_overrides: tuple[str, ...] = ()
-
-
 class PuzzleConfig(BaseModel):
     callable: Callable
     initial_shuffle: Optional[int] = None
@@ -264,9 +256,7 @@ class PuzzleBundle(BaseModel):
     eval_benchmark: Optional[str] = None
     default_blueprint: Optional[str] = None
     heuristic: Callable = EmptyHeuristic
-    heuristic_checkpoints: Dict[str, PretrainedCheckpoint] = Field(default_factory=dict)
     q_function: Callable = EmptyQFunction
-    q_function_checkpoints: Dict[str, PretrainedCheckpoint] = Field(default_factory=dict)
     k_max: int = 50
     eval_options_configs: Dict[str, EvalOptions] = Field(default_factory=_default_eval_configs)
     search_options_configs: Dict[str, SearchOptions] = Field(

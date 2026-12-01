@@ -50,26 +50,27 @@ uv run jaxtar distance-train heuristic -p rubikscube -bp rubikscube/resmlp-4m \
 Repeat `-bo <key=value>` once per override. To warm-start training from an existing local checkpoint in `float32` (with a fresh optimizer and LR schedule, leaving the source file unmodified), pass `--checkpoint`:
 
 ```bash
-uv run jaxtar distance-train heuristic -p rubikscube --checkpoint runs/.../heuristic_final.pkl
+uv run jaxtar distance-train heuristic -p rubikscube --checkpoint runs/.../heuristic_final.safetensors
 ```
 
-`--checkpoint` is mutually exclusive with `-bp` and `-bo`, and never queries HuggingFace Hub.
+`--checkpoint` is mutually exclusive with `-bp` and `-bo`, accepts only local files (`.safetensors` or legacy `.pkl`), and never queries HuggingFace Hub.
 
 ## Inference (`--model`, `-nn`)
 
-Search (`test`) and evaluation (`benchmark`) load checkpoints via `--model <alias|path>`:
+Search (`test`) and evaluation (`benchmark`) load checkpoints via `--model <alias|hf://...|path>`:
 
--   **Registered alias** (e.g. `--model default`, `--model 4M`, `--model hlg`, `--model conv`): looks up the pretrained catalog in `config/puzzle_registry.py`, checks local cache, and downloads from `Tinker/JAxtar_models` on HuggingFace Hub if uncached.
--   **Local path** (tokens ending in `.pkl`, containing `/` or `\`, or starting with `.` or `~`): reads strictly from local disk without Hub calls.
+-   **Explicit `hf://` URI** (`hf://<owner>/<repo>[@<revision>]/<subpath>.safetensors`): downloads directly into `HF_HUB_CACHE` without maintainer registration.
+-   **Local path** (tokens ending in `.safetensors` or `.pkl`, containing `/` or `\`, or starting with `.` or `~`): reads strictly from local disk without Hub calls.
+-   **Registered alias** (e.g. `--model default`, `--model 4M`, `--model hlg`, `--model conv`): looks up the pinned 40-character `revision` in `config/checkpoint_manifest.json` and resolves from `HF_HUB_CACHE` without touching the current working directory.
 -   On `test` commands, `-nn` (`--neural`) is shorthand for `--model default`; passing `--model` activates neural mode automatically.
 -   On `benchmark`, neural mode is always active and omitting `--model` uses the benchmark's default alias (e.g. `conv` for `slide15-deepcubea` heuristic, `default` otherwise).
 
 ## Checkpoints, Sharing Conditions, and Legacy Fallback
 
-Saved checkpoints store `blueprint`, `puzzle` (from PuXle's `Puzzle.export_metadata()`), and `role` (`"heuristic"` or `"qfunction"`). Loading enforces:
+Saved `.safetensors` checkpoints store `blueprint`, `puzzle` (from PuXle's `Puzzle.export_metadata()`), and `role` (`"heuristic"` or `"qfunction"`). Loading enforces:
 
 1.  **Matching `PuzzleMetadata`**: family `name`, `action_size`, and state/goal `config` (ignoring any `fixed_target` key) must match the target puzzle.
 2.  **Matching `role`**: heuristic checkpoints cannot load into Q-function commands and vice versa.
 3.  **Goal compatibility**: goal-conditioned (`goal: random` or fixed two-input) checkpoints can load on both fixed-target and random-goal puzzles, whereas `goal: fixed` checkpoints fail on random-goal puzzles (`fixed_target=False`).
 
-Pre-blueprint checkpoints that omit `blueprint` and store `nn_args` are reconstructed via catalog-backed fallback (`PretrainedCheckpoint.legacy_blueprint` / `legacy_overrides` for aliases, or the puzzle's `default_blueprint` for local `.pkl` files) and emit a one-line notice to `stderr`. Custom local legacy architectures without a matching default fail fast and require loading via a registered alias or re-exporting with blueprint metadata.
+Remote `.safetensors` checkpoints must carry complete `role`, `blueprint`, and `puzzle` metadata in their header. Local pre-blueprint `.pkl` checkpoints are quarantined for backward compatibility (emitting a `DeprecationWarning`) and fall back to the puzzle's `default_blueprint` in `config/puzzle_registry.py` when `blueprint` is omitted.

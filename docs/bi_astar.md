@@ -62,7 +62,7 @@ These options control the behavior of the search algorithm.
 
 -   `-nn, --neural`: Use the default neural network heuristic (shorthand for `--model default`).
     -   Type: `Flag`
--   `--model`: Registered pretrained model alias or local checkpoint path (`.pkl`). Activates neural mode automatically.
+-   `--model`: Registered pretrained model alias, `hf://` URI, or local checkpoint path (`.safetensors`/`.pkl`). Activates neural mode automatically.
     -   Type: `String`
 -   `-q, --use-quantize`: Enable quantized neural inference (requires `-nn` or `--model`).
     -   Type: `Flag`
@@ -101,5 +101,5 @@ uv run benchmark bi-astar \
   --num-eval 1 \
   --batch-size 16 \
   --max-node-size 4096 \
-  --model heuristic/neuralheuristic/model/params/rubikscube_3_v2.pkl
+  --model runs/heuristic_final.safetensors
 ```
