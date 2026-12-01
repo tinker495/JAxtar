@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, Tuple
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Dict, Tuple
 
 import jax
 import jax.numpy as jnp
 from flax.core.frozen_dict import FrozenDict
 
 from .formatting import human_format
+
+if TYPE_CHECKING:
+    from neural_util.artifact_hub import ArtifactProvenance
 
 logger = logging.getLogger(__name__)
 
@@ -137,6 +141,7 @@ def attach_runtime_metadata(
     blueprint_source: str | None = None,
     blueprint_overrides: tuple[str, ...] = (),
     aqt_cfg: str | None = None,
+    provenance: ArtifactProvenance | None = None,
 ) -> None:
     """Populate ephemeral runtime telemetry on a neural distance component."""
     if component is None:
@@ -151,6 +156,20 @@ def attach_runtime_metadata(
         "param_dtype": _extract_param_dtype(component.params),
         "aqt_cfg": aqt_cfg,
     }
+    if provenance is not None:
+        runtime.update(
+            {
+                "artifact_uri": provenance.artifact_uri,
+                "repo_id": provenance.repo_id,
+                "subpath": provenance.subpath,
+                "requested_revision": provenance.requested_revision,
+                "resolved_revision": provenance.resolved_revision,
+                "artifact_format": provenance.artifact_format,
+            }
+        )
+    elif checkpoint_path is not None:
+        suffix = Path(checkpoint_path).suffix.lstrip(".")
+        runtime["artifact_format"] = suffix or None
 
     try:
         runtime["param_stats"] = jax_param_stats(component.params, aqt_cfg=aqt_cfg)

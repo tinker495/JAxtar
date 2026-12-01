@@ -20,7 +20,7 @@ uv run distance_train heuristic -p rubikscube -bp rubikscube/resmlp-4m \
 Warm-starting from a local checkpoint (`float32` weights, fresh optimizer/LR):
 
 ```bash
-uv run distance_train heuristic -p rubikscube --checkpoint runs/.../heuristic_final.pkl
+uv run distance_train heuristic -p rubikscube --checkpoint runs/.../heuristic_final.safetensors
 ```
 
 ## Options
@@ -33,7 +33,7 @@ Key conventions and contracts:
 -   **Target labels**: `--label` selects `td` (default, DAVI bootstrap capped by diffusion trajectory distance), `diffusion`, or `warmup_td` (uses `--warmup-ratio` of steps on diffusion targets before switching to `td`).
 -   **Multi-device intervals**: `-ui, --update-interval` and `-fui, --force-update-interval` are specified in single-device-equivalent outer iterations and divided by active device count automatically.
 -   **Hindsight targets**: `-her, --using-hindsight-target` requires a random-goal (`*-random`) puzzle variant.
--   **Model specification**: `-bp, --blueprint` (with repeatable `-bo, --blueprint-override`) starts fresh `float32` training; `--checkpoint` warm-starts weights with a fresh optimizer/LR and is mutually exclusive with `-bp`/`-bo`. See [Model Blueprints](./blueprint.md) for schema and omitted-goal rules.
+-   **Model specification**: `-bp, --blueprint` (with repeatable `-bo, --blueprint-override`) starts fresh `float32` training; `--checkpoint` (`.safetensors` or legacy `.pkl`) warm-starts weights with a fresh optimizer/LR and is mutually exclusive with `-bp`/`-bo`. See [Model Blueprints](./blueprint.md) for schema and omitted-goal rules.
 
 ## Training-Time Evaluation & Logging
 

@@ -423,7 +423,7 @@ def _run_distance_training(
 
         if will_run_mid_eval:
             search_model.params = jax.tree.map(jnp.copy, state.get_full_eval_params())
-            backup_path = os.path.join(logger.log_dir, f"{save_prefix}_{i}.pkl")
+            backup_path = os.path.join(logger.log_dir, f"{save_prefix}_{i}.safetensors")
             search_model.save_model(path=backup_path)
             if will_run_mid_search:
                 run_training_eval(

@@ -9,12 +9,16 @@ import contextlib
 import importlib
 import importlib.util
 import io
+import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
 import tomllib
 from pathlib import Path
+
+FORBIDDEN_LEGACY_REPOS: tuple[str, ...] = ("Tinker/JAxtar_models",)
 
 SOURCE_ROOTS: tuple[str, ...] = (
     "JAxtar",
@@ -388,10 +392,63 @@ def check_runtime_imports_and_cli(root: Path) -> list[str]:
             errors.extend(_invoke_cli_help(script_name, target, ("--help",)))
         for target, argv_tail in EXTRA_CLI_HELP_INVOCATIONS:
             errors.extend(_invoke_cli_help("jaxtar", target, argv_tail))
+
+        errors.extend(check_checkpoint_manifest_contracts(root, source_files))
     finally:
         if inserted and root_str in sys.path:
             sys.path.remove(root_str)
 
+    return errors
+
+
+def check_checkpoint_manifest_contracts(
+    root: Path, source_files: list[Path] | None = None
+) -> list[str]:
+    errors: list[str] = []
+    manifest_path = root / "config" / "checkpoint_manifest.json"
+    if not manifest_path.is_file():
+        errors.append("Missing JAxtar/config/checkpoint_manifest.json.")
+    else:
+        raw_text = manifest_path.read_text(encoding="utf-8")
+        if ".pkl" in raw_text:
+            errors.append("config/checkpoint_manifest.json must not reference any '.pkl' files.")
+        try:
+            raw_json = json.loads(raw_text)
+            if raw_json.get("schema_version") != 1:
+                errors.append(
+                    f"config/checkpoint_manifest.json schema_version must be 1, got {raw_json.get('schema_version')!r}."
+                )
+        except Exception as exc:
+            errors.append(
+                f"Failed to parse config/checkpoint_manifest.json: {type(exc).__name__}: {exc}"
+            )
+
+    try:
+        hub_mod = importlib.import_module("neural_util.artifact_hub")
+        config_mod = importlib.import_module("config")
+        manifest = hub_mod.load_checkpoint_manifest()
+        bundles = config_mod.puzzle_bundles
+        for key in manifest.catalog:
+            base_name = re.sub(r"-\d+$", "", key)
+            if key not in bundles and base_name not in bundles:
+                errors.append(
+                    f"checkpoint_manifest.json catalog key '{key}' (base '{base_name}') "
+                    "does not match any registered puzzle bundle."
+                )
+    except Exception as exc:
+        errors.append(
+            f"Failed validating checkpoint_manifest.json against puzzle_bundles: "
+            f"{type(exc).__name__}: {exc}"
+        )
+
+    for py_path in source_files or _iter_source_py_files(root):
+        text = py_path.read_text(encoding="utf-8")
+        rel_posix = py_path.relative_to(root).as_posix()
+        for legacy_repo in FORBIDDEN_LEGACY_REPOS:
+            if legacy_repo in text:
+                errors.append(
+                    f"{rel_posix} still references legacy hardcoded HF repo '{legacy_repo}'."
+                )
     return errors
 
 

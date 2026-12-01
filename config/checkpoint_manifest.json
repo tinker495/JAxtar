@@ -1,0 +1,315 @@
+{
+  "schema_version": 1,
+  "artifacts": {
+    "n-puzzle-4/heuristic/conv": {
+      "repo_id": "xtructure-family/jaxtar-models",
+      "filename": "heuristic/n-puzzle/size4_conv.safetensors",
+      "revision": "0000000000000000000000000000000000000000"
+    },
+    "n-puzzle-4/qfunction/default": {
+      "repo_id": "xtructure-family/jaxtar-models",
+      "filename": "qfunction/n-puzzle/size4_resmlp.safetensors",
+      "revision": "0000000000000000000000000000000000000000"
+    },
+    "n-puzzle-4/qfunction/conv": {
+      "repo_id": "xtructure-family/jaxtar-models",
+      "filename": "qfunction/n-puzzle/size4_conv.safetensors",
+      "revision": "0000000000000000000000000000000000000000"
+    },
+    "n-puzzle-5/qfunction/default": {
+      "repo_id": "xtructure-family/jaxtar-models",
+      "filename": "qfunction/n-puzzle/size5_resmlp.safetensors",
+      "revision": "0000000000000000000000000000000000000000"
+    },
+    "lightsout-7/heuristic/default": {
+      "repo_id": "xtructure-family/jaxtar-models",
+      "filename": "heuristic/lightsout/size7_resmlp.safetensors",
+      "revision": "0000000000000000000000000000000000000000"
+    },
+    "lightsout-7/heuristic/conv": {
+      "repo_id": "xtructure-family/jaxtar-models",
+      "filename": "heuristic/lightsout/size7_conv.safetensors",
+      "revision": "0000000000000000000000000000000000000000"
+    },
+    "lightsout-7/qfunction/default": {
+      "repo_id": "xtructure-family/jaxtar-models",
+      "filename": "qfunction/lightsout/size7_resmlp.safetensors",
+      "revision": "0000000000000000000000000000000000000000"
+    },
+    "lightsout-7/qfunction/conv": {
+      "repo_id": "xtructure-family/jaxtar-models",
+      "filename": "qfunction/lightsout/size7_conv.safetensors",
+      "revision": "0000000000000000000000000000000000000000"
+    },
+    "rubikscube-3/heuristic/default": {
+      "repo_id": "xtructure-family/jaxtar-models",
+      "filename": "heuristic/rubikscube/size3_resmlp.safetensors",
+      "revision": "0000000000000000000000000000000000000000"
+    },
+    "rubikscube-3/heuristic/4M": {
+      "repo_id": "xtructure-family/jaxtar-models",
+      "filename": "heuristic/rubikscube/size3_4m.safetensors",
+      "revision": "0000000000000000000000000000000000000000"
+    },
+    "rubikscube-3/qfunction/default": {
+      "repo_id": "xtructure-family/jaxtar-models",
+      "filename": "qfunction/rubikscube/size3_resmlp.safetensors",
+      "revision": "0000000000000000000000000000000000000000"
+    },
+    "rubikscube-3/qfunction/4M": {
+      "repo_id": "xtructure-family/jaxtar-models",
+      "filename": "qfunction/rubikscube/size3_4m.safetensors",
+      "revision": "0000000000000000000000000000000000000000"
+    },
+    "rubikscube-random-3/heuristic/default": {
+      "repo_id": "xtructure-family/jaxtar-models",
+      "filename": "heuristic/rubikscube-random/size3_resmlp.safetensors",
+      "revision": "0000000000000000000000000000000000000000"
+    },
+    "rubikscube-random-3/qfunction/default": {
+      "repo_id": "xtructure-family/jaxtar-models",
+      "filename": "qfunction/rubikscube-random/size3_resmlp.safetensors",
+      "revision": "0000000000000000000000000000000000000000"
+    },
+    "rubikscube-uqtm-3/heuristic/default": {
+      "repo_id": "xtructure-family/jaxtar-models",
+      "filename": "heuristic/rubikscube-uqtm/size3_resmlp.safetensors",
+      "revision": "0000000000000000000000000000000000000000"
+    },
+    "rubikscube-uqtm-3/heuristic/4M": {
+      "repo_id": "xtructure-family/jaxtar-models",
+      "filename": "heuristic/rubikscube-uqtm/size3_4m.safetensors",
+      "revision": "0000000000000000000000000000000000000000"
+    },
+    "rubikscube-uqtm-3/heuristic/hlg": {
+      "repo_id": "xtructure-family/jaxtar-models",
+      "filename": "heuristic/rubikscube-uqtm/size3_hlg.safetensors",
+      "revision": "0000000000000000000000000000000000000000"
+    },
+    "rubikscube-uqtm-3/qfunction/default": {
+      "repo_id": "xtructure-family/jaxtar-models",
+      "filename": "qfunction/rubikscube-uqtm/size3_resmlp.safetensors",
+      "revision": "0000000000000000000000000000000000000000"
+    },
+    "rubikscube-uqtm-3/qfunction/4M": {
+      "repo_id": "xtructure-family/jaxtar-models",
+      "filename": "qfunction/rubikscube-uqtm/size3_4m.safetensors",
+      "revision": "0000000000000000000000000000000000000000"
+    },
+    "rubikscube-uqtm-4/heuristic/default": {
+      "repo_id": "xtructure-family/jaxtar-models",
+      "filename": "heuristic/rubikscube-uqtm/size4_resmlp.safetensors",
+      "revision": "0000000000000000000000000000000000000000"
+    },
+    "rubikscube-uqtm-4/heuristic/4M": {
+      "repo_id": "xtructure-family/jaxtar-models",
+      "filename": "heuristic/rubikscube-uqtm/size4_4m.safetensors",
+      "revision": "0000000000000000000000000000000000000000"
+    },
+    "rubikscube-uqtm-4/qfunction/default": {
+      "repo_id": "xtructure-family/jaxtar-models",
+      "filename": "qfunction/rubikscube-uqtm/size4_resmlp.safetensors",
+      "revision": "0000000000000000000000000000000000000000"
+    },
+    "rubikscube-uqtm-4/qfunction/4M": {
+      "repo_id": "xtructure-family/jaxtar-models",
+      "filename": "qfunction/rubikscube-uqtm/size4_4m.safetensors",
+      "revision": "0000000000000000000000000000000000000000"
+    },
+    "sokoban-10/heuristic/default": {
+      "repo_id": "xtructure-family/jaxtar-models",
+      "filename": "heuristic/sokoban/size10_resmlp.safetensors",
+      "revision": "0000000000000000000000000000000000000000"
+    },
+    "sokoban-10/qfunction/default": {
+      "repo_id": "xtructure-family/jaxtar-models",
+      "filename": "qfunction/sokoban/size10_resmlp.safetensors",
+      "revision": "0000000000000000000000000000000000000000"
+    },
+    "rubikscube_world_model/heuristic/default": {
+      "repo_id": "xtructure-family/jaxtar-models",
+      "filename": "heuristic/world_model/rubikscube_resmlp.safetensors",
+      "revision": "0000000000000000000000000000000000000000"
+    },
+    "rubikscube_world_model/qfunction/default": {
+      "repo_id": "xtructure-family/jaxtar-models",
+      "filename": "qfunction/world_model/rubikscube_resmlp.safetensors",
+      "revision": "0000000000000000000000000000000000000000"
+    },
+    "rubikscube_world_model_optimized/heuristic/default": {
+      "repo_id": "xtructure-family/jaxtar-models",
+      "filename": "heuristic/world_model/rubikscube_optimized_resmlp.safetensors",
+      "revision": "0000000000000000000000000000000000000000"
+    },
+    "rubikscube_world_model_optimized/qfunction/default": {
+      "repo_id": "xtructure-family/jaxtar-models",
+      "filename": "qfunction/world_model/rubikscube_optimized_resmlp.safetensors",
+      "revision": "0000000000000000000000000000000000000000"
+    },
+    "sokoban_world_model/heuristic/default": {
+      "repo_id": "xtructure-family/jaxtar-models",
+      "filename": "heuristic/world_model/sokoban_resmlp.safetensors",
+      "revision": "0000000000000000000000000000000000000000"
+    },
+    "sokoban_world_model/qfunction/default": {
+      "repo_id": "xtructure-family/jaxtar-models",
+      "filename": "qfunction/world_model/sokoban_resmlp.safetensors",
+      "revision": "0000000000000000000000000000000000000000"
+    },
+    "sokoban_world_model_optimized/heuristic/default": {
+      "repo_id": "xtructure-family/jaxtar-models",
+      "filename": "heuristic/world_model/sokoban_optimized_resmlp.safetensors",
+      "revision": "0000000000000000000000000000000000000000"
+    },
+    "sokoban_world_model_optimized/qfunction/default": {
+      "repo_id": "xtructure-family/jaxtar-models",
+      "filename": "qfunction/world_model/sokoban_optimized_resmlp.safetensors",
+      "revision": "0000000000000000000000000000000000000000"
+    }
+  },
+  "catalog": {
+    "n-puzzle-4": {
+      "heuristic": {
+        "conv": "n-puzzle-4/heuristic/conv"
+      },
+      "qfunction": {
+        "default": "n-puzzle-4/qfunction/default",
+        "conv": "n-puzzle-4/qfunction/conv"
+      }
+    },
+    "n-puzzle-5": {
+      "qfunction": {
+        "default": "n-puzzle-5/qfunction/default"
+      }
+    },
+    "n-puzzle-random-4": {
+      "heuristic": {
+        "conv": "n-puzzle-4/heuristic/conv"
+      },
+      "qfunction": {
+        "conv": "n-puzzle-4/qfunction/conv"
+      }
+    },
+    "lightsout-7": {
+      "heuristic": {
+        "default": "lightsout-7/heuristic/default",
+        "conv": "lightsout-7/heuristic/conv"
+      },
+      "qfunction": {
+        "default": "lightsout-7/qfunction/default",
+        "conv": "lightsout-7/qfunction/conv"
+      }
+    },
+    "rubikscube-3": {
+      "heuristic": {
+        "default": "rubikscube-3/heuristic/default",
+        "4M": "rubikscube-3/heuristic/4M"
+      },
+      "qfunction": {
+        "default": "rubikscube-3/qfunction/default",
+        "4M": "rubikscube-3/qfunction/4M"
+      }
+    },
+    "rubikscube-random-3": {
+      "heuristic": {
+        "default": "rubikscube-random-3/heuristic/default"
+      },
+      "qfunction": {
+        "default": "rubikscube-random-3/qfunction/default"
+      }
+    },
+    "rubikscube-uqtm-3": {
+      "heuristic": {
+        "default": "rubikscube-uqtm-3/heuristic/default",
+        "4M": "rubikscube-uqtm-3/heuristic/4M",
+        "hlg": "rubikscube-uqtm-3/heuristic/hlg"
+      },
+      "qfunction": {
+        "default": "rubikscube-uqtm-3/qfunction/default",
+        "4M": "rubikscube-uqtm-3/qfunction/4M"
+      }
+    },
+    "rubikscube-uqtm-4": {
+      "heuristic": {
+        "default": "rubikscube-uqtm-4/heuristic/default",
+        "4M": "rubikscube-uqtm-4/heuristic/4M"
+      },
+      "qfunction": {
+        "default": "rubikscube-uqtm-4/qfunction/default",
+        "4M": "rubikscube-uqtm-4/qfunction/4M"
+      }
+    },
+    "sokoban-10": {
+      "heuristic": {
+        "default": "sokoban-10/heuristic/default"
+      },
+      "qfunction": {
+        "default": "sokoban-10/qfunction/default"
+      }
+    },
+    "rubikscube_world_model": {
+      "heuristic": {
+        "default": "rubikscube_world_model/heuristic/default"
+      },
+      "qfunction": {
+        "default": "rubikscube_world_model/qfunction/default"
+      }
+    },
+    "rubikscube_world_model_test": {
+      "heuristic": {
+        "default": "rubikscube_world_model/heuristic/default"
+      },
+      "qfunction": {
+        "default": "rubikscube_world_model/qfunction/default"
+      }
+    },
+    "rubikscube_world_model_reversed": {
+      "heuristic": {
+        "default": "rubikscube_world_model/heuristic/default"
+      },
+      "qfunction": {
+        "default": "rubikscube_world_model/qfunction/default"
+      }
+    },
+    "rubikscube_world_model_optimized": {
+      "heuristic": {
+        "default": "rubikscube_world_model_optimized/heuristic/default"
+      },
+      "qfunction": {
+        "default": "rubikscube_world_model_optimized/qfunction/default"
+      }
+    },
+    "rubikscube_world_model_optimized_test": {
+      "heuristic": {
+        "default": "rubikscube_world_model_optimized/heuristic/default"
+      },
+      "qfunction": {
+        "default": "rubikscube_world_model_optimized/qfunction/default"
+      }
+    },
+    "rubikscube_world_model_optimized_reversed": {
+      "heuristic": {
+        "default": "rubikscube_world_model_optimized/heuristic/default"
+      },
+      "qfunction": {
+        "default": "rubikscube_world_model_optimized/qfunction/default"
+      }
+    },
+    "sokoban_world_model": {
+      "heuristic": {
+        "default": "sokoban_world_model/heuristic/default"
+      },
+      "qfunction": {
+        "default": "sokoban_world_model/qfunction/default"
+      }
+    },
+    "sokoban_world_model_optimized": {
+      "heuristic": {
+        "default": "sokoban_world_model_optimized/heuristic/default"
+      },
+      "qfunction": {
+        "default": "sokoban_world_model_optimized/qfunction/default"
+      }
+    }
+  }
+}

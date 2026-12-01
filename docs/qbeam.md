@@ -59,7 +59,7 @@ For Q-Beam Search:
 
 -   `-nn, --neural`: Use the default neural network Q-function (shorthand for `--model default`).
     -   Type: `Flag`
--   `--model`: Registered pretrained model alias or local checkpoint path (`.pkl`). Activates neural mode automatically.
+-   `--model`: Registered pretrained model alias, `hf://` URI, or local checkpoint path (`.safetensors`/`.pkl`). Activates neural mode automatically.
     -   Type: `String`
 -   `-q, --use-quantize`: Enable AQT quantized neural inference (requires `-nn` or `--model`).
     -   Type: `Flag`

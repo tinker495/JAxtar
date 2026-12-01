@@ -40,7 +40,7 @@ The `id_qstar` command uses similar option groups to the `qstar` command.
 ### Q-Function Options
 
 -   `-nn, --neural`: Use the default neural network Q-function (shorthand for `--model default`).
--   `--model`: Registered pretrained model alias or local checkpoint path (`.pkl`). Activates neural mode automatically.
+-   `--model`: Registered pretrained model alias, `hf://` URI, or local checkpoint path (`.safetensors`/`.pkl`). Activates neural mode automatically.
 -   `-q, --use-quantize`: Enable AQT quantized neural inference (requires `-nn` or `--model`).
 -   `--quant-type`: Quantization preset (`int8`, `int4`, `int4_w8a`, `int8_w_only`).
 
