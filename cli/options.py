@@ -22,6 +22,9 @@ from helpers.formatting import human_format_to_float, parse_human_int
 from helpers.param_stats import attach_runtime_metadata
 from helpers.util import map_kwargs_to_pydantic
 from heuristic.heuristic_base import Heuristic
+from heuristic.neuralheuristic import NeuralHeuristic
+from neural_util.blueprint import load_blueprint
+from qfunction.neuralq import NeuralQFunction
 from qfunction.q_base import QFunction
 from train_util.optimizer import OPTIMIZERS
 
@@ -463,15 +466,26 @@ class NeuralArgs:
         tyro.conf.DisallowNone,
         tyro.conf.arg(help="Path to the heuristic parameter file."),
     ] = None
-    neural_config: Annotated[
+    blueprint: Annotated[
         str | None,
         tyro.conf.DisallowNone,
         tyro.conf.arg(
-            aliases=["-nc"], help="Neural configuration. Overrides the default configuration."
+            aliases=["-bp"],
+            help="Blueprint preset name or YAML path. Replaces the --model-type preset and its "
+            "registry overrides.",
         ),
     ] = None
+    blueprint_override: Annotated[
+        tuple[str, ...],
+        tyro.conf.arg(
+            aliases=["-bo"],
+            help="Dotlist overrides applied to the blueprint, e.g. backbone.hidden_dim=512.",
+        ),
+    ] = ()
     model_type: Annotated[
-        str | None, tyro.conf.DisallowNone, tyro.conf.arg(help="Type of the heuristic model.")
+        str | None,
+        tyro.conf.DisallowNone,
+        tyro.conf.arg(help="Registry entry that selects the default blueprint and checkpoint."),
     ] = None
     use_quantize: Annotated[
         bool, tyro.conf.arg(aliases=["-q"], help="Use quantization (defaults to int8).")
@@ -532,31 +546,41 @@ def _train_presets():
     return train_presets
 
 
-def _setup_neural_component(
+NeuralRole = Literal["heuristic", "qfunction"]
+_NEURAL_CONFIG_KEYS: dict[NeuralRole, str] = {
+    "heuristic": "heuristic_config",
+    "qfunction": "q_config",
+}
+
+
+def build_neural_component(
     puzzle_bundle,
     puzzle,
-    puzzle_name,
-    component_type,
-    param_path,
-    neural_config_override,
-    reset_params,
-    model_type="default",
-    aqt_cfg=None,
-):
-    if component_type == "heuristic":
-        nn_configs = puzzle_bundle.heuristic_nn_configs
-        config_key = "heuristic_config"
-        comp_key = "heuristic"
-        err_msg = "Neural heuristic"
+    puzzle_name: str,
+    role: NeuralRole,
+    *,
+    param_path: str | None,
+    model_type: str,
+    reset_params: bool,
+    blueprint_source: str | None = None,
+    blueprint_overrides: tuple[str, ...] = (),
+    aqt_cfg: str | None = None,
+) -> dict:
+    """Build a neural heuristic or Q-function from its registry entry and optional blueprint."""
+    if role == "heuristic":
+        nn_configs, component_cls, err_msg = (
+            puzzle_bundle.heuristic_nn_configs,
+            NeuralHeuristic,
+            "Neural heuristic",
+        )
     else:
-        nn_configs = puzzle_bundle.q_function_nn_configs
-        config_key = "q_config"
-        comp_key = "qfunction"
-        err_msg = "Neural Q-function"
-
+        nn_configs, component_cls, err_msg = (
+            puzzle_bundle.q_function_nn_configs,
+            NeuralQFunction,
+            "Neural Q-function",
+        )
     if nn_configs is None:
         raise ValueError(f"{err_msg} not available for puzzle '{puzzle_name}'.")
-
     nn_config = nn_configs.get(model_type)
     if nn_config is None:
         raise ValueError(
@@ -564,35 +588,33 @@ def _setup_neural_component(
         )
 
     if param_path is None:
-        path_template = nn_config.param_path
-        if path_template is None:
+        if nn_config.param_path is None:
             raise ValueError(f"Default parameter path not found for puzzle '{puzzle_name}'.")
-        if "{size}" in path_template:
-            param_path = path_template.format(size=puzzle.size)
-        else:
-            param_path = path_template
+        param_path = (
+            nn_config.param_path.format(size=puzzle.size)
+            if "{size}" in nn_config.param_path
+            else nn_config.param_path
+        )
 
-    final_neural_config = {}
-    if neural_config_override is not None:
-        final_neural_config.update(_json_object(neural_config_override, "--neural-config"))
+    if not reset_params and (blueprint_source is not None or blueprint_overrides):
+        raise ValueError(
+            "--blueprint/--blueprint-override only shape fresh weights; resuming a checkpoint "
+            "uses the blueprint saved with it. Pass --reset to start from new weights."
+        )
+    if blueprint_source is None:
+        overrides = (*nn_config.overrides, *blueprint_overrides)
+        blueprint = load_blueprint(nn_config.blueprint, overrides)
+    else:
+        blueprint = load_blueprint(blueprint_source, blueprint_overrides)
 
-    if aqt_cfg is not None:
-        final_neural_config["aqt_cfg"] = aqt_cfg
-
-    component = nn_config.callable(
-        puzzle=puzzle,
-        path=param_path,
-        init_params=reset_params,
-        **final_neural_config,
+    component = component_cls(
+        puzzle, blueprint, path=param_path, init_params=reset_params, aqt_cfg=aqt_cfg
     )
     # Attach runtime metadata (model type / path / param stats) for nicer config printing.
     attach_runtime_metadata(
-        component,
-        model_type=model_type,
-        param_path=param_path,
-        extra={"cli_neural_config": final_neural_config},
+        component, model_type=model_type, param_path=param_path, extra={"aqt_cfg": aqt_cfg}
     )
-    return {comp_key: component, config_key: final_neural_config}
+    return {role: component, _NEURAL_CONFIG_KEYS[role]: component.blueprint.model_dump(mode="json")}
 
 
 def _build_puzzle(puzzle_opts: PuzzleOptions, *, default_hard: bool):
@@ -796,30 +818,16 @@ def resolve_heuristic(kwargs: dict) -> dict:
     puzzle = kwargs["puzzle"]
     is_eval = kwargs.get("eval_options", None) is not None
     if heuristic_opts.neural_heuristic or is_eval:
-        heuristic_configs = puzzle_bundle.heuristic_nn_configs
-        if heuristic_configs is None:
-            raise ValueError(
-                f"Neural heuristic not available for puzzle '{kwargs['puzzle_name']}'."
-            )
-        model_type = heuristic_opts.model_type or "default"
-        heuristic_config = heuristic_configs.get(model_type)
-        if heuristic_config is None:
-            raise ValueError(f"Neural heuristic config '{model_type}' not available.")
-        param_path = heuristic_opts.param_path
-        if param_path is None:
-            path_template = heuristic_config.param_path
-            if path_template is None:
-                raise ValueError(f"Parameter path for type '{model_type}' not found.")
-            if "{size}" in path_template:
-                param_path = path_template.format(size=puzzle.size)
-            else:
-                param_path = path_template
-        heuristic: Heuristic = heuristic_config.callable(
-            puzzle=puzzle, path=param_path, init_params=False, aqt_cfg=aqt_cfg
-        )
-        attach_runtime_metadata(
-            heuristic, model_type=model_type, param_path=param_path, extra={"aqt_cfg": aqt_cfg}
-        )
+        heuristic: Heuristic = build_neural_component(
+            puzzle_bundle,
+            puzzle,
+            kwargs["puzzle_name"],
+            "heuristic",
+            param_path=heuristic_opts.param_path,
+            model_type=heuristic_opts.model_type or "default",
+            reset_params=False,
+            aqt_cfg=aqt_cfg,
+        )["heuristic"]
     else:
         heuristic_callable = puzzle_bundle.heuristic
         if heuristic_callable is None:
@@ -840,30 +848,16 @@ def resolve_qfunction(kwargs: dict) -> dict:
     puzzle = kwargs["puzzle"]
     is_eval = kwargs.get("eval_options", None) is not None
     if q_opts.neural_qfunction or is_eval:
-        q_configs = puzzle_bundle.q_function_nn_configs
-        if q_configs is None:
-            raise ValueError(
-                f"Neural Q-function not available for puzzle '{kwargs['puzzle_name']}'."
-            )
-        model_type = q_opts.model_type or "default"
-        q_config = q_configs.get(model_type)
-        if q_config is None:
-            raise ValueError(f"Neural Q-function config '{model_type}' not available.")
-        param_path = q_opts.param_path
-        if param_path is None:
-            path_template = q_config.param_path
-            if path_template is None:
-                raise ValueError(f"Parameter path for type '{model_type}' not found.")
-            if "{size}" in path_template:
-                param_path = path_template.format(size=puzzle.size)
-            else:
-                param_path = path_template
-        qfunction: QFunction = q_config.callable(
-            puzzle=puzzle, path=param_path, init_params=False, aqt_cfg=aqt_cfg
-        )
-        attach_runtime_metadata(
-            qfunction, model_type=model_type, param_path=param_path, extra={"aqt_cfg": aqt_cfg}
-        )
+        qfunction: QFunction = build_neural_component(
+            puzzle_bundle,
+            puzzle,
+            kwargs["puzzle_name"],
+            "qfunction",
+            param_path=q_opts.param_path,
+            model_type=q_opts.model_type or "default",
+            reset_params=False,
+            aqt_cfg=aqt_cfg,
+        )["qfunction"]
     else:
         q_callable = puzzle_bundle.q_function
         if q_callable is None:
@@ -924,15 +918,16 @@ def resolve_train_heuristic(kwargs: dict) -> dict:
     use_quantize = kwargs.pop("use_quantize")
     quant_type = kwargs.pop("quant_type")
     aqt_cfg = quant_type if use_quantize else None
-    result = _setup_neural_component(
+    result = build_neural_component(
         puzzle_bundle,
         puzzle,
         puzzle_name,
         "heuristic",
-        kwargs.pop("param_path"),
-        kwargs.pop("neural_config"),
-        reset,
-        kwargs.pop("model_type") or "default",
+        param_path=kwargs.pop("param_path"),
+        model_type=kwargs.pop("model_type") or "default",
+        reset_params=reset,
+        blueprint_source=kwargs.pop("blueprint"),
+        blueprint_overrides=kwargs.pop("blueprint_override"),
         aqt_cfg=aqt_cfg,
     )
     kwargs.update(result)
@@ -947,15 +942,16 @@ def resolve_train_qfunction(kwargs: dict) -> dict:
     use_quantize = kwargs.pop("use_quantize")
     quant_type = kwargs.pop("quant_type")
     aqt_cfg = quant_type if use_quantize else None
-    result = _setup_neural_component(
+    result = build_neural_component(
         puzzle_bundle,
         puzzle,
         puzzle_name,
-        "q_function",
-        kwargs.pop("param_path"),
-        kwargs.pop("neural_config"),
-        reset,
-        kwargs.pop("model_type") or "default",
+        "qfunction",
+        param_path=kwargs.pop("param_path"),
+        model_type=kwargs.pop("model_type") or "default",
+        reset_params=reset,
+        blueprint_source=kwargs.pop("blueprint"),
+        blueprint_overrides=kwargs.pop("blueprint_override"),
         aqt_cfg=aqt_cfg,
     )
     kwargs.update(result)

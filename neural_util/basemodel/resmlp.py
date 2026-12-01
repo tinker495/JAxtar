@@ -1,156 +1,96 @@
 from functools import partial
-from typing import Any, Callable
 
-import jax
-
-from aqt.jax.v2.flax import aqt_flax
 from flax import linen as nn
 
-from neural_util.aqt_utils import build_aqt_dot_general
 from neural_util.basemodel.base import DistanceModel
+from neural_util.blueprint import ResMLPSpec
 from neural_util.dtypes import DTYPE, HEAD_DTYPE, PARAM_DTYPE
 from neural_util.modules import (
-    DEFAULT_NORM_FN,
     MLP,
     KeelResBlock,
     PreActivationResBlock,
-    ResBlock,
     Swiglu,
+    get_activation_fn,
+    get_norm_fn,
+    get_resblock_fn,
     is_row_independent_mlp,
     preactivation_MLP,
 )
 
 
 class ResMLPModel(DistanceModel):
-    Res_N: int = 4
-    initial_dim: int = 5000
-    hidden_N: int = 1
-    hidden_dim: int = 1000
-    norm_fn: Callable[[], nn.Module] | None = DEFAULT_NORM_FN
-    activation: Callable[[jax.Array], jax.Array] = nn.relu
-    resblock_fn: Callable[..., nn.Module] = ResBlock
-    use_swiglu: bool = False
-    hidden_node_multiplier: int = 1
-    tail_head_precision: int = 0
-    aqt_cfg: Any = None
-    quant_mode: Any = None
+    cfg: ResMLPSpec = ResMLPSpec()
 
     @property
     def supports_row_independent_inference(self) -> bool:
-        return (
-            type(self) is ResMLPModel
-            and self.aqt_cfg is None
-            and is_row_independent_mlp(self.norm_fn, self.activation, self.resblock_fn)
+        return self.aqt_cfg is None and is_row_independent_mlp(
+            get_norm_fn(self.cfg.norm_fn),
+            get_activation_fn(self.cfg.activation),
+            get_resblock_fn(self.cfg.resblock_fn),
         )
 
     def setup(self):
-        super().setup()
+        cfg = self.cfg
+        norm_fn = get_norm_fn(cfg.norm_fn)
+        activation = get_activation_fn(cfg.activation)
+        resblock_fn = get_resblock_fn(cfg.resblock_fn)
+        aqt_dg = self.aqt_dot_general()
 
-        aqt_dg = None
-        if self.aqt_cfg is not None:
-            mode = self.quant_mode if self.quant_mode is not None else aqt_flax.QuantMode.TRAIN
-            aqt_dg = build_aqt_dot_general(self.aqt_cfg, mode)
-
-        self.initial_mlp = (
-            Swiglu(
-                self.initial_dim,
-                norm_fn=self.norm_fn,
-                dtype=DTYPE,
-                param_dtype=PARAM_DTYPE,
-                dot_general_cls=aqt_dg,
-            )
-            if self.use_swiglu
-            else MLP(
-                self.initial_dim,
-                norm_fn=self.norm_fn,
-                activation=self.activation,
-                dot_general_cls=aqt_dg,
-            )
-        )
-        self.second_mlp = (
-            (
-                Swiglu(
-                    self.hidden_dim,
-                    norm_fn=self.norm_fn,
+        def projection(dim):
+            if cfg.use_swiglu:
+                return Swiglu(
+                    dim,
+                    norm_fn=norm_fn,
                     dtype=DTYPE,
                     param_dtype=PARAM_DTYPE,
                     dot_general_cls=aqt_dg,
                 )
-                if self.use_swiglu
-                else MLP(
-                    self.hidden_dim,
-                    norm_fn=self.norm_fn,
-                    activation=self.activation,
-                    dot_general_cls=aqt_dg,
-                )
-            )
-            if self.resblock_fn != PreActivationResBlock
+            return MLP(dim, norm_fn=norm_fn, activation=activation, dot_general_cls=aqt_dg)
+
+        self.initial_mlp = projection(cfg.initial_dim)
+        self.second_mlp = (
+            projection(cfg.hidden_dim)
+            if resblock_fn != PreActivationResBlock
             else nn.Dense(
-                self.hidden_dim, dtype=DTYPE, param_dtype=PARAM_DTYPE, dot_general_cls=aqt_dg
+                cfg.hidden_dim, dtype=DTYPE, param_dtype=PARAM_DTYPE, dot_general_cls=aqt_dg
             )
         )
 
-        # Prepare resblocks
-        resblocks_list = []
-        for i in range(self.Res_N - self.tail_head_precision):
-            kwargs = {}
-            fn = self.resblock_fn
-            if isinstance(fn, partial):
-                fn = fn.func
-            if isinstance(fn, type) and issubclass(fn, KeelResBlock):
-                kwargs["total_layers"] = self.Res_N
+        block_kwargs = {}
+        fn = resblock_fn.func if isinstance(resblock_fn, partial) else resblock_fn
+        if isinstance(fn, type) and issubclass(fn, KeelResBlock):
+            block_kwargs["total_layers"] = cfg.Res_N
 
-            resblocks_list.append(
-                self.resblock_fn(
-                    self.hidden_dim * self.hidden_node_multiplier,
-                    norm_fn=self.norm_fn,
-                    hidden_N=self.hidden_N,
-                    activation=self.activation,
-                    use_swiglu=self.use_swiglu,
-                    dot_general_cls=aqt_dg,
-                    **kwargs,
-                )
+        def resblock(**dtype_kwargs):
+            return resblock_fn(
+                cfg.hidden_dim * cfg.hidden_node_multiplier,
+                norm_fn=norm_fn,
+                hidden_N=cfg.hidden_N,
+                activation=activation,
+                use_swiglu=cfg.use_swiglu,
+                dot_general_cls=aqt_dg,
+                **dtype_kwargs,
+                **block_kwargs,
             )
-        self.resblocks = resblocks_list
 
-        tail_head_resblocks_list = []
-        for i in range(self.tail_head_precision):
-            kwargs = {}
-            fn = self.resblock_fn
-            if isinstance(fn, partial):
-                fn = fn.func
-            if isinstance(fn, type) and issubclass(fn, KeelResBlock):
-                kwargs["total_layers"] = self.Res_N
-                # layer_index removed as per simplification
-
-            tail_head_resblocks_list.append(
-                self.resblock_fn(
-                    self.hidden_dim * self.hidden_node_multiplier,
-                    norm_fn=self.norm_fn,
-                    hidden_N=self.hidden_N,
-                    activation=self.activation,
-                    use_swiglu=self.use_swiglu,
-                    dtype=HEAD_DTYPE,
-                    param_dtype=HEAD_DTYPE,
-                    dot_general_cls=aqt_dg,
-                    **kwargs,
-                )
-            )
-        self.tail_head_resblocks = tail_head_resblocks_list
+        self.resblocks = [resblock() for _ in range(cfg.Res_N - cfg.tail_head_precision)]
+        self.tail_head_resblocks = [
+            resblock(dtype=HEAD_DTYPE, param_dtype=HEAD_DTYPE)
+            for _ in range(cfg.tail_head_precision)
+        ]
         # Head stays unquantized: cuBLASLt int8 GEMMs require 4-aligned dims and
         # action_size (e.g. 18) isn't, which crashes compilation on GPUs where XLA
         # can't fall back to Triton. The head is a negligible share of FLOPs anyway.
         self.final_dense = (
-            preactivation_MLP(self.action_size, dtype=HEAD_DTYPE)
-            if self.resblock_fn == PreActivationResBlock
+            preactivation_MLP(self.out_features, dtype=HEAD_DTYPE)
+            if resblock_fn == PreActivationResBlock
             else nn.Dense(
-                self.action_size,
-                dtype=HEAD_DTYPE,
-                kernel_init=nn.initializers.normal(stddev=0.01),
+                self.out_features, dtype=HEAD_DTYPE, kernel_init=nn.initializers.normal(stddev=0.01)
             )
         )
+        self.logit_scale = self.make_logit_scale()
 
-    def __call__(self, x, training=False):
+    def get_logits(self, x, training=False):
         x = self.initial_mlp(x, training)
         if isinstance(self.second_mlp, nn.Dense):
             x = self.second_mlp(x)
@@ -163,8 +103,7 @@ class ResMLPModel(DistanceModel):
             x = resblock(x, training)
 
         if isinstance(self.final_dense, nn.Dense):
-            x = x.astype(HEAD_DTYPE)
-            x = self.final_dense(x)
+            x = self.final_dense(x.astype(HEAD_DTYPE))
         else:
             x = self.final_dense(x, training)
-        return x
+        return self.head.shape_logits(x, self.action_size, self.logit_scale)

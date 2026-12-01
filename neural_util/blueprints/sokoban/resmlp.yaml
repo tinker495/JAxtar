@@ -1,0 +1,6 @@
+encoder:
+  kind: sokoban_onehot
+backbone:
+  kind: resmlp
+head:
+  kind: scalar

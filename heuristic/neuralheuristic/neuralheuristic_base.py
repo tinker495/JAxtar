@@ -1,4 +1,4 @@
-from typing import Any
+from typing import Any, ClassVar, Literal
 
 import jax
 from puxle import Puzzle
@@ -7,7 +7,8 @@ from heuristic.heuristic_base import Heuristic
 from neural_util.neural_distance_base import NeuralDistanceBase
 
 
-class NeuralHeuristicBase(NeuralDistanceBase, Heuristic):
+class NeuralHeuristic(NeuralDistanceBase, Heuristic):
+    role: ClassVar[Literal["heuristic", "qfunction"]] = "heuristic"
     load_error_name = "NeuralHeuristic"
 
     def prepare_heuristic_parameters(

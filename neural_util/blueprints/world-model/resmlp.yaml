@@ -1,0 +1,6 @@
+encoder:
+  kind: world_model_latent
+backbone:
+  kind: resmlp
+head:
+  kind: scalar

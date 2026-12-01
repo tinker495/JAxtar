@@ -240,7 +240,7 @@ def slidepuzzle_diff_pos(
 def preload_metadata(path, is_model_downloaded_fn, download_model_fn, load_params_fn):
     """Load metadata (and optionally cache params) from a saved model file.
 
-    This logic is shared between NeuralHeuristicBase and NeuralQFunctionBase.
+    This logic is shared between NeuralHeuristic and NeuralQFunction.
 
     Args:
         path: Path to the model file.

@@ -8,7 +8,7 @@ import xtructure.numpy as xnp
 from puxle import Puzzle
 from xtructure import FieldDescriptor, Xtructurable
 
-from neural_util.basemodel import DistanceHLGModel, DistanceModel
+from neural_util.basemodel import DistanceModel
 from train_util.sampling import (
     compute_diffusion_targets,
     make_diffusion_step_selector,
@@ -28,7 +28,7 @@ def _get_datasets_with_policy(
     preproc_fn: Callable,
     SolveConfigsAndStatesAndActions: type[Xtructurable],
     SolveConfigsAndStates: type[Xtructurable],
-    q_model: DistanceModel | DistanceHLGModel,
+    q_model: DistanceModel,
     minibatch_size: int,
     target_q_params: Any,
     q_params: Any,
@@ -253,7 +253,7 @@ def _get_datasets_with_diffusion_distance(
     preproc_fn: Callable,
     SolveConfigsAndStatesAndActions: type[Xtructurable],
     SolveConfigsAndStates: type[Xtructurable],
-    q_model: DistanceModel | DistanceHLGModel,
+    q_model: DistanceModel,
     minibatch_size: int,
     target_q_params: Any,
     q_params: Any,
@@ -302,7 +302,7 @@ def _get_datasets_with_diffusion_distance(
 def get_qfunction_dataset_builder(
     puzzle: Puzzle,
     preproc_fn: Callable,
-    q_model: DistanceModel | DistanceHLGModel,
+    q_model: DistanceModel,
     dataset_size: int,
     k_max: int,
     dataset_minibatch_size: int,

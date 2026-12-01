@@ -1,0 +1,9 @@
+encoder:
+  kind: lightsout_conv
+backbone:
+  kind: conv_res
+  channels: 64
+  dense_dim: 512
+  norm_fn: batch
+head:
+  kind: scalar
