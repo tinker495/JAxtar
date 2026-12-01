@@ -58,7 +58,7 @@ The `benchmark` command uses a set of options to select the benchmark dataset an
 -   `--sample-ids`: A comma-separated list of specific sample IDs to evaluate. This overrides `--sample-limit`.
     -   Type: `String`
 
-### Evaluation Options (`@eval_options`)
+### Evaluation Options
 
 These options control the benchmark run for either target type.
 
@@ -83,13 +83,14 @@ These options control the benchmark run for either target type.
 
 ### Model Options
 
-Depending on the algorithm (`astar` vs `qstar`), you can specify model options.
+Neural inference is always enabled on `benchmark`. Specify either a registered pretrained alias or a local checkpoint path:
 
--   `--param-path`: Optional override for the parameter file path.
+-   `--model`: Registered pretrained model alias (e.g. `default`, `4M`, `hlg`, `conv`) or local checkpoint path (`.pkl`). When omitted, uses the benchmark's default alias (e.g. `conv` for `slide15-deepcubea` heuristic, `default` otherwise).
     -   Type: `String`
--   `--model-type`: Type of the model (heuristic or Q-function) to load from the benchmark configuration.
-    -   Type: `String`
-    -   Default: `default`
+-   `-q, --use-quantize`: Enable AQT quantized neural inference (defaults to `int8`).
+    -   Type: `Flag`
+-   `--quant-type`: Specific AQT quantization configuration (`int8`, `int4`, `int4_w8a`, `int8_w_only`).
+    -   Type: `Choice`
 -   `--output-dir`: Directory to store run artifacts (defaults to `runs/<timestamp>`).
     -   Type: `Path`
 

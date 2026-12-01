@@ -1,0 +1,6 @@
+encoder:
+  kind: slidepuzzle_onehot
+backbone:
+  kind: resmlp
+head:
+  kind: scalar

@@ -8,7 +8,7 @@ import xtructure.numpy as xnp
 from puxle import Puzzle
 from xtructure import FieldDescriptor, Xtructurable
 
-from neural_util.basemodel import DistanceHLGModel, DistanceModel
+from neural_util.basemodel import DistanceModel
 from train_util.sampling import (
     compute_diffusion_targets,
     make_diffusion_step_selector,
@@ -23,7 +23,7 @@ from train_util.trajectory_dataset_adapter import (
 
 
 def _infer_neighbor_heuristics(
-    model: DistanceModel | DistanceHLGModel,
+    model: DistanceModel,
     inputs: jax.Array,
     solve_configs: Xtructurable,
     neighbors: Xtructurable,
@@ -94,7 +94,7 @@ def _get_datasets(
     puzzle: Puzzle,
     preproc_fn: Callable,
     SolveConfigsAndStates: type[Xtructurable],
-    heuristic_model: DistanceModel | DistanceHLGModel,
+    heuristic_model: DistanceModel,
     minibatch_size: int,
     target_heuristic_params: Any,
     heuristic_params: Any,
@@ -228,7 +228,7 @@ def _get_datasets_with_diffusion_distance(
     puzzle: Puzzle,
     preproc_fn: Callable,
     SolveConfigsAndStates: type[Xtructurable],
-    heuristic_model: DistanceModel | DistanceHLGModel,
+    heuristic_model: DistanceModel,
     minibatch_size: int,
     target_heuristic_params: Any,
     heuristic_params: Any,
@@ -273,7 +273,7 @@ def _get_datasets_with_diffusion_distance(
 def get_heuristic_dataset_builder(
     puzzle: Puzzle,
     preproc_fn: Callable,
-    heuristic_model: DistanceModel | DistanceHLGModel,
+    heuristic_model: DistanceModel,
     dataset_size: int,
     k_max: int,
     dataset_minibatch_size: int,

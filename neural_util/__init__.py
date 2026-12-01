@@ -5,7 +5,7 @@ from __future__ import annotations
 import importlib
 from typing import Any
 
-__all__ = ["modules", "aqt_utils", "param_manager", "nn_metadata", "norm"]
+__all__ = ["modules", "aqt_utils", "param_manager", "norm"]
 
 
 def __getattr__(name: str) -> Any:

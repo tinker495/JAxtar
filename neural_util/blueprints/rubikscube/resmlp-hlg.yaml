@@ -1,0 +1,7 @@
+base: rubikscube/resmlp
+head:
+  kind: hlg
+  categorial_n: 100
+  vmin: -1.0
+  vmax: 30.0
+  sigma: 1.5

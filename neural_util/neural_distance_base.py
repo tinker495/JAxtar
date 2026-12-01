@@ -1,70 +1,229 @@
-import pickle
-from abc import ABC, abstractmethod
-from typing import Any
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, ClassVar, Literal, Self
 
 import chex
+import flax.errors
 import jax
 import jax.numpy as jnp
 import numpy as np
-from puxle import Puzzle
+from puxle import Puzzle, PuzzleMetadata
+from rich.console import Console
 
-from neural_util.aqt_utils import convert_to_serving
-from neural_util.basemodel import DistanceHLGModel, DistanceModel, ResMLPModel
+from neural_util.aqt_utils import convert_to_serving, get_aqt_cfg
+from neural_util.basemodel import ResMLPModel
+from neural_util.blueprint import (
+    Blueprint,
+    ConvResSpec,
+    ResMLPSpec,
+    blueprint_from_metadata,
+)
+from neural_util.conv_models import ConvResModel
 from neural_util.dtypes import INFERENCE_PARAM_DTYPE, PARAM_DTYPE
-from neural_util.nn_metadata import resolve_model_kwargs
 from neural_util.param_manager import (
     align_params_dtype,
     load_params_with_metadata,
     merge_params,
     save_params_with_metadata,
 )
-from neural_util.util import download_model, is_model_downloaded, resolve_model_path
+
+_MODEL_CLASSES = {
+    ResMLPSpec: ResMLPModel,
+    ConvResSpec: ConvResModel,
+}
 
 
-class NeuralDistanceBase(ABC):
-    load_error_name = "NeuralDistance"
+def _strip_fixed_target(puzzle_dict: dict[str, Any]) -> dict[str, Any]:
+    cleaned = dict(puzzle_dict)
+    cleaned.pop("fixed_target", None)
+    cfg = cleaned.get("config")
+    if isinstance(cfg, dict):
+        cleaned_cfg = dict(cfg)
+        cleaned_cfg.pop("fixed_target", None)
+        cleaned["config"] = cleaned_cfg
+    return cleaned
+
+
+class NeuralDistanceBase:
+    """Builds a distance network from a blueprint and owns its parameters and checkpoint."""
+
+    role: ClassVar[Literal["heuristic", "qfunction"]]
 
     def __init__(
         self,
         puzzle: Puzzle,
-        model: DistanceModel | DistanceHLGModel = ResMLPModel,
-        init_params: bool = True,
+        blueprint: Blueprint,
+        *,
         path: str | None = None,
-        **kwargs,
-    ):
+        metadata: dict[str, Any] | None = None,
+        checkpoint_format: Literal["blueprint", "legacy_nn_args"] | None = None,
+    ) -> None:
         self.puzzle = puzzle
-        self._configure_puzzle(puzzle)
-        self.path = resolve_model_path(path) if path is not None else None
-        self.metadata = {}
-        self.nn_args_metadata = {}
-        self._preloaded_params = None
+        self.blueprint = blueprint
+        self.is_fixed = blueprint.encoder.is_fixed
+        self.path: str | None = path
+        self.metadata: dict[str, Any] = dict(metadata or {})
+        self.runtime_metadata: dict[str, Any] = {}
+        self.checkpoint_format: Literal["blueprint", "legacy_nn_args"] | None = checkpoint_format
+        self.aqt_cfg: str | None = None
+        self.model_cls = _MODEL_CLASSES[type(blueprint.backbone)]
+        self.model_kwargs: dict[str, Any] = {
+            "cfg": blueprint.backbone,
+            "head": blueprint.head,
+            "action_size": self._action_size(puzzle),
+            "aqt_cfg": None,
+        }
+        self.model = self.model_cls(**self.model_kwargs)
+        self.params: Any = None
 
-        saved_metadata = {}
-        if self.path is not None and not init_params:
-            saved_metadata = self._preload_metadata()
+    @staticmethod
+    def _validate_goal_compatibility(puzzle: Puzzle, blueprint: Blueprint) -> None:
+        if blueprint.encoder.is_fixed and not puzzle.fixed_target:
+            raise ValueError(
+                f"encoder '{blueprint.encoder.kind}' omits the goal (goal: fixed) but "
+                f"{type(puzzle).__name__} samples goals; set encoder.goal=random"
+            )
 
-        resolved_kwargs, nn_args = resolve_model_kwargs(kwargs, saved_metadata.get("nn_args"))
-        self.nn_args_metadata = nn_args
-        self.aqt_cfg = kwargs.get("aqt_cfg")
-        self.model_cls = model
-        self.model_kwargs = self._model_kwargs(resolved_kwargs)
-        self.model = self._build_model(model, resolved_kwargs)
+    @classmethod
+    def from_blueprint(cls, puzzle: Puzzle, blueprint: Blueprint) -> Self:
+        """Construct a fresh float32 model from a validated blueprint."""
+        cls._validate_goal_compatibility(puzzle, blueprint)
+        instance = cls(puzzle, blueprint, path=None, metadata={}, checkpoint_format=None)
+        instance.params = instance.get_new_params()
+        return instance
 
-        self.metadata = saved_metadata or {}
-        self.metadata["nn_args"] = self.nn_args_metadata
-        if self.path is not None and not init_params:
-            self.params = self.load_model()
-        else:
-            self.params = self.get_new_params()
+    @classmethod
+    def from_checkpoint(
+        cls,
+        puzzle: Puzzle,
+        local_path: Path,
+        *,
+        fallback_blueprint: Blueprint | None = None,
+    ) -> Self:
+        """Load canonical float32 weights and blueprint strictly from a local checkpoint file."""
+        params, metadata = load_params_with_metadata(str(local_path))
+        if params is None:
+            raise ValueError(f"Checkpoint '{local_path}' contains no parameters.")
 
-    def _configure_puzzle(self, puzzle: Puzzle) -> None:
-        pass
+        saved_puzzle = metadata.get("puzzle")
+        if saved_puzzle is not None:
+            if not isinstance(saved_puzzle, dict):
+                raise ValueError(f"Checkpoint '{local_path}' has invalid 'puzzle' metadata.")
+            try:
+                trained_on = PuzzleMetadata.from_dict(_strip_fixed_target(saved_puzzle))
+            except (KeyError, TypeError) as exc:
+                raise ValueError(
+                    f"Checkpoint '{local_path}' has malformed puzzle metadata: {exc}"
+                ) from exc
+            current = puzzle.export_metadata()
+            current_cfg = dict(current.config)
+            current_cfg.pop("fixed_target", None)
+            comparable_current = PuzzleMetadata(
+                name=current.name,
+                action_size=current.action_size,
+                config=current_cfg,
+            )
+            if trained_on != comparable_current:
+                raise ValueError(
+                    f"'{local_path}' was trained on {trained_on.to_dict()}, "
+                    f"not on {comparable_current.to_dict()}"
+                )
 
-    def _model_kwargs(self, resolved_kwargs: dict[str, Any]) -> dict[str, Any]:
-        return resolved_kwargs
+        saved_role = metadata.get("role")
+        if saved_role is not None and saved_role != cls.role:
+            raise ValueError(
+                f"Checkpoint '{local_path}' has role '{saved_role}', expected '{cls.role}'."
+            )
 
-    def _build_model(self, model, resolved_kwargs: dict[str, Any]):
-        return model(**resolved_kwargs)
+        blueprint, checkpoint_format = blueprint_from_metadata(metadata, fallback_blueprint)
+        if checkpoint_format == "legacy_nn_args":
+            Console(stderr=True).print(
+                f"Notice: reconstructing legacy pre-blueprint checkpoint '{local_path}' "
+                "using catalog/default blueprint fallback.",
+                markup=False,
+            )
+
+        cls._validate_goal_compatibility(puzzle, blueprint)
+
+        instance = cls(
+            puzzle,
+            blueprint,
+            path=str(local_path),
+            metadata=metadata,
+            checkpoint_format=checkpoint_format,
+        )
+        aligned_params = align_params_dtype(params, PARAM_DTYPE)
+        try:
+            merged_params = merge_params(instance.get_new_params(), aligned_params)
+            instance.model.apply(
+                merged_params,
+                instance._sample_input(),
+                training=False,
+                rngs={"params": jax.random.PRNGKey(0)},
+            )
+        except (ValueError, TypeError, flax.errors.ScopeParamShapeError) as exc:
+            if checkpoint_format == "legacy_nn_args":
+                raise ValueError(
+                    f"Failed to reconstruct legacy pre-blueprint checkpoint '{local_path}': "
+                    f"{exc}. This file predates blueprint metadata; use a registered "
+                    "pretrained alias (--model <alias>) or migrate the checkpoint."
+                ) from exc
+            raise ValueError(
+                f"Checkpoint '{local_path}' parameters do not match blueprint: {exc}"
+            ) from exc
+
+        instance.params = merged_params
+        return instance
+
+    def to_inference(self, aqt_cfg: str | None = None) -> Self:
+        """Convert weights for inference (optional AQT serving conversion and bfloat16 cast)."""
+        if aqt_cfg is not None:
+            if not self.blueprint.backbone.quantizable:
+                raise ValueError(f"backbone '{self.blueprint.backbone.kind}' does not support AQT.")
+            print("Converting model to serving mode (AQT)...")
+            self.aqt_cfg = aqt_cfg
+            self.model_kwargs["aqt_cfg"] = get_aqt_cfg(aqt_cfg)
+            self.model, params = convert_to_serving(
+                self.model_cls,
+                self.params,
+                self._sample_input(),
+                **self.model_kwargs,
+            )
+            if INFERENCE_PARAM_DTYPE is not None:
+                # Downcast everything except the frozen 'aqt' collection: its int8
+                # qvalues must stay int8 and its scale dtypes drive dequant dtypes.
+                params = {
+                    col: (tree if col == "aqt" else align_params_dtype(tree, INFERENCE_PARAM_DTYPE))
+                    for col, tree in params.items()
+                }
+            self.model.apply(
+                params,
+                self._sample_input(),
+                training=False,
+                rngs={"params": jax.random.PRNGKey(0)},
+            )
+            self.params = params
+        elif INFERENCE_PARAM_DTYPE is not None:
+            self.params = align_params_dtype(self.params, INFERENCE_PARAM_DTYPE)
+        return self
+
+    def display_metadata(self) -> dict[str, Any]:
+        """Return persisted checkpoint metadata combined with ephemeral runtime telemetry."""
+        info = {
+            key: value
+            for key, value in self.metadata.items()
+            if key not in ("runtime", "nn_args", "puzzle_type")
+        }
+        info["blueprint"] = self.blueprint.model_dump(mode="json")
+        info["puzzle"] = self.puzzle.export_metadata().to_dict()
+        info["role"] = self.role
+        if self.runtime_metadata:
+            info["runtime"] = dict(self.runtime_metadata)
+        return info
+
+    def _action_size(self, puzzle: Puzzle) -> int:
+        return 1
 
     def get_new_params(self):
         return self.model.init(
@@ -72,73 +231,18 @@ class NeuralDistanceBase(ABC):
             self._sample_input(),
         )
 
-    def load_model(self):
-        try:
-            params = self._preloaded_params
-            metadata = self.metadata
-            resolved_path = self.path
-            if params is None:
-                if resolved_path is None:
-                    raise FileNotFoundError("Model path is required when init_params is False.")
-                resolved_path = resolve_model_path(resolved_path)
-                if not is_model_downloaded(resolved_path):
-                    resolved_path = download_model(resolved_path)
-                params, metadata = load_params_with_metadata(resolved_path)
-            if resolved_path is not None:
-                self.path = resolved_path
-            assert params is not None, f"Failed to load parameters from {self.path}"
-            self.metadata = metadata or {}
-            self.metadata["nn_args"] = self.nn_args_metadata
-
-            params = align_params_dtype(params, PARAM_DTYPE)
-            params = merge_params(self.get_new_params(), params)
-
-            if self.aqt_cfg is not None:
-                print("Converting model to serving mode (AQT)...")
-                self.model, params = convert_to_serving(
-                    self.model_cls,
-                    params,
-                    self._sample_input(),
-                    **self.model_kwargs,
-                )
-                if INFERENCE_PARAM_DTYPE is not None:
-                    # Downcast everything except the frozen 'aqt' collection: its int8
-                    # qvalues must stay int8 and its scale dtypes drive dequant dtypes.
-                    params = {
-                        col: tree
-                        if col == "aqt"
-                        else align_params_dtype(tree, INFERENCE_PARAM_DTYPE)
-                        for col, tree in params.items()
-                    }
-            elif INFERENCE_PARAM_DTYPE is not None:
-                params = align_params_dtype(params, INFERENCE_PARAM_DTYPE)
-
-            self.model.apply(
-                params,
-                self._sample_input(),
-                training=False,
-                rngs={"params": jax.random.PRNGKey(0)},
-            )
-            self._preloaded_params = None
-            return params
-        except (
-            FileNotFoundError,
-            pickle.PickleError,
-            ValueError,
-            RuntimeError,
-            OSError,
-        ) as e:
-            raise ValueError(f"Error loading {self.load_error_name} model: {e}") from e
-
-    def save_model(self, path: str = None, metadata: dict | None = None):
-        path = path or self.path
-        if metadata is None:
-            metadata = {}
-        combined_metadata = {**self.metadata, **metadata}
-        combined_metadata["puzzle_type"] = str(type(self.puzzle))
-        combined_metadata["nn_args"] = self.nn_args_metadata
-        save_params_with_metadata(path, self.params, combined_metadata)
-        self.metadata = combined_metadata
+    def save_model(self, path: str, metadata: dict[str, Any] | None = None) -> None:
+        if not path:
+            raise ValueError("Checkpoint save path must be non-empty.")
+        persisted_metadata: dict[str, Any] = dict(metadata) if metadata is not None else {}
+        persisted_metadata.update(
+            {
+                "blueprint": self.blueprint.model_dump(mode="json"),
+                "puzzle": self.puzzle.export_metadata().to_dict(),
+                "role": self.role,
+            }
+        )
+        save_params_with_metadata(path, self.params, persisted_metadata)
 
     def _params_from_kwargs(self, **kwargs: Any):
         if "params" in kwargs and kwargs["params"] is not None:
@@ -170,20 +274,8 @@ class NeuralDistanceBase(ABC):
         dummy_current = self.puzzle.State.default()
         return jnp.expand_dims(self.pre_process(dummy_solve_config, dummy_current), axis=0)
 
-    @abstractmethod
     def pre_process(self, solve_config: Puzzle.SolveConfig, current: Puzzle.State) -> chex.Array:
-        pass
+        return self.blueprint.encoder.encode(self.puzzle, solve_config, current)
 
     def post_process(self, x: jax.Array) -> jax.Array:
         return x
-
-    def _preload_metadata(self):
-        from neural_util.preprocessing import preload_metadata
-
-        params, metadata, resolved_path = preload_metadata(
-            self.path, is_model_downloaded, download_model, load_params_with_metadata
-        )
-        if params is not None:
-            self._preloaded_params = params
-        self.path = resolved_path
-        return metadata

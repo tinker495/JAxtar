@@ -180,7 +180,7 @@ def build_evaluation_result_item(
         "path_analysis": None,
         "expansion_analysis": None,
         "path_state_count": len(outcome.path_steps) if outcome.path_steps else None,
-        "path_action_count": max(0, len(outcome.path_steps) - 1) if outcome.path_steps else None,
+        "path_action_count": (max(0, len(outcome.path_steps) - 1) if outcome.path_steps else None),
         "matches_optimal_path": None,
         "path_actions": outcome.path_actions if outcome.path_steps else None,
         "path_action_strings": None,

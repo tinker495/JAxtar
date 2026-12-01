@@ -2,12 +2,10 @@ from __future__ import annotations
 
 from _lazy_imports import lazy_dir, load_lazy_export
 
-__all__ = ["DistanceHLGModel", "DistanceModel", "HLGResMLPModel", "ResMLPModel"]
+__all__ = ["DistanceModel", "ResMLPModel"]
 
 _EXPORTS = {
-    "DistanceHLGModel": "neural_util.basemodel.base",
     "DistanceModel": "neural_util.basemodel.base",
-    "HLGResMLPModel": "neural_util.basemodel.hlgresmlp",
     "ResMLPModel": "neural_util.basemodel.resmlp",
 }
 

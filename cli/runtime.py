@@ -15,6 +15,6 @@ def run_cli(parse: Callable[..., Any], args: Sequence[str] | None = None, **kwar
     args = ["--hard" if arg == "-h" else arg for arg in (sys.argv[1:] if args is None else args)]
     try:
         return parse(args=args, config=CLI_CONFIG, **kwargs)
-    except ValueError as exc:
+    except (ValueError, FileNotFoundError) as exc:
         Console(stderr=True).print(f"Error: {exc}", markup=False)
         raise SystemExit(2) from exc

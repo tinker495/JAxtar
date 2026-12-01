@@ -2,7 +2,7 @@ import os
 from pathlib import Path
 
 import huggingface_hub
-from huggingface_hub.errors import EntryNotFoundError
+from huggingface_hub.errors import EntryNotFoundError, HFValidationError
 
 
 def iter_model_path_candidates(filename: str):
@@ -27,12 +27,12 @@ def resolve_model_path(filename: str) -> str:
     return filename
 
 
-def is_model_downloaded(filename: str):
+def is_model_downloaded(filename: str) -> bool:
     return os.path.exists(resolve_model_path(filename))
 
 
-def download_model(filename: str):
-    last_error: EntryNotFoundError | None = None
+def download_model(filename: str) -> str:
+    last_error: Exception | None = None
     for candidate in iter_model_path_candidates(filename):
         try:
             huggingface_hub.hf_hub_download(
@@ -42,11 +42,9 @@ def download_model(filename: str):
                 local_dir="",
             )
             return resolve_model_path(candidate)
-        except EntryNotFoundError as e:
-            last_error = e
+        except (EntryNotFoundError, HFValidationError) as exc:
+            last_error = exc
 
-    if last_error is not None:
-        raise FileNotFoundError(
-            f"Checkpoint not found for any candidate path derived from '{filename}'."
-        ) from last_error
-    raise FileNotFoundError(f"Checkpoint not found: {filename}")
+    raise FileNotFoundError(
+        f"Pretrained checkpoint not found on Hub for '{filename}'."
+    ) from last_error

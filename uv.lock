@@ -1170,6 +1170,7 @@ dependencies = [
     { name = "jax", extra = ["cuda"], marker = "sys_platform == 'linux'" },
     { name = "matplotlib" },
     { name = "numpy" },
+    { name = "omegaconf" },
     { name = "opencv-python-headless" },
     { name = "optax" },
     { name = "pandas" },
@@ -1211,6 +1212,7 @@ requires-dist = [
     { name = "jax", extras = ["tpu"], marker = "extra == 'tpu'", specifier = ">=0.11.2" },
     { name = "matplotlib" },
     { name = "numpy", specifier = ">=2.2.0" },
+    { name = "omegaconf", specifier = ">=2.4" },
     { name = "opencv-python-headless" },
     { name = "optax" },
     { name = "pandas" },
@@ -1712,6 +1714,18 @@ wheels = [
 ]
 
 [[package]]
+name = "omegaconf"
+version = "2.4.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pyyaml" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/cc/10/1cabf3188a4d9684a06568c7fd76f9536eede625733c8399cf1f5337b83e/omegaconf-2.4.0.tar.gz", hash = "sha256:7e219a70bea371da250285b9c01c7db027bc421722799c2cc4ff14bc4a2a753b", size = 3544508, upload-time = "2026-10-09T12:44:02.326Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/4f/bd/0d9f8247b0819385213d09564eda5c52d3673313c2414d51f72883ec24cd/omegaconf-2.4.0-py3-none-any.whl", hash = "sha256:f141a664c777582405e3cc6e0545ecc79429e79f844995b1a6e71c35946a025c", size = 254152, upload-time = "2026-10-09T12:43:59.764Z" },
+]
+
+[[package]]
 name = "opencv-python-headless"
 version = "5.1.0.95"
 source = { registry = "https://pypi.org/simple" }
@@ -2026,7 +2040,7 @@ wheels = [
 [[package]]
 name = "puxle"
 version = "0.2.0"
-source = { git = "https://github.com/tinker495/PuXle.git?rev=main#8287854caef5afcd9aeb05ac42c30ce24e81f230" }
+source = { git = "https://github.com/tinker495/PuXle.git?rev=main#1b369ea11e6b862a91f34f07a2878ad22b84b6fc" }
 dependencies = [
     { name = "aqtp" },
     { name = "cayleypy" },
@@ -2721,7 +2735,7 @@ wheels = [
 [[package]]
 name = "xtructure"
 version = "0.1.4"
-source = { git = "https://github.com/tinker495/xtructure.git?rev=main#d0b2907aad82290f817dafc5120b5c5de409a909" }
+source = { git = "https://github.com/tinker495/xtructure.git?rev=main#0de992fedac28e60ffbad424ec687e93d26935be" }
 dependencies = [
     { name = "absl-py" },
     { name = "chex" },

@@ -38,11 +38,12 @@ The `id_astar` command uses the same option groups as `astar`.
 -   `--profile`: Enable profiling.
 -   `--show_compile_time`: Print compile time.
 
-### Heuristic Options (`@heuristic_options`)
+### Heuristic Options
 
--   `-nn, --neural_heuristic`: Use neural network heuristic.
--   `--param-path`: Path to heuristic parameters.
--   `--model-type`: Heuristic model type.
+-   `-nn, --neural`: Use the default neural network heuristic (shorthand for `--model default`).
+-   `--model`: Registered pretrained model alias or local checkpoint path (`.pkl`). Activates neural mode automatically.
+-   `-q, --use-quantize`: Enable AQT quantized neural inference (requires `-nn` or `--model`).
+-   `--quant-type`: Quantization preset (`int8`, `int4`, `int4_w8a`, `int8_w_only`).
 
 ### Visualization Options (`@visualize_options`)
 

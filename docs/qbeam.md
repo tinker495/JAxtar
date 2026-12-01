@@ -55,14 +55,16 @@ For Q-Beam Search:
 -   `--show_compile_time`: Prints compilation time.
     -   Type: `Flag`
 
-### Q-Function Options (`@qfunction_options`)
+### Q-Function Options
 
--   `-nn, --neural_qfunction`: Use a pre-trained neural network as the Q-function.
+-   `-nn, --neural`: Use the default neural network Q-function (shorthand for `--model default`).
     -   Type: `Flag`
--   `--param-path`: Path to the Q-function parameter file.
+-   `--model`: Registered pretrained model alias or local checkpoint path (`.pkl`). Activates neural mode automatically.
     -   Type: `String`
--   `--model-type`: Type of the Q-function model.
-    -   Type: `String`
+-   `-q, --use-quantize`: Enable AQT quantized neural inference (requires `-nn` or `--model`).
+    -   Type: `Flag`
+-   `--quant-type`: Quantization preset (`int8`, `int4`, `int4_w8a`, `int8_w_only`).
+    -   Type: `Choice`
 
 ### Visualization Options (`@visualize_options`)
 

@@ -16,8 +16,7 @@ from .options import (
     QFunctionBenchmarkArgs,
     resolve_benchmark,
     resolve_eval,
-    resolve_heuristic,
-    resolve_qfunction,
+    resolve_search_model,
 )
 from .runtime import run_cli
 
@@ -32,8 +31,7 @@ def _build_benchmark_command(entry: SearchAlgorithmEntry):
     def run(options):
         kwargs = resolve_benchmark(asdict(options))
         kwargs = resolve_eval(kwargs, variant="beam" if entry.is_beam else "default")
-        resolver = resolve_heuristic if entry.component_kind == "heuristic" else resolve_qfunction
-        kwargs = resolver(kwargs)
+        kwargs = resolve_search_model(kwargs, entry.component_kind, is_benchmark=True)
         run_evaluation_sweep(
             puzzle=kwargs["puzzle"],
             puzzle_name=kwargs["puzzle_name"],

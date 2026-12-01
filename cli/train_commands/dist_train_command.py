@@ -12,11 +12,11 @@ from helpers.config_printer import print_config
 from helpers.jax_compile import compile_with_example
 from helpers.logger import create_logger
 from helpers.rich_progress import trange
-from heuristic.neuralheuristic.neuralheuristic_base import NeuralHeuristicBase
+from heuristic.neuralheuristic.neuralheuristic_base import NeuralHeuristic
 from heuristic.neuralheuristic.target_dataset_builder import (
     get_heuristic_dataset_builder,
 )
-from qfunction.neuralq.neuralq_base import NeuralQFunctionBase
+from qfunction.neuralq.neuralq_base import NeuralQFunction
 from qfunction.neuralq.target_dataset_builder import get_qfunction_dataset_builder
 from train_util.distance_train_builder import distance_train_builder
 from train_util.distance_train_builder import target_online_gap as _target_online_gap
@@ -164,10 +164,20 @@ def _run_distance_training(
         else 0.0
     )
 
+    runtime_meta = search_model.runtime_metadata
+    if runtime_meta.get("checkpoint_path"):
+        print(
+            f"Warm-starting weights from checkpoint: {runtime_meta['checkpoint_path']} "
+            "(optimizer/LR fresh; source file read-only)"
+        )
+    else:
+        blueprint_label = runtime_meta.get("blueprint_source") or "blueprint"
+        print(f"Fresh training from blueprint: {blueprint_label}")
+
     config = {
         "puzzle_options": puzzle_opts,
         search_model_name: search_model.__class__.__name__,
-        f"{search_model_name}_metadata": getattr(search_model, "metadata", {}),
+        f"{search_model_name}_metadata": search_model.display_metadata(),
         "train_options": train_options,
         "eval_options": eval_options,
         config_key: model_config,
@@ -363,7 +373,7 @@ def _run_distance_training(
 def run_heuristic_training(
     puzzle: Puzzle,
     puzzle_opts: PuzzleOptions,
-    heuristic: NeuralHeuristicBase,
+    heuristic: NeuralHeuristic,
     puzzle_name: str,
     puzzle_bundle,
     train_options: DistTrainOptions,
@@ -398,7 +408,7 @@ def run_heuristic_training(
 def run_qfunction_training(
     puzzle: Puzzle,
     puzzle_opts: PuzzleOptions,
-    qfunction: NeuralQFunctionBase,
+    qfunction: NeuralQFunction,
     puzzle_name: str,
     puzzle_bundle,
     train_options: DistTrainOptions,

@@ -36,41 +36,11 @@ from heuristic import (
     SokobanHeuristic,
     TSPHeuristic,
 )
-from heuristic.neuralheuristic import (
-    LightsOutConvNeuralHeuristic,
-    LightsOutNeuralHeuristic,
-    LightsOutRandomNeuralHeuristic,
-    PancakeNeuralHeuristic,
-    RubiksCubeHLGNeuralHeuristic,
-    RubiksCubeNeuralHeuristic,
-    RubiksCubeRandomHLGNeuralHeuristic,
-    RubiksCubeRandomNeuralHeuristic,
-    SlidePuzzleConvNeuralHeuristic,
-    SlidePuzzleNeuralHeuristic,
-    SlidePuzzleRandomNeuralHeuristic,
-    SokobanNeuralHeuristic,
-    WorldModelNeuralHeuristic,
-)
 from qfunction.q_base import QFromHeuristic
-from qfunction.neuralq import (
-    LightsOutConvNeuralQ,
-    LightsOutNeuralQ,
-    LightsOutRandomNeuralQ,
-    PancakeNeuralQ,
-    RubiksCubeHLGNeuralQ,
-    RubiksCubeNeuralQ,
-    RubiksCubeRandomHLGNeuralQ,
-    RubiksCubeRandomNeuralQ,
-    SlidePuzzleConvNeuralQ,
-    SlidePuzzleNeuralQ,
-    SlidePuzzleRandomNeuralQ,
-    SokobanNeuralQ,
-    WorldModelNeuralQ,
-)
 
 from .pydantic_models import (
     EvalOptions,
-    NeuralCallableConfig,
+    PretrainedCheckpoint,
     PuzzleBundle,
     PuzzleConfig,
     SearchOptions,
@@ -85,31 +55,60 @@ def _q_from_heuristic(heuristic_cls):
     return build_q
 
 
+def _rubikscube_checkpoints(
+    params_dir: str,
+    prefix: str,
+    *,
+    legacy_overrides: tuple[str, ...] = (),
+) -> Dict[str, PretrainedCheckpoint]:
+    return {
+        "default": PretrainedCheckpoint(
+            path=f"{params_dir}/{prefix}_{{size}}_v2.pkl",
+            legacy_blueprint="rubikscube/resmlp",
+            legacy_overrides=legacy_overrides,
+        ),
+        "4M": PretrainedCheckpoint(
+            path=f"{params_dir}/{prefix}_{{size}}_4M_v2.pkl",
+            legacy_blueprint="rubikscube/resmlp-4m",
+            legacy_overrides=legacy_overrides,
+        ),
+        "hlg": PretrainedCheckpoint(
+            path=f"{params_dir}/{prefix}-hlg_{{size}}_v2.pkl",
+            legacy_blueprint="rubikscube/resmlp-hlg",
+            legacy_overrides=legacy_overrides,
+        ),
+    }
+
+
+_H_PARAMS = "heuristic/neuralheuristic/model/params"
+_Q_PARAMS = "qfunction/neuralq/model/params"
+
 puzzle_bundles: Dict[str, PuzzleBundle] = {
     "n-puzzle": PuzzleBundle(
         puzzle=SlidePuzzle,
         puzzle_hard=SlidePuzzleHard,
         k_max=500,
+        default_blueprint="slidepuzzle/resmlp",
         heuristic=SlidePuzzleHeuristic,
         q_function=_q_from_heuristic(SlidePuzzleHeuristic),
-        heuristic_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=SlidePuzzleNeuralHeuristic,
-                param_path="heuristic/neuralheuristic/model/params/n-puzzle_{size}_v2.pkl",
+        heuristic_checkpoints={
+            "default": PretrainedCheckpoint(
+                path=f"{_H_PARAMS}/n-puzzle_{{size}}_v2.pkl",
+                legacy_blueprint="slidepuzzle/resmlp",
             ),
-            "conv": NeuralCallableConfig(
-                callable=SlidePuzzleConvNeuralHeuristic,
-                param_path="heuristic/neuralheuristic/model/params/n-puzzle-conv_{size}_v2.pkl",
+            "conv": PretrainedCheckpoint(
+                path=f"{_H_PARAMS}/n-puzzle-conv_{{size}}_v2.pkl",
+                legacy_blueprint="slidepuzzle/conv",
             ),
         },
-        q_function_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=SlidePuzzleNeuralQ,
-                param_path="qfunction/neuralq/model/params/n-puzzle_{size}_v2.pkl",
+        q_function_checkpoints={
+            "default": PretrainedCheckpoint(
+                path=f"{_Q_PARAMS}/n-puzzle_{{size}}_v2.pkl",
+                legacy_blueprint="slidepuzzle/resmlp",
             ),
-            "conv": NeuralCallableConfig(
-                callable=SlidePuzzleConvNeuralQ,
-                param_path="qfunction/neuralq/model/params/n-puzzle-conv_{size}_v2.pkl",
+            "conv": PretrainedCheckpoint(
+                path=f"{_Q_PARAMS}/n-puzzle-conv_{{size}}_v2.pkl",
+                legacy_blueprint="slidepuzzle/conv",
             ),
         },
         eval_benchmark="slide15-deepcubea",
@@ -117,52 +116,57 @@ puzzle_bundles: Dict[str, PuzzleBundle] = {
     "n-puzzle-random": PuzzleBundle(
         puzzle=SlidePuzzleRandom,
         k_max=500,
+        default_blueprint="slidepuzzle/resmlp",
         heuristic=SlidePuzzleHeuristic,
         q_function=_q_from_heuristic(SlidePuzzleHeuristic),
-        heuristic_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=SlidePuzzleRandomNeuralHeuristic,
-                param_path="heuristic/neuralheuristic/model/params/n-puzzle-random_{size}_v2.pkl",
+        heuristic_checkpoints={
+            "default": PretrainedCheckpoint(
+                path=f"{_H_PARAMS}/n-puzzle-random_{{size}}_v2.pkl",
+                legacy_blueprint="slidepuzzle/resmlp",
+                legacy_overrides=("encoder.goal=random",),
             ),
-            "conv": NeuralCallableConfig(
-                callable=SlidePuzzleConvNeuralHeuristic,
-                param_path="heuristic/neuralheuristic/model/params/n-puzzle-conv_{size}_v2.pkl",
+            "conv": PretrainedCheckpoint(
+                path=f"{_H_PARAMS}/n-puzzle-conv_{{size}}_v2.pkl",
+                legacy_blueprint="slidepuzzle/conv",
             ),
         },
-        q_function_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=SlidePuzzleRandomNeuralQ,
-                param_path="qfunction/neuralq/model/params/n-puzzle-random_{size}_v2.pkl",
+        q_function_checkpoints={
+            "default": PretrainedCheckpoint(
+                path=f"{_Q_PARAMS}/n-puzzle-random_{{size}}_v2.pkl",
+                legacy_blueprint="slidepuzzle/resmlp",
+                legacy_overrides=("encoder.goal=random",),
             ),
-            "conv": NeuralCallableConfig(
-                callable=SlidePuzzleConvNeuralQ,
-                param_path="qfunction/neuralq/model/params/n-puzzle-conv_{size}_v2.pkl",
+            "conv": PretrainedCheckpoint(
+                path=f"{_Q_PARAMS}/n-puzzle-conv_{{size}}_v2.pkl",
+                legacy_blueprint="slidepuzzle/conv",
             ),
         },
     ),
     "lightsout": PuzzleBundle(
         puzzle=LightsOut,
         puzzle_hard=PuzzleConfig(callable=LightsOut, initial_shuffle=50),
+        default_blueprint="lightsout/resmlp",
         heuristic=LightsOutHeuristic,
         q_function=_q_from_heuristic(LightsOutHeuristic),
-        heuristic_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=LightsOutNeuralHeuristic,
-                param_path="heuristic/neuralheuristic/model/params/lightsout_{size}_v2.pkl",
+        heuristic_checkpoints={
+            "default": PretrainedCheckpoint(
+                path=f"{_H_PARAMS}/lightsout_{{size}}_v2.pkl",
+                legacy_blueprint="lightsout/resmlp",
             ),
-            "conv": NeuralCallableConfig(
-                callable=LightsOutConvNeuralHeuristic,
-                param_path="heuristic/neuralheuristic/model/params/lightsout-conv_{size}_v2.pkl",
+            "conv": PretrainedCheckpoint(
+                path=f"{_H_PARAMS}/lightsout-conv_{{size}}_v2.pkl",
+                legacy_blueprint="lightsout/conv",
             ),
         },
-        q_function_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=LightsOutNeuralQ,
-                param_path="qfunction/neuralq/model/params/lightsout_{size}_v2.pkl",
+        q_function_checkpoints={
+            "default": PretrainedCheckpoint(
+                path=f"{_Q_PARAMS}/lightsout_{{size}}_v2.pkl",
+                legacy_blueprint="lightsout/resmlp",
             ),
-            "conv": NeuralCallableConfig(
-                callable=LightsOutConvNeuralQ,
-                param_path="qfunction/neuralq/model/params/lightsout-conv_{size}_v2.pkl",
+            "conv": PretrainedCheckpoint(
+                path=f"{_Q_PARAMS}/lightsout-conv_{{size}}_v2.pkl",
+                legacy_blueprint="lightsout/conv",
+                legacy_overrides=("backbone.dense_dim=1024", "backbone.block_norm_fn=batch"),
             ),
         },
         eval_options_configs={
@@ -184,18 +188,21 @@ puzzle_bundles: Dict[str, PuzzleBundle] = {
     "lightsout-random": PuzzleBundle(
         puzzle=LightsOutRandom,
         k_max=50,
+        default_blueprint="lightsout/resmlp",
         heuristic=LightsOutHeuristic,
         q_function=_q_from_heuristic(LightsOutHeuristic),
-        heuristic_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=LightsOutRandomNeuralHeuristic,
-                param_path="heuristic/neuralheuristic/model/params/lightsout-random_{size}_v2.pkl",
+        heuristic_checkpoints={
+            "default": PretrainedCheckpoint(
+                path=f"{_H_PARAMS}/lightsout-random_{{size}}_v2.pkl",
+                legacy_blueprint="lightsout/resmlp",
+                legacy_overrides=("encoder.goal=random",),
             ),
         },
-        q_function_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=LightsOutRandomNeuralQ,
-                param_path="qfunction/neuralq/model/params/lightsout-random_{size}_v2.pkl",
+        q_function_checkpoints={
+            "default": PretrainedCheckpoint(
+                path=f"{_Q_PARAMS}/lightsout-random_{{size}}_v2.pkl",
+                legacy_blueprint="lightsout/resmlp",
+                legacy_overrides=("encoder.goal=random",),
             ),
         },
     ),
@@ -203,71 +210,25 @@ puzzle_bundles: Dict[str, PuzzleBundle] = {
         puzzle=PuzzleConfig(callable=RubiksCube, initial_shuffle=10),
         puzzle_hard=PuzzleConfig(callable=RubiksCube),
         k_max=26,
+        default_blueprint="rubikscube/resmlp",
         heuristic=RubiksCubeHeuristic,
         q_function=_q_from_heuristic(RubiksCubeHeuristic),
-        heuristic_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=RubiksCubeNeuralHeuristic,
-                param_path="heuristic/neuralheuristic/model/params/rubikscube_{size}_v2.pkl",
-            ),
-            "4M": NeuralCallableConfig(
-                callable=RubiksCubeNeuralHeuristic,
-                param_path="heuristic/neuralheuristic/model/params/rubikscube_{size}_4M_v2.pkl",
-            ),
-            "hlg": NeuralCallableConfig(
-                callable=RubiksCubeHLGNeuralHeuristic,
-                param_path="heuristic/neuralheuristic/model/params/rubikscube-hlg_{size}_v2.pkl",
-            ),
-        },
-        q_function_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=RubiksCubeNeuralQ,
-                param_path="qfunction/neuralq/model/params/rubikscube_{size}_v2.pkl",
-            ),
-            "4M": NeuralCallableConfig(
-                callable=RubiksCubeNeuralQ,
-                param_path="qfunction/neuralq/model/params/rubikscube_{size}_4M_v2.pkl",
-            ),
-            "hlg": NeuralCallableConfig(
-                callable=RubiksCubeHLGNeuralQ,
-                param_path="qfunction/neuralq/model/params/rubikscube-hlg_{size}_v2.pkl",
-            ),
-        },
+        heuristic_checkpoints=_rubikscube_checkpoints(_H_PARAMS, "rubikscube"),
+        q_function_checkpoints=_rubikscube_checkpoints(_Q_PARAMS, "rubikscube"),
         eval_benchmark="rubikscube-deepcubea",
     ),
     "rubikscube-random": PuzzleBundle(
         puzzle=PuzzleConfig(callable=RubiksCubeRandom),
         k_max=26,
+        default_blueprint="rubikscube/resmlp",
         heuristic=RubiksCubeHeuristic,
         q_function=_q_from_heuristic(RubiksCubeHeuristic),
-        heuristic_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=RubiksCubeRandomNeuralHeuristic,
-                param_path="heuristic/neuralheuristic/model/params/rubikscube-random_{size}_v2.pkl",
-            ),
-            "4M": NeuralCallableConfig(
-                callable=RubiksCubeRandomNeuralHeuristic,
-                param_path="heuristic/neuralheuristic/model/params/rubikscube-random_{size}_4M_v2.pkl",
-            ),
-            "hlg": NeuralCallableConfig(
-                callable=RubiksCubeRandomHLGNeuralHeuristic,
-                param_path="heuristic/neuralheuristic/model/params/rubikscube-random-hlg_{size}_v2.pkl",
-            ),
-        },
-        q_function_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=RubiksCubeRandomNeuralQ,
-                param_path="qfunction/neuralq/model/params/rubikscube-random_{size}_v2.pkl",
-            ),
-            "4M": NeuralCallableConfig(
-                callable=RubiksCubeRandomNeuralQ,
-                param_path="qfunction/neuralq/model/params/rubikscube-random_{size}_4M_v2.pkl",
-            ),
-            "hlg": NeuralCallableConfig(
-                callable=RubiksCubeRandomHLGNeuralQ,
-                param_path="qfunction/neuralq/model/params/rubikscube-random-hlg_{size}_v2.pkl",
-            ),
-        },
+        heuristic_checkpoints=_rubikscube_checkpoints(
+            _H_PARAMS, "rubikscube-random", legacy_overrides=("encoder.goal=random",)
+        ),
+        q_function_checkpoints=_rubikscube_checkpoints(
+            _Q_PARAMS, "rubikscube-random", legacy_overrides=("encoder.goal=random",)
+        ),
     ),
     "rubikscube-uqtm": PuzzleBundle(
         puzzle=PuzzleConfig(callable=RubiksCube, kwargs={"metric": "UQTM"}),
@@ -275,36 +236,11 @@ puzzle_bundles: Dict[str, PuzzleBundle] = {
             callable=RubiksCube, kwargs={"metric": "UQTM"}, initial_shuffle=100
         ),
         k_max=26,
+        default_blueprint="rubikscube/resmlp",
         heuristic=RubiksCubeHeuristic,
         q_function=_q_from_heuristic(RubiksCubeHeuristic),
-        heuristic_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=RubiksCubeNeuralHeuristic,
-                param_path="heuristic/neuralheuristic/model/params/rubikscube-uqtm_{size}_v2.pkl",
-            ),
-            "4M": NeuralCallableConfig(
-                callable=RubiksCubeNeuralHeuristic,
-                param_path="heuristic/neuralheuristic/model/params/rubikscube-uqtm_{size}_4M_v2.pkl",
-            ),
-            "hlg": NeuralCallableConfig(
-                callable=RubiksCubeHLGNeuralHeuristic,
-                param_path="heuristic/neuralheuristic/model/params/rubikscube-uqtm-hlg_{size}_v2.pkl",
-            ),
-        },
-        q_function_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=RubiksCubeNeuralQ,
-                param_path="qfunction/neuralq/model/params/rubikscube-uqtm_{size}_v2.pkl",
-            ),
-            "4M": NeuralCallableConfig(
-                callable=RubiksCubeNeuralQ,
-                param_path="qfunction/neuralq/model/params/rubikscube-uqtm_{size}_4M_v2.pkl",
-            ),
-            "hlg": NeuralCallableConfig(
-                callable=RubiksCubeHLGNeuralQ,
-                param_path="qfunction/neuralq/model/params/rubikscube-uqtm-hlg_{size}_v2.pkl",
-            ),
-        },
+        heuristic_checkpoints=_rubikscube_checkpoints(_H_PARAMS, "rubikscube-uqtm"),
+        q_function_checkpoints=_rubikscube_checkpoints(_Q_PARAMS, "rubikscube-uqtm"),
         eval_benchmark="rubikscube-santa333",
     ),
     "rubikscube-uqtm-random": PuzzleBundle(
@@ -313,36 +249,15 @@ puzzle_bundles: Dict[str, PuzzleBundle] = {
             callable=RubiksCubeRandom, kwargs={"metric": "UQTM"}, initial_shuffle=100
         ),
         k_max=26,
+        default_blueprint="rubikscube/resmlp",
         heuristic=RubiksCubeHeuristic,
         q_function=_q_from_heuristic(RubiksCubeHeuristic),
-        heuristic_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=RubiksCubeRandomNeuralHeuristic,
-                param_path="heuristic/neuralheuristic/model/params/rubikscube-uqtm-random_{size}_v2.pkl",
-            ),
-            "4M": NeuralCallableConfig(
-                callable=RubiksCubeRandomNeuralHeuristic,
-                param_path="heuristic/neuralheuristic/model/params/rubikscube-uqtm-random_{size}_4M_v2.pkl",
-            ),
-            "hlg": NeuralCallableConfig(
-                callable=RubiksCubeRandomHLGNeuralHeuristic,
-                param_path="heuristic/neuralheuristic/model/params/rubikscube-uqtm-random-hlg_{size}_v2.pkl",
-            ),
-        },
-        q_function_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=RubiksCubeRandomNeuralQ,
-                param_path="qfunction/neuralq/model/params/rubikscube-uqtm-random_{size}_v2.pkl",
-            ),
-            "4M": NeuralCallableConfig(
-                callable=RubiksCubeRandomNeuralQ,
-                param_path="qfunction/neuralq/model/params/rubikscube-uqtm-random_{size}_4M_v2.pkl",
-            ),
-            "hlg": NeuralCallableConfig(
-                callable=RubiksCubeRandomHLGNeuralQ,
-                param_path="qfunction/neuralq/model/params/rubikscube-uqtm-random-hlg_{size}_v2.pkl",
-            ),
-        },
+        heuristic_checkpoints=_rubikscube_checkpoints(
+            _H_PARAMS, "rubikscube-uqtm-random", legacy_overrides=("encoder.goal=random",)
+        ),
+        q_function_checkpoints=_rubikscube_checkpoints(
+            _Q_PARAMS, "rubikscube-uqtm-random", legacy_overrides=("encoder.goal=random",)
+        ),
     ),
     "cayley-pancake-7": PuzzleBundle(
         puzzle=lambda: CayleyPuzzle(**CayleyPresets.PANCAKE_7),
@@ -385,36 +300,38 @@ puzzle_bundles: Dict[str, PuzzleBundle] = {
     "sokoban": PuzzleBundle(
         puzzle=Sokoban,
         puzzle_hard=SokobanHard,
+        default_blueprint="sokoban/resmlp",
         heuristic=SokobanHeuristic,
         q_function=_q_from_heuristic(SokobanHeuristic),
-        heuristic_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=SokobanNeuralHeuristic,
-                param_path="heuristic/neuralheuristic/model/params/sokoban_{size}_v2.pkl",
+        heuristic_checkpoints={
+            "default": PretrainedCheckpoint(
+                path=f"{_H_PARAMS}/sokoban_{{size}}_v2.pkl",
+                legacy_blueprint="sokoban/resmlp",
             )
         },
-        q_function_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=SokobanNeuralQ,
-                param_path="qfunction/neuralq/model/params/sokoban_{size}_v2.pkl",
+        q_function_checkpoints={
+            "default": PretrainedCheckpoint(
+                path=f"{_Q_PARAMS}/sokoban_{{size}}_v2.pkl",
+                legacy_blueprint="sokoban/resmlp",
             )
         },
         k_max=500,
     ),
     "pancake": PuzzleBundle(
         puzzle=PancakeSorting,
+        default_blueprint="pancake/resmlp",
         heuristic=PancakeHeuristic,
         q_function=_q_from_heuristic(PancakeHeuristic),
-        heuristic_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=PancakeNeuralHeuristic,
-                param_path="heuristic/neuralheuristic/model/params/pancake_{size}_v2.pkl",
+        heuristic_checkpoints={
+            "default": PretrainedCheckpoint(
+                path=f"{_H_PARAMS}/pancake_{{size}}_v2.pkl",
+                legacy_blueprint="pancake/resmlp",
             )
         },
-        q_function_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=PancakeNeuralQ,
-                param_path="qfunction/neuralq/model/params/pancake_{size}_v2.pkl",
+        q_function_checkpoints={
+            "default": PretrainedCheckpoint(
+                path=f"{_Q_PARAMS}/pancake_{{size}}_v2.pkl",
+                legacy_blueprint="pancake/resmlp",
             )
         },
     ),
@@ -448,16 +365,17 @@ puzzle_bundles: Dict[str, PuzzleBundle] = {
     "rubikscube_world_model": PuzzleBundle(
         puzzle=PuzzleConfig(callable=WorldModelPuzzle, kwargs=dict(WorldModelPresets.RUBIKSCUBE)),
         k_max=26,
-        heuristic_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=WorldModelNeuralHeuristic,
-                param_path="heuristic/neuralheuristic/model/params/rubikscube_world_model_None_v2.pkl",
+        default_blueprint="world-model/resmlp",
+        heuristic_checkpoints={
+            "default": PretrainedCheckpoint(
+                path=f"{_H_PARAMS}/rubikscube_world_model_None_v2.pkl",
+                legacy_blueprint="world-model/resmlp",
             )
         },
-        q_function_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=WorldModelNeuralQ,
-                param_path="qfunction/neuralq/model/params/rubikscube_world_model_None_v2.pkl",
+        q_function_checkpoints={
+            "default": PretrainedCheckpoint(
+                path=f"{_Q_PARAMS}/rubikscube_world_model_None_v2.pkl",
+                legacy_blueprint="world-model/resmlp",
             )
         },
     ),
@@ -466,16 +384,17 @@ puzzle_bundles: Dict[str, PuzzleBundle] = {
             callable=WorldModelPuzzle, kwargs=dict(WorldModelPresets.RUBIKSCUBE_TEST)
         ),
         k_max=26,
-        heuristic_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=WorldModelNeuralHeuristic,
-                param_path="heuristic/neuralheuristic/model/params/rubikscube_world_model_None_v2.pkl",
+        default_blueprint="world-model/resmlp",
+        heuristic_checkpoints={
+            "default": PretrainedCheckpoint(
+                path=f"{_H_PARAMS}/rubikscube_world_model_None_v2.pkl",
+                legacy_blueprint="world-model/resmlp",
             )
         },
-        q_function_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=WorldModelNeuralQ,
-                param_path="qfunction/neuralq/model/params/rubikscube_world_model_None_v2.pkl",
+        q_function_checkpoints={
+            "default": PretrainedCheckpoint(
+                path=f"{_Q_PARAMS}/rubikscube_world_model_None_v2.pkl",
+                legacy_blueprint="world-model/resmlp",
             )
         },
     ),
@@ -484,16 +403,17 @@ puzzle_bundles: Dict[str, PuzzleBundle] = {
             callable=WorldModelPuzzle, kwargs=dict(WorldModelPresets.RUBIKSCUBE_REVERSED)
         ),
         k_max=26,
-        heuristic_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=WorldModelNeuralHeuristic,
-                param_path="heuristic/neuralheuristic/model/params/rubikscube_world_model_None_v2.pkl",
+        default_blueprint="world-model/resmlp",
+        heuristic_checkpoints={
+            "default": PretrainedCheckpoint(
+                path=f"{_H_PARAMS}/rubikscube_world_model_None_v2.pkl",
+                legacy_blueprint="world-model/resmlp",
             )
         },
-        q_function_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=WorldModelNeuralQ,
-                param_path="qfunction/neuralq/model/params/rubikscube_world_model_None_v2.pkl",
+        q_function_checkpoints={
+            "default": PretrainedCheckpoint(
+                path=f"{_Q_PARAMS}/rubikscube_world_model_None_v2.pkl",
+                legacy_blueprint="world-model/resmlp",
             )
         },
     ),
@@ -502,16 +422,17 @@ puzzle_bundles: Dict[str, PuzzleBundle] = {
             callable=WorldModelPuzzle, kwargs=dict(WorldModelPresets.RUBIKSCUBE_OPTIMIZED)
         ),
         k_max=26,
-        heuristic_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=WorldModelNeuralHeuristic,
-                param_path="heuristic/neuralheuristic/model/params/rubikscube_world_model_optimized_None_v2.pkl",
+        default_blueprint="world-model/resmlp",
+        heuristic_checkpoints={
+            "default": PretrainedCheckpoint(
+                path=f"{_H_PARAMS}/rubikscube_world_model_optimized_None_v2.pkl",
+                legacy_blueprint="world-model/resmlp",
             )
         },
-        q_function_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=WorldModelNeuralQ,
-                param_path="qfunction/neuralq/model/params/rubikscube_world_model_optimized_None_v2.pkl",
+        q_function_checkpoints={
+            "default": PretrainedCheckpoint(
+                path=f"{_Q_PARAMS}/rubikscube_world_model_optimized_None_v2.pkl",
+                legacy_blueprint="world-model/resmlp",
             )
         },
     ),
@@ -521,16 +442,17 @@ puzzle_bundles: Dict[str, PuzzleBundle] = {
             kwargs=dict(WorldModelPresets.RUBIKSCUBE_OPTIMIZED_TEST),
         ),
         k_max=26,
-        heuristic_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=WorldModelNeuralHeuristic,
-                param_path="heuristic/neuralheuristic/model/params/rubikscube_world_model_optimized_None_v2.pkl",
+        default_blueprint="world-model/resmlp",
+        heuristic_checkpoints={
+            "default": PretrainedCheckpoint(
+                path=f"{_H_PARAMS}/rubikscube_world_model_optimized_None_v2.pkl",
+                legacy_blueprint="world-model/resmlp",
             )
         },
-        q_function_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=WorldModelNeuralQ,
-                param_path="qfunction/neuralq/model/params/rubikscube_world_model_optimized_None_v2.pkl",
+        q_function_checkpoints={
+            "default": PretrainedCheckpoint(
+                path=f"{_Q_PARAMS}/rubikscube_world_model_optimized_None_v2.pkl",
+                legacy_blueprint="world-model/resmlp",
             )
         },
     ),
@@ -540,32 +462,34 @@ puzzle_bundles: Dict[str, PuzzleBundle] = {
             kwargs=dict(WorldModelPresets.RUBIKSCUBE_OPTIMIZED_REVERSED),
         ),
         k_max=26,
-        heuristic_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=WorldModelNeuralHeuristic,
-                param_path="heuristic/neuralheuristic/model/params/rubikscube_world_model_optimized_None_v2.pkl",
+        default_blueprint="world-model/resmlp",
+        heuristic_checkpoints={
+            "default": PretrainedCheckpoint(
+                path=f"{_H_PARAMS}/rubikscube_world_model_optimized_None_v2.pkl",
+                legacy_blueprint="world-model/resmlp",
             )
         },
-        q_function_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=WorldModelNeuralQ,
-                param_path="qfunction/neuralq/model/params/rubikscube_world_model_optimized_None_v2.pkl",
+        q_function_checkpoints={
+            "default": PretrainedCheckpoint(
+                path=f"{_Q_PARAMS}/rubikscube_world_model_optimized_None_v2.pkl",
+                legacy_blueprint="world-model/resmlp",
             )
         },
     ),
     "sokoban_world_model": PuzzleBundle(
         puzzle=PuzzleConfig(callable=WorldModelPuzzle, kwargs=dict(WorldModelPresets.SOKOBAN)),
         k_max=500,
-        heuristic_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=WorldModelNeuralHeuristic,
-                param_path="heuristic/neuralheuristic/model/params/sokoban_world_model_None_v2.pkl",
+        default_blueprint="world-model/resmlp",
+        heuristic_checkpoints={
+            "default": PretrainedCheckpoint(
+                path=f"{_H_PARAMS}/sokoban_world_model_None_v2.pkl",
+                legacy_blueprint="world-model/resmlp",
             )
         },
-        q_function_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=WorldModelNeuralQ,
-                param_path="qfunction/neuralq/model/params/sokoban_world_model_None_v2.pkl",
+        q_function_checkpoints={
+            "default": PretrainedCheckpoint(
+                path=f"{_Q_PARAMS}/sokoban_world_model_None_v2.pkl",
+                legacy_blueprint="world-model/resmlp",
             )
         },
     ),
@@ -574,16 +498,17 @@ puzzle_bundles: Dict[str, PuzzleBundle] = {
             callable=WorldModelPuzzle, kwargs=dict(WorldModelPresets.SOKOBAN_OPTIMIZED)
         ),
         k_max=500,
-        heuristic_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=WorldModelNeuralHeuristic,
-                param_path="heuristic/neuralheuristic/model/params/sokoban_world_model_optimized_None_v2.pkl",
+        default_blueprint="world-model/resmlp",
+        heuristic_checkpoints={
+            "default": PretrainedCheckpoint(
+                path=f"{_H_PARAMS}/sokoban_world_model_optimized_None_v2.pkl",
+                legacy_blueprint="world-model/resmlp",
             )
         },
-        q_function_nn_configs={
-            "default": NeuralCallableConfig(
-                callable=WorldModelNeuralQ,
-                param_path="qfunction/neuralq/model/params/sokoban_world_model_optimized_None_v2.pkl",
+        q_function_checkpoints={
+            "default": PretrainedCheckpoint(
+                path=f"{_Q_PARAMS}/sokoban_world_model_optimized_None_v2.pkl",
+                legacy_blueprint="world-model/resmlp",
             )
         },
     ),
@@ -603,7 +528,7 @@ def _sized_bundle(
 ) -> PuzzleBundle:
     """Create a size-bound copy of a base PuzzleBundle.
 
-    This preserves other bundle fields (heuristic configs, q-function configs, etc.).
+    This preserves other bundle fields (default blueprint, checkpoint catalog, etc.).
     """
     sized_puzzle = PuzzleConfig(callable=puzzle_cls, kwargs={"size": size, **kwargs})
     if hard_cls is not None:

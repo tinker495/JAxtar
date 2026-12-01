@@ -80,6 +80,8 @@ uv run jaxtar test --help
 uv run astar_d --help
 ```
 
+For neural inference, pass `-nn` (shorthand for `--model default`) on `test` or `--model <alias|path.pkl>` on `test`/`benchmark`, and use `-bp`/`-bo` or `--checkpoint <path.pkl>` on `distance_train`. See [Model Blueprints](./docs/blueprint.md) for details.
+
 
 ## Usage and Documentation
 

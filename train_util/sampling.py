@@ -73,7 +73,6 @@ def prepare_shuffled_path_sampling(
     create_hindsight_target_shuffled_path: Callable,
     create_hindsight_target_triangular_shuffled_path: Callable,
     create_target_shuffled_path: Callable,
-    fixed_target_error: str | None = None,
 ):
     """Build the shared shuffled-path sampler used by distance dataset builders."""
     if non_backtracking_steps < 0:
@@ -84,8 +83,6 @@ def prepare_shuffled_path_sampling(
     )
 
     if using_hindsight_target:
-        if fixed_target_error is not None:
-            assert not puzzle.fixed_target, fixed_target_error
         create_fn = (
             create_hindsight_target_triangular_shuffled_path
             if using_triangular_sampling

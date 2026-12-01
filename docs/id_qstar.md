@@ -38,11 +38,12 @@ The `id_qstar` command uses similar option groups to the `qstar` command.
 -   `--profile`: Enable profiling.
 -   `--show_compile_time`: Print compile time.
 
-### Q-Function Options (`@qfunction_options`)
+### Q-Function Options
 
--   `-nn, --neural_qfunction`: Use neural network Q-function.
--   `--param-path`: Path to Q-function parameters.
--   `--model-type`: Q-function model type.
+-   `-nn, --neural`: Use the default neural network Q-function (shorthand for `--model default`).
+-   `--model`: Registered pretrained model alias or local checkpoint path (`.pkl`). Activates neural mode automatically.
+-   `-q, --use-quantize`: Enable AQT quantized neural inference (requires `-nn` or `--model`).
+-   `--quant-type`: Quantization preset (`int8`, `int4`, `int4_w8a`, `int8_w_only`).
 
 ### Visualization Options (`@visualize_options`)
 

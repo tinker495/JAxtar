@@ -64,16 +64,18 @@ These options control the behavior of the Q\* search algorithm itself.
 -   `--show_compile_time`: Prints the JIT compilation time.
     -   Type: `Flag`
 
-### Q-Function Options (`@qfunction_options`)
+### Q-Function Options
 
-These options determine which Q-function to use for guiding the search.
+These options determine which Q-function guides the search.
 
--   `-nn, --neural_qfunction`: Use a pre-trained neural network as the Q-function. If not set, a default, non-ML Q-function is used.
+-   `-nn, --neural`: Use the default neural network Q-function (shorthand for `--model default`).
     -   Type: `Flag`
--   `--param-path`: Path to the Q-function parameter file.
+-   `--model`: Registered pretrained model alias or local checkpoint path (`.pkl`). Activates neural mode automatically.
     -   Type: `String`
--   `--model-type`: Type of the Q-function model.
-    -   Type: `String`
+-   `-q, --use-quantize`: Enable AQT quantized neural inference (requires `-nn` or `--model`).
+    -   Type: `Flag`
+-   `--quant-type`: Quantization preset (`int8`, `int4`, `int4_w8a`, `int8_w_only`).
+    -   Type: `Choice`
 
 ### Visualization Options (`@visualize_options`)
 

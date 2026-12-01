@@ -117,7 +117,7 @@ class DeferredSearchResult(SearchResult):
         )
 
     @property
-    def generated_size(self) -> int:
+    def generated_size(self) -> jax.Array:
         """Number of states the search generated.
 
         Deferred expansion only inserts the nodes it pops and processes, so hash usage
