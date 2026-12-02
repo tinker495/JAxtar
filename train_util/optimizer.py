@@ -1,4 +1,4 @@
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 import jax
 import jax.numpy as jnp
@@ -57,6 +57,16 @@ OPTIMIZERS = {
 }
 
 
+LrScheduleType = Literal["exponential", "cosine", "constant"]
+
+
+def resolve_lr_schedule_type(optimizer_name: str, label: str) -> LrScheduleType:
+    """Resolve the default LR schedule from the optimizer and target generation label."""
+    if "schedule_free" in optimizer_name:
+        return "constant"
+    return "cosine" if label == "diffusion" else "exponential"
+
+
 def init_optimizer_state(tx: optax.GradientTransformation, params: PyTree) -> optax.OptState:
     # Prodigy retains its initial parameters, which must outlive updates to donated weights.
     return tx.init(jax.tree.map(jnp.copy, params))
@@ -69,38 +79,50 @@ def setup_optimizer(
     one_iter_size: int,
     optimizer_name: str,
     lr_init: float = 1e-3,
-    weight_decay_size: float = 0.001,
+    weight_decay_size: float = 1e-3,
+    replay_ratio: int = 1,
+    lr_schedule_type: LrScheduleType = "exponential",
 ) -> tuple[optax.GradientTransformation, optax.OptState]:
     # Create the main decay schedule, making it conditional
     is_no_wd = weight_decay_size == 0.0
     in_prodigy = "prodigy" in optimizer_name
-    in_schedule_free = "schedule_free" in optimizer_name
+    if "schedule_free" in optimizer_name:
+        lr_schedule_type = "constant"
 
     # Add warmup to the learning rate schedule
     lr = lr_init * num_devices if not in_prodigy else 1.0
 
-    warmup_steps = one_iter_size
+    warmup_steps = max(1, one_iter_size)
 
     # Create a warmup schedule that linearly increases from 0 to init_value
     warmup_schedule = optax.linear_schedule(
         init_value=1e-6, end_value=lr, transition_steps=warmup_steps
     )
 
-    if not in_schedule_free:
+    if lr_schedule_type == "cosine":
+        total_opt_steps = max(1, steps * max(1, one_iter_size) * max(1, replay_ratio))
+        decay_steps = max(1, total_opt_steps - warmup_steps)
+        decay_schedule = optax.schedules.cosine_decay_schedule(
+            init_value=lr,
+            decay_steps=decay_steps,
+            alpha=1e-3,
+        )
+    elif lr_schedule_type == "exponential":
         decay_schedule = optax.schedules.exponential_decay(
             lr,
             5000,
             0.995,
         )
-        # Combine the schedules
-        lr_schedule = optax.join_schedules(
-            schedules=[warmup_schedule, decay_schedule], boundaries=[warmup_steps]
-        )
+    elif lr_schedule_type == "constant":
+        decay_schedule = optax.constant_schedule(lr)
     else:
-        constant_schedule = optax.constant_schedule(lr)
-        lr_schedule = optax.join_schedules(
-            schedules=[warmup_schedule, constant_schedule], boundaries=[warmup_steps]
+        raise ValueError(
+            f"Unknown lr_schedule_type '{lr_schedule_type}'. "
+            "Expected 'exponential', 'cosine', or 'constant'."
         )
+    lr_schedule = optax.join_schedules(
+        schedules=[warmup_schedule, decay_schedule], boundaries=[warmup_steps]
+    )
 
     def mask_batch_stat_or_bias(params):
         def mask_fn(path, value):

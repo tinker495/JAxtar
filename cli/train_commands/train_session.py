@@ -21,7 +21,7 @@ from helpers.config_printer import print_config
 from helpers.eval_accuracy import ModelAccuracyEvaluator
 from helpers.eval_reporter import EvalReporter
 from helpers.metrics import AccuracyReport
-from train_util.optimizer import setup_optimizer
+from train_util.optimizer import resolve_lr_schedule_type, setup_optimizer
 from train_util.train_state import TrainStateExtended
 
 
@@ -116,6 +116,8 @@ def setup_train_state(
         train_options.optimizer,
         lr_init=train_options.learning_rate,
         weight_decay_size=train_options.weight_decay_size,
+        replay_ratio=train_options.replay_ratio,
+        lr_schedule_type=resolve_lr_schedule_type(train_options.optimizer, train_options.label),
     )
     state = TrainStateExtended.create(
         apply_fn=model.apply,

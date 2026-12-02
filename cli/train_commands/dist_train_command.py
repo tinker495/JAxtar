@@ -1,3 +1,4 @@
+import math
 import os
 from pathlib import Path
 from typing import Any, Callable, Dict
@@ -25,7 +26,7 @@ from qfunction.neuralq.neuralq_base import NeuralQFunction
 from qfunction.neuralq.target_dataset_builder import get_qfunction_dataset_builder
 from train_util.distance_train_builder import distance_train_builder
 from train_util.distance_train_builder import target_online_gap as _target_online_gap
-from train_util.optimizer import get_learning_rate, init_optimizer_state
+from train_util.optimizer import get_learning_rate, init_optimizer_state, resolve_lr_schedule_type
 from train_util.train_logs import TrainLogInfo
 from train_util.train_state import hard_update_target, soft_update_target
 
@@ -198,6 +199,11 @@ def _run_distance_training(
             using_hindsight_target=train_options.using_hindsight_target,
         )
 
+    lr_schedule_name = resolve_lr_schedule_type(train_options.optimizer, train_options.label)
+    one_iter_size = max(
+        1, math.ceil(train_options.dataset_batch_size / train_options.train_minibatch_size)
+    )
+
     derived_parameters: dict[str, Any] = {
         "training_loop_iterations": steps,
         "total_gradient_updates": total_gradient_updates,
@@ -207,6 +213,7 @@ def _run_distance_training(
         "force_update_interval_outer_iterations": force_update_interval,
         "soft_update_tau": soft_update_tau,
         "n_devices": n_devices,
+        "lr_schedule": lr_schedule_name,
     }
     if eval_set is not None:
         derived_parameters["eval_set"] = eval_set.summary_metadata()
@@ -234,7 +241,7 @@ def _run_distance_training(
         train_options,
         n_devices=n_devices,
         steps=steps,
-        one_iter_size=train_options.dataset_batch_size // train_options.train_minibatch_size,
+        one_iter_size=one_iter_size,
     )
 
     train_fn = distance_train_builder(

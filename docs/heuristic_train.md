@@ -62,7 +62,7 @@ uv run distance_train heuristic -p rubikscube --checkpoint runs/.../heuristic_fi
     -   Type: `Flag`
 -   `-ts, --using-triangular-sampling`: Use triangular sampling when generating states.
     -   Type: `Flag`
--   `--label`: Target generation mode: `td`, `diffusion`, or `warmup_td`.
+-   `--label`: Target generation mode: `td`, `diffusion` (uses warmup + total-training-length cosine LR decay by default), or `warmup_td`.
     -   Type: `Choice`
     -   Default: `td`
 -   `--warmup-ratio`: Fraction of training steps using diffusion targets when `--label warmup_td`.
@@ -83,7 +83,7 @@ uv run distance_train heuristic -p rubikscube --checkpoint runs/.../heuristic_fi
     -   Default: `muon`
 -   `-lr, --learning-rate`: Learning rate.
     -   Type: `Float`
--   `-wd, --weight-decay-size`: Weight decay size for regularization.
+-   `-wd, --weight-decay-size`: Weight decay size for regularization (default: `1e-3`).
     -   Type: `Float`
 -   `--loss`: Training loss function (`mse`, `huber`, `logcosh`, `asymmetric_huber`, `asymmetric_logcosh`).
     -   Type: `Choice`

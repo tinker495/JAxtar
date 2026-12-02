@@ -197,7 +197,7 @@ class DistTrainOptions(BaseModel):
     debug: bool = False
     multi_device: bool = True
     learning_rate: float = 1e-3
-    weight_decay_size: Optional[float] = 0.01
+    weight_decay_size: float = 1e-3
     opt_state_reset: bool = False
     optimizer: str = "muon"
     temperature: float = 0.33
