@@ -555,6 +555,8 @@ def build_deferred_loop_body(
             optimal_mask_out,
             presorted=True,
             prefix_rows=True,
+            # Population is permutation-invariant. Only diagnostics need the ordered mask.
+            item_count=jnp.sum(optimal_mask, dtype=jnp.int32),
         )
         search_result, min_val, next_states, next_filled = search_result.pop_full_with_actions(
             puzzle=puzzle, solve_config=solve_config, use_heuristic=use_heuristic

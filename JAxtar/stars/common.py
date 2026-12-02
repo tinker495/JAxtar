@@ -97,6 +97,7 @@ def insert_priority_queue_batches(
     *,
     presorted: bool = False,
     prefix_rows: bool = False,
+    item_count: jax.Array | None = None,
 ) -> SearchResultT:
     """Insert action-major candidate batches into the priority queue.
 
@@ -130,7 +131,9 @@ def insert_priority_queue_batches(
 
     if prefix_rows:
         row_width = keys.shape[1]
-        n_rows = (jnp.sum(masks, dtype=jnp.int32) + row_width - 1) // row_width
+        if item_count is None:
+            item_count = jnp.sum(masks, dtype=jnp.int32)
+        n_rows = (item_count + row_width - 1) // row_width
         pq = search_result.priority_queue
         insert_rows = pq.insert_sorted_rows if presorted else pq.insert_rows
         search_result.priority_queue = insert_rows(keys, vals, n_rows)
@@ -139,10 +142,11 @@ def insert_priority_queue_batches(
 
     def _update_pq_insert(sr: SearchResultT):
         row_any = jnp.any(masks, axis=1)
+        total = jnp.sum(masks, dtype=jnp.int32) if item_count is None else item_count
         return replace(
             sr,
             xtr_pq_insert_calls=sr.xtr_pq_insert_calls + jnp.sum(row_any).astype(jnp.int32),
-            xtr_pq_insert_items=sr.xtr_pq_insert_items + jnp.sum(masks).astype(jnp.int32),
+            xtr_pq_insert_items=sr.xtr_pq_insert_items + total,
         )
 
     search_result = jax.lax.cond(
