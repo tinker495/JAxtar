@@ -42,12 +42,10 @@ def chunked_masked_eval(value_fn, flat_states, flat_valid, action_size, batch_si
     flat_size = action_size * batch_size
     sorted_idx = stable_partition_three(flat_valid, jnp.zeros_like(flat_valid, dtype=jnp.bool_))
     sorted_states = xnp.take(flat_states, sorted_idx, axis=0)
-    sorted_mask = flat_valid[sorted_idx]
 
     chunk_states = xnp.reshape(sorted_states, (action_size, batch_size))
-    chunk_mask = sorted_mask.reshape((action_size, batch_size))
 
-    n_valid = jnp.sum(sorted_mask, dtype=jnp.int32)
+    n_valid = jnp.sum(flat_valid, dtype=jnp.int32)
     n_chunks = (n_valid + batch_size - 1) // batch_size
 
     def _cond(carry):
@@ -57,7 +55,8 @@ def chunked_masked_eval(value_fn, flat_states, flat_valid, action_size, batch_si
     def _body(carry):
         j, vals = carry
         states_j = xnp.take(chunk_states, j, axis=0)
-        mask_j = chunk_mask[j]
+        # Partitioning places all valid states in the first n_valid lanes.
+        mask_j = jnp.arange(batch_size, dtype=jnp.int32) < n_valid - j * batch_size
         v = value_fn(states_j, mask_j).astype(KEY_DTYPE)
         v = jnp.maximum(0.0, v)  # Ensure non-negative value
         v = jnp.where(mask_j, v, jnp.inf)
