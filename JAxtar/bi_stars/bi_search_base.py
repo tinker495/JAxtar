@@ -143,8 +143,8 @@ class BiDirectionalSearchResult(Generic[SearchResultT]):
             return SolutionTrace.unsolved()
 
         action_pad = action_pad_int(ACTION_DTYPE)
-        path = reconstruct_bidirectional_path(self, puzzle)
-        if not path:
+        actions, states, _, _ = _bidirectional_path_parts(self)
+        if not states:
             return SolutionTrace.from_raw(
                 solved=True,
                 raw_actions=(),
@@ -153,9 +153,9 @@ class BiDirectionalSearchResult(Generic[SearchResultT]):
 
         return SolutionTrace.from_raw(
             solved=True,
-            raw_actions=(action for action, _, _ in path[1:]),
+            raw_actions=actions,
             action_pad=action_pad,
-            states=tuple(state for _, state, _ in path),
+            states=tuple(states),
             dists=None,
         )
 
@@ -640,6 +640,39 @@ def initialize_bi_loop_common(
     return fwd_filled, fwd_current, fwd_states, bwd_filled, bwd_current, bwd_states
 
 
+def _bidirectional_path_parts(
+    bi_result: BiDirectionalSearchResult,
+) -> tuple[list[int], list[Puzzle.State], list[int], list[int]]:
+    """Read actions, states and per-direction indices after a confirmed meeting."""
+
+    def _walk(sr: SearchResult, target: HashIdx) -> tuple[list[int], list[int]]:
+        max_steps = max(1, int(jax.device_get(sr.hashtable.size)) + 1)
+        return walk_parent_chain(
+            sr.parent,
+            int(jax.device_get(target.index)),
+            max_steps,
+        )
+
+    # Forward half: start -> meeting. walk_parent_chain returns target-to-root
+    # order, so reverse to get root-to-target ordering for the merged path.
+    fwd_t2r_indices, fwd_t2r_actions = _walk(bi_result.forward, bi_result.meeting.fwd_hashidx)
+    fwd_indices = list(reversed(fwd_t2r_indices))
+    fwd_actions = list(reversed(fwd_t2r_actions))
+    fwd_states = [bi_result.forward.hashtable[HashIdx(index=jnp.uint32(i))] for i in fwd_indices]
+
+    # Backward half: meeting -> goal (follow parent pointers toward the backward root).
+    # Contract (puxle convention): the i-th inverse neighbour is a predecessor state from which
+    # applying *forward* action i reaches the current state.
+    # With that convention, the stored actions are already forward actions (no inversion needed).
+    # If a puzzle violates this convention, reconstructed action sequences will be incorrect.
+    bwd_indices, bwd_actions = _walk(bi_result.backward, bi_result.meeting.bwd_hashidx)
+    bwd_states = [
+        bi_result.backward.hashtable[HashIdx(index=jnp.uint32(i))] for i in bwd_indices[1:]
+    ]
+
+    return fwd_actions + bwd_actions, fwd_states + bwd_states, fwd_indices, bwd_indices
+
+
 def reconstruct_bidirectional_path(
     bi_result: BiDirectionalSearchResult,
     puzzle: Puzzle,
@@ -663,28 +696,7 @@ def reconstruct_bidirectional_path(
     if not bi_result.meeting.found:
         return []
 
-    def _walk(sr: SearchResult, target: HashIdx) -> tuple[list[int], list[int]]:
-        max_steps = max(1, int(jax.device_get(sr.hashtable.size)) + 1)
-        return walk_parent_chain(
-            sr.parent,
-            int(jax.device_get(target.index)),
-            max_steps,
-        )
-
-    # Forward half: start -> meeting. walk_parent_chain returns target-to-root
-    # order, so reverse to get root-to-target ordering for the merged path.
-    fwd_t2r_indices, fwd_t2r_actions = _walk(bi_result.forward, bi_result.meeting.fwd_hashidx)
-    fwd_indices = list(reversed(fwd_t2r_indices))
-    fwd_actions = list(reversed(fwd_t2r_actions))
-    fwd_states = [bi_result.forward.hashtable[HashIdx(index=jnp.uint32(i))] for i in fwd_indices]
-
-    # Backward half: meeting -> goal (follow parent pointers toward the backward root).
-    # Contract (puxle convention): the i-th inverse neighbour is a predecessor state from which
-    # applying *forward* action i reaches the current state.
-    # With that convention, the stored actions are already forward actions (no inversion needed).
-    # If a puzzle violates this convention, reconstructed action sequences will be incorrect.
-    bwd_indices, bwd_actions = _walk(bi_result.backward, bi_result.meeting.bwd_hashidx)
-    bwd_states = [bi_result.backward.hashtable[HashIdx(index=jnp.uint32(i))] for i in bwd_indices]
+    actions, states, fwd_indices, bwd_indices = _bidirectional_path_parts(bi_result)
 
     # g-from-start for every node: the forward half reads its own cost table;
     # the backward table stores g-from-goal, converted through the meeting
@@ -692,10 +704,6 @@ def reconstruct_bidirectional_path(
     fwd_g = [float(v) for v in jax.device_get(bi_result.forward.cost[jnp.array(fwd_indices)])]
     bwd_g = [float(v) for v in jax.device_get(bi_result.backward.cost[jnp.array(bwd_indices)])]
     costs = fwd_g + [fwd_g[-1] + (bwd_g[0] - g) for g in bwd_g[1:]]
-
-    # Merge, dropping the duplicated meeting state in the backward half.
-    states = fwd_states + bwd_states[1:]
-    actions = fwd_actions + bwd_actions
 
     if len(states) == 0:
         return []
