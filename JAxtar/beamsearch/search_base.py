@@ -190,7 +190,7 @@ class BeamSearchResult:
         if rows is None:
             return SolutionTrace.unsolved()
 
-        dists, actions = self._reconstruct_trace(rows)
+        dists, actions = self._trace_values_for_rows(rows)
         states = self.trace_state[rows]
         return SolutionTrace.from_raw(
             solved=True,
@@ -205,6 +205,9 @@ class BeamSearchResult:
             rows = self._solved_trace_indices()
             if rows is None:
                 return None
+        return self._trace_values_for_rows(rows)
+
+    def _trace_values_for_rows(self, rows: jax.Array) -> tuple[list[float | None], list[int]]:
         # The root has no incoming action. Transfer only entries on this path.
         dists, actions = jax.device_get((self.trace_dist[rows], self.trace_action[rows[1:]]))
         return [float(v) if math.isfinite(v) else None for v in dists], [int(a) for a in actions]
