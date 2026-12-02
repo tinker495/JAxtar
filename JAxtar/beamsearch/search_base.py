@@ -14,7 +14,6 @@ from typing import Any
 import chex
 import jax
 import jax.numpy as jnp
-import numpy as np
 from puxle import Puzzle
 from xtructure import Xtructurable, base_dataclass
 
@@ -152,34 +151,27 @@ class BeamSearchResult:
         """Return the cached heuristic/Q distance for the slot."""
         return self.dist[int(idx)]
 
-    def _get_solved_path(self):
-        """Return the sequence of states along the solved path."""
+    def _solved_trace_indices(self):
         solved_idx = int(self.solved_idx)
         if solved_idx < 0:
-            return []
+            return None
 
-        active_trace = np.asarray(jax.device_get(self.active_trace), dtype=np.uint32)
-        start_node = int(active_trace[solved_idx])
-        if start_node == TRACE_INVALID_INT:
-            return []
-
-        max_steps = int(self.trace_parent.shape[0])
+        start_node = self.active_trace[solved_idx]
         path_idx, length = _reconstruct_trace_indices(
-            self.trace_parent,
-            jnp.array(start_node, dtype=TRACE_INDEX_DTYPE),
-            max_steps=max_steps,
+            self.trace_parent, start_node, max_steps=self.trace_parent.shape[0]
         )
-        path_idx = np.asarray(jax.device_get(path_idx), dtype=np.uint32)
         length = int(jax.device_get(length))
+        if length == 0:
+            return None
+        return path_idx[:length][::-1]
 
-        states = []
-        for step in range(length):
-            node_idx = int(path_idx[step])
-            if node_idx == TRACE_INVALID_INT:
-                break
-            states.append(self.trace_state[node_idx])
-        states.reverse()
-        return states
+    def _get_solved_path(self):
+        """Return the sequence of states along the solved path."""
+        rows = self._solved_trace_indices()
+        if rows is None:
+            return []
+        states = self.trace_state[rows]
+        return [states[i] for i in range(rows.shape[0])]
 
     def to_expansion_trace(self) -> ExpansionTrace | None:
         """This family records no per-node expansion order; adapters skip expansion analysis."""
@@ -194,53 +186,28 @@ class BeamSearchResult:
         if not bool(jax.device_get(self.solved)):
             return SolutionTrace.unsolved()
 
-        trace = self._reconstruct_trace()
-        if trace is None:
+        rows = self._solved_trace_indices()
+        if rows is None:
             return SolutionTrace.unsolved()
 
-        dists, actions = trace
-        states = tuple(self._get_solved_path())
-        dists_tuple = tuple(None if dist is None else float(dist) for dist in dists)
-
+        dists, actions = self._reconstruct_trace(rows)
+        states = self.trace_state[rows]
         return SolutionTrace.from_raw(
             solved=True,
             raw_actions=actions,
             action_pad=action_pad_int(ACTION_DTYPE),
-            states=states if states else None,
-            dists=dists_tuple,
+            states=tuple(states[i] for i in range(rows.shape[0])),
+            dists=tuple(dists),
         )
 
-    def _reconstruct_trace(self):
-        solved_idx = int(self.solved_idx)
-        if solved_idx < 0:
-            return None
-
-        active_trace = np.asarray(jax.device_get(self.active_trace), dtype=np.uint32)
-        node_idx = int(active_trace[solved_idx])
-        if node_idx == TRACE_INVALID_INT:
-            return None
-
-        trace_parent = np.asarray(jax.device_get(self.trace_parent), dtype=np.uint32)
-        trace_action = jax.device_get(self.trace_action)
-        trace_dist = jax.device_get(self.trace_dist)
-
-        dists_rev = []
-        actions_rev = []
-
-        invalid = TRACE_INVALID_INT
-
-        while node_idx != invalid:
-            dist_raw = float(trace_dist[node_idx])
-            dists_rev.append(dist_raw if math.isfinite(dist_raw) else None)
-
-            parent_idx = int(trace_parent[node_idx])
-            if parent_idx != invalid:
-                actions_rev.append(int(trace_action[node_idx]))
-            node_idx = parent_idx
-
-        dists = list(reversed(dists_rev))
-        actions = list(reversed(actions_rev))
-        return dists, actions
+    def _reconstruct_trace(self, rows=None):
+        if rows is None:
+            rows = self._solved_trace_indices()
+            if rows is None:
+                return None
+        # The root has no incoming action. Transfer only entries on this path.
+        dists, actions = jax.device_get((self.trace_dist[rows], self.trace_action[rows[1:]]))
+        return [float(v) if math.isfinite(v) else None for v in dists], [int(a) for a in actions]
 
     def seed_start(self, start: Puzzle.State, dist: jax.Array, score: jax.Array):
         self.beam = self.beam.at[0].set(start)
