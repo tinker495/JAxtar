@@ -213,7 +213,6 @@ def _reconstruct_path_arrays(
     solved_index: jax.Array,
     max_steps: int,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
-    parent_indices = parent_indices.astype(jnp.int32)
     path_idx = jnp.full((max_steps,), -1, dtype=jnp.int32)
     path_costs = jnp.full((max_steps,), jnp.nan, dtype=costs.dtype)
     path_dists = jnp.full((max_steps,), jnp.nan, dtype=dists.dtype)
@@ -227,7 +226,7 @@ def _reconstruct_path_arrays(
         path_idx = path_idx.at[step].set(idx)
         path_costs = path_costs.at[step].set(costs[idx])
         path_dists = path_dists.at[step].set(dists[idx])
-        next_idx = parent_indices[idx]
+        next_idx = parent_indices[idx].astype(jnp.int32)
         return next_idx, step + 1, path_idx, path_costs, path_dists
 
     init = (
