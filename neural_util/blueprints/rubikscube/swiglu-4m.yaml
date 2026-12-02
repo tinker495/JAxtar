@@ -1,4 +1,0 @@
-base: rubikscube/swiglu
-backbone:
-  dim: 640
-  ff_dim: 496

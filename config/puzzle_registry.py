@@ -61,7 +61,7 @@ def _rubikscube_checkpoints(
     *,
     legacy_overrides: tuple[str, ...] = (),
 ) -> Dict[str, PretrainedCheckpoint]:
-    # The unsuffixed SwiGLU and Token-gMLP checkpoint files contain the 4M models.
+    # The unsuffixed Token-gMLP checkpoint files contain the smaller (4M-tier) models.
     return {
         alias: PretrainedCheckpoint(
             path=f"{params_dir}/{prefix}{suffix}_v2.pkl",
@@ -72,8 +72,6 @@ def _rubikscube_checkpoints(
             ("default", "resmlp", "_{size}"),
             ("4M", "resmlp-4m", "_{size}_4M"),
             ("hlg", "resmlp-hlg", "-hlg_{size}"),
-            ("swiglu", "swiglu", "-swiglu_{size}_14.5M"),
-            ("swiglu-4m", "swiglu-4m", "-swiglu_{size}"),
             ("token-gmlp", "token-gmlp", "-token-gmlp_{size}_14.5M"),
             ("token-gmlp-4m", "token-gmlp-4m", "-token-gmlp_{size}"),
         )
