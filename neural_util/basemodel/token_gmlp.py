@@ -1,4 +1,4 @@
-"""Row-independent BatchNorm-free SwiGLU and discrete-variable Token-gMLP distance models."""
+"""Row-independent BatchNorm-free discrete-variable Token-gMLP distance model."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from flax import linen as nn
 from jax.experimental import checkify
 
 from neural_util.basemodel.base import DistanceModel
-from neural_util.blueprint import SwiGLUResMLPSpec, TokenGMLPSpec
+from neural_util.blueprint import TokenGMLPSpec
 from neural_util.dtypes import DTYPE, HEAD_DTYPE, PARAM_DTYPE
 
 
@@ -73,10 +73,10 @@ class _GatedTokenMixBlock(nn.Module):
             (self.num_tokens, self.num_tokens),
             PARAM_DTYPE,
         ).astype(DTYPE)
-        b_tok = self.param("b_tok", nn.initializers.ones, (self.num_tokens, 1), PARAM_DTYPE).astype(
+        b_tok = self.param("b_tok", nn.initializers.ones, (self.num_tokens,), PARAM_DTYPE).astype(
             DTYPE
         )
-        gate = jnp.einsum("btd,ts->bsd", v, w_tok) + b_tok[None, :, :]
+        gate = jnp.einsum("btd,ts->bsd", v, w_tok) + b_tok[None, :, None]
         out = nn.Dense(
             self.d_e,
             use_bias=False,
@@ -86,46 +86,6 @@ class _GatedTokenMixBlock(nn.Module):
             name="out",
         )(nn.silu(u) * gate)
         return (x + out).astype(DTYPE)
-
-
-class SwiGLUResMLPModel(DistanceModel):
-    """Flat BatchNorm-free Pre-RMSNorm SwiGLU residual MLP."""
-
-    cfg: SwiGLUResMLPSpec = SwiGLUResMLPSpec()
-
-    @property
-    def supports_row_independent_inference(self) -> bool:
-        return self.aqt_cfg is None
-
-    @nn.compact
-    def get_logits(self, x: jax.Array, training: bool = False) -> jax.Array:
-        del training
-        if x.ndim != 2:
-            raise ValueError(f"SwiGLUResMLPModel expects 2D input (B, D), got {x.shape}.")
-        cfg = self.cfg
-        aqt_dg = self.aqt_dot_general()
-        h = nn.Dense(
-            cfg.dim,
-            use_bias=False,
-            dtype=DTYPE,
-            param_dtype=PARAM_DTYPE,
-            dot_general_cls=aqt_dg,
-            name="in",
-        )(x.astype(DTYPE))
-        for i in range(cfg.num_blocks):
-            h = _PreRMSNormSwiGLUResBlock(
-                dim=cfg.dim, ff_dim=cfg.ff_dim, dot_general_cls=aqt_dg, name=f"block_{i}"
-            )(h)
-        h = nn.RMSNorm(dtype=HEAD_DTYPE, param_dtype=PARAM_DTYPE, name="head_norm")(h)
-        return self.head_logits(
-            nn.Dense(
-                self.out_features,
-                dtype=HEAD_DTYPE,
-                param_dtype=PARAM_DTYPE,
-                kernel_init=nn.initializers.normal(stddev=0.01),
-                name="head",
-            )(h)
-        )
 
 
 class _TokenGMLPSwiGLUCore(nn.Module):

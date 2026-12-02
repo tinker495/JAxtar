@@ -1,6 +1,0 @@
-encoder:
-  kind: rubikscube_onehot
-backbone:
-  kind: swiglu_resmlp
-head:
-  kind: scalar

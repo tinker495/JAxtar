@@ -1,4 +1,4 @@
 base: rubikscube/token-gmlp
 backbone:
   dim: 640
-  ff_dim: 384
+  ff_dim: 640

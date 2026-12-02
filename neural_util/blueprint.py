@@ -73,20 +73,13 @@ class ResMLPSpec(BackboneBase):
         return self
 
 
-class SwiGLUResMLPSpec(BackboneBase):
-    kind: Literal["swiglu_resmlp"] = "swiglu_resmlp"
-    dim: int = Field(1152, gt=0)
-    ff_dim: int = Field(1024, gt=0)
-    num_blocks: int = Field(4, gt=0)
-
-
 class TokenGMLPSpec(BackboneBase):
     input_kind: ClassVar[InputKind] = "tokens"
     kind: Literal["token_gmlp"] = "token_gmlp"
-    d_e: int = Field(32, gt=0)
+    d_e: int = Field(16, gt=0)
     mixer_layers: int = Field(1, ge=0)
-    dim: int = Field(1152, gt=0)
-    ff_dim: int = Field(920, gt=0)
+    dim: int = Field(1000, gt=0)
+    ff_dim: int = Field(1000, gt=0)
     num_blocks: int = Field(4, gt=0)
     # 0 disables chunking; chunking regroups rows only for row-independent inference.
     eval_chunk_size: int = Field(16384, ge=0)
@@ -118,9 +111,7 @@ class ConvResSpec(BackboneBase):
         return value
 
 
-BackboneSpec = Annotated[
-    ResMLPSpec | SwiGLUResMLPSpec | TokenGMLPSpec | ConvResSpec, Field(discriminator="kind")
-]
+BackboneSpec = Annotated[ResMLPSpec | TokenGMLPSpec | ConvResSpec, Field(discriminator="kind")]
 
 
 class Blueprint(Spec):
