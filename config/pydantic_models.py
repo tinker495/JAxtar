@@ -103,10 +103,12 @@ class EvalOptions(BaseModel):
         200, description="Maximum number of points to plot in scatter plots."
     )
     max_expansion_plots: int = Field(
-        3,
+        0,
+        ge=0,
         description=(
-            "Maximum number of individual expansion plots to generate per run. Also bounds how "
-            "many per-sample expansion traces are retained in host memory. Set to 0 to disable."
+            "Maximum number of local per-seed expansion plots to generate for the representative "
+            "configuration. Also bounds how many per-sample expansion traces are retained in host "
+            "memory. Defaults to 0 (disabled)."
         ),
     )
     use_early_stopping: bool = Field(
@@ -227,6 +229,14 @@ class DistTrainOptions(BaseModel):
         description="Additional keyword arguments for the selected loss (JSON key/value).",
     )
     eval_count: int = Field(5, description="Number of evaluations to perform during training.")
+    mae_eval_count: int = Field(
+        25,
+        ge=0,
+        description=(
+            "Number of lightweight JIT MAE evaluations on the cached eval set during training "
+            "(0 disables)."
+        ),
+    )
     eval_options: EvalOptions = Field(
         EvalOptions(
             num_eval=100,

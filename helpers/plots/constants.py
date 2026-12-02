@@ -12,8 +12,7 @@ import seaborn as sns
 # ============================================================================
 
 # Standard figure sizes for different plot types
-DEFAULT_FIGSIZE = (10, 6)  # Basic plots (distributions, boxplots)
-WIDE_FIGSIZE = (16, 6)  # Wide horizontal layouts (benchmark comparisons)
+WIDE_FIGSIZE = (16, 6)  # Wide horizontal layouts (2-panel comparisons & error plots)
 LARGE_FIGSIZE = (12, 12)  # Large square plots (heuristic accuracy)
 COMPARISON_FIGSIZE = (12, 8)  # Comparison scatter plots
 TREE_FIGSIZE = (14, 10)  # Search tree visualizations
@@ -25,10 +24,8 @@ TALL_FIGSIZE = (12, 18)  # Tall vertical stacks (expansion distributions)
 
 # Primary colors for consistent theming
 COLOR_PRIMARY = "#4C72B0"  # Blue - primary data
-COLOR_SUCCESS = "#2ca02c"  # Green - success/optimal
 COLOR_ERROR = "#d62728"  # Red - error/suboptimal
 COLOR_WARNING = "#DD8452"  # Orange - warning/mean
-COLOR_MEDIAN = "#55A868"  # Green - median values
 COLOR_NEUTRAL = "#555555"  # Gray - neutral/reference
 
 # Seaborn palettes
@@ -78,10 +75,3 @@ COMPARISON_ELLIPSE_LINEWIDTH = 2.0
 HEURISTIC_DIAGONAL_COLOR = "green"
 HEURISTIC_DIAGONAL_LINESTYLE = "--"
 HEURISTIC_DIAGONAL_ALPHA = 0.75
-
-# Benchmark comparison
-BENCHMARK_MATCH_COLOR = COLOR_SUCCESS
-BENCHMARK_MISMATCH_COLOR = COLOR_ERROR
-BENCHMARK_DIAGONAL_COLOR = COLOR_NEUTRAL
-BENCHMARK_DIAGONAL_LINESTYLE = "--"
-BENCHMARK_DIAGONAL_LINEWIDTH = 1.0

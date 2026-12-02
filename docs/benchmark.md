@@ -80,6 +80,8 @@ These options control the benchmark run for either target type.
     -   Type: `Integer`
 -   `--early-stop-threshold`: Minimum success rate threshold.
     -   Type: `Float`
+-   `--max-expansion-plots`: Maximum number of local per-seed expansion and semantic tree plots generated for the representative configuration (default: `0`, disabled).
+    -   Type: `Integer`
 
 ### Model Options
 

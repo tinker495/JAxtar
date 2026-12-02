@@ -1,4 +1,4 @@
-from typing import Dict, Optional
+from typing import Any, Dict, Optional
 
 import numpy as np
 import pandas as pd
@@ -8,7 +8,7 @@ from rich.table import Table
 from helpers.formatting import human_format
 
 
-def create_summary_panel(results: list[dict], metrics: Optional[Dict[str, float]] = None) -> Panel:
+def create_summary_panel(results: list[dict], metrics: Optional[Dict[str, Any]] = None) -> Panel:
     """Creates a rich Panel with a summary of evaluation results."""
     summary_table = Table(
         title="[bold cyan]Evaluation Summary[/bold cyan]",
@@ -45,12 +45,24 @@ def create_summary_panel(results: list[dict], metrics: Optional[Dict[str, float]
         )
 
     if metrics:
+        mae = metrics.get("mae")
+        rmse = metrics.get("rmse")
+        bias = metrics.get("bias")
+        overest = metrics.get("overestimation_rate")
         r_squared = metrics.get("r_squared")
         ccc = metrics.get("ccc")
+        if mae is not None:
+            summary_table.add_row("Heuristic MAE", f"{float(mae):.3f}")
+        if rmse is not None:
+            summary_table.add_row("Heuristic RMSE", f"{float(rmse):.3f}")
+        if bias is not None:
+            summary_table.add_row("Heuristic Bias", f"{float(bias):+.3f}")
+        if overest is not None:
+            summary_table.add_row("Overestimation Rate", f"{float(overest):.1%}")
         if r_squared is not None:
-            summary_table.add_row("Heuristic R-squared (R²)", f"{r_squared:.3f}")
+            summary_table.add_row("Heuristic R-squared (R²)", f"{float(r_squared):.3f}")
         if ccc is not None:
-            summary_table.add_row("Heuristic CCC (ρc)", f"{ccc:.3f}")
+            summary_table.add_row("Heuristic CCC (ρc)", f"{float(ccc):.3f}")
 
     if solved_results:
         solved_times = [r["search_time_s"] for r in solved_results]
@@ -98,6 +110,8 @@ def create_comparison_summary_panel(combined_df: pd.DataFrame) -> Panel:
     summary_table.add_column("Avg. Search Time (Solved)", justify="right")
     summary_table.add_column("Avg. Generated Nodes (Solved)", justify="right")
     summary_table.add_column("Avg. Path Cost", justify="right")
+    summary_table.add_column("MAE", justify="right")
+    summary_table.add_column("Bias", justify="right")
     summary_table.add_column("R²", justify="right")
     summary_table.add_column("CCC", justify="right")
 
@@ -110,13 +124,29 @@ def create_comparison_summary_panel(combined_df: pd.DataFrame) -> Panel:
         # Heuristic metrics are stored per-run, not per-row. We need to get them from the config.
         # This requires a bit of a workaround since the config isn't directly passed here.
         # We assume the comparison report generation step will add these to the dataframe.
-        r_squared = None
-        if "heuristic_metrics.r_squared" in group.columns:
-            r_squared = group["heuristic_metrics.r_squared"].iloc[0]
-        ccc = None
-        if "heuristic_metrics.ccc" in group.columns:
-            ccc = group["heuristic_metrics.ccc"].iloc[0]
+        mae = (
+            group["heuristic_metrics.mae"].iloc[0]
+            if "heuristic_metrics.mae" in group.columns
+            else None
+        )
+        bias = (
+            group["heuristic_metrics.bias"].iloc[0]
+            if "heuristic_metrics.bias" in group.columns
+            else None
+        )
+        r_squared = (
+            group["heuristic_metrics.r_squared"].iloc[0]
+            if "heuristic_metrics.r_squared" in group.columns
+            else None
+        )
+        ccc = (
+            group["heuristic_metrics.ccc"].iloc[0]
+            if "heuristic_metrics.ccc" in group.columns
+            else None
+        )
 
+        mae_str = f"{mae:.3f}" if pd.notna(mae) else "N/A"
+        bias_str = f"{bias:+.3f}" if pd.notna(bias) else "N/A"
         r_squared_str = f"{r_squared:.3f}" if pd.notna(r_squared) else "N/A"
         ccc_str = f"{ccc:.3f}" if pd.notna(ccc) else "N/A"
 
@@ -130,11 +160,13 @@ def create_comparison_summary_panel(combined_df: pd.DataFrame) -> Panel:
             avg_path_cost_str = "N/A"
 
         summary_table.add_row(
-            label,
+            str(label),
             f"{success_rate:.2f}% ({num_solved}/{num_puzzles})",
             avg_time_str,
             avg_nodes_str,
             avg_path_cost_str,
+            mae_str,
+            bias_str,
             r_squared_str,
             ccc_str,
         )

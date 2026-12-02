@@ -91,6 +91,8 @@ uv run distance_train heuristic -p rubikscube --checkpoint runs/.../heuristic_fi
     -   Type: `String`
 -   `-ec, --eval-count`: Number of evaluations during training (default: `5`).
     -   Type: `Integer`
+-   `--mae-eval-count`: Number of lightweight JIT MAE evaluations on the cached eval set during training (default: `25`; `0` disables).
+    -   Type: `Integer`
 -   `--eval-search-metric`: Search algorithm used for training-time evaluation (`astar`, `astar_d`, `bi_astar`, `bi_astar_d`, `beam`).
     -   Type: `Choice`
 -   `-km, --k-max`: Override the puzzle's default `k_max`.

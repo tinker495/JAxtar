@@ -71,7 +71,7 @@ def _plot_scatter_with_ellipses(
         cov = np.cov(x, y)
         if np.any(np.isnan(cov)) or np.any(np.isinf(cov)) or cov[0, 0] == 0 or cov[1, 1] == 0:
             return
-        pearson = cov[0, 1] / np.sqrt(cov[0, 0] * cov[1, 1])
+        pearson = float(np.clip(cov[0, 1] / np.sqrt(cov[0, 0] * cov[1, 1]), -1.0, 1.0))
         mean_x = np.mean(x)
         mean_y = np.mean(y)
         ell_radius_x = np.sqrt(1 + pearson)

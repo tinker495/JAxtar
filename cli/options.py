@@ -276,6 +276,13 @@ class EvalArgs:
         tyro.conf.DisallowNone,
         tyro.conf.arg(help="Name of the evaluation preset to use."),
     ] = None
+    max_expansion_plots: Annotated[
+        HumanInt | None,
+        tyro.conf.DisallowNone,
+        tyro.conf.arg(
+            help="Maximum number of local per-seed expansion plots for the representative run (default: 0, disabled)."
+        ),
+    ] = None
 
 
 @dataclass
@@ -412,6 +419,13 @@ class TrainArgs:
         tyro.conf.DisallowNone,
         tyro.conf.arg(
             aliases=["-ec"], help="Number of evaluations to perform during training (default: 5)."
+        ),
+    ] = None
+    mae_eval_count: Annotated[
+        HumanInt | None,
+        tyro.conf.DisallowNone,
+        tyro.conf.arg(
+            help="Number of lightweight JIT MAE evaluations during training (default: 25; 0 disables)."
         ),
     ] = None
     eval_search_metric: Annotated[

@@ -3,7 +3,6 @@ import subprocess
 from pathlib import Path
 from typing import Dict, List, Optional
 
-import matplotlib.pyplot as plt
 import pandas as pd
 
 from helpers.logger import BaseLogger
@@ -86,24 +85,8 @@ class ArtifactManager:
                 filename = f"{r['seed']}.npz"
                 states.save(path_states_dir / filename)
 
-    def save_and_log_plot(self, plot_name: str, fig: plt.Figure, sub_dir: Optional[str] = None):
-        """Saves a plot to a file and logs it to Tensorboard if a logger is available."""
-        plot_dir = self.run_dir
-        if sub_dir:
-            plot_dir = self.run_dir / sub_dir
-            plot_dir.mkdir(exist_ok=True)
-
-        filepath = plot_dir / f"{plot_name}.png"
-        fig.savefig(filepath)
-
-        if self.logger:
-            log_tag = f"Comparison/{self.log_namespace}/{plot_name}"
-            self.logger.log_figure(log_tag, fig, self.step)
-
-        plt.close(fig)
-
     def log_scalar(self, name: str, value: float):
-        """Logs a scalar value to Tensorboard if a logger is available."""
+        """Logs a scalar value if a logger is available."""
         if self.logger:
             log_tag = f"Comparison/{self.log_namespace}/{name}"
             self.logger.log_scalar(log_tag, value, self.step)

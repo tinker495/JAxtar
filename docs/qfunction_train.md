@@ -91,6 +91,8 @@ uv run distance_train qfunction -p rubikscube --checkpoint runs/.../qfunction_fi
     -   Type: `String`
 -   `-ec, --eval-count`: Number of evaluations during training (default: `5`).
     -   Type: `Integer`
+-   `--mae-eval-count`: Number of lightweight JIT MAE evaluations on the cached eval set during training (default: `25`; `0` disables).
+    -   Type: `Integer`
 -   `--eval-search-metric`: Search algorithm used for training-time evaluation (`qstar`, `bi_qstar`, `qbeam`).
     -   Type: `Choice`
 -   `-km, --k-max`: Override the puzzle's default `k_max`.

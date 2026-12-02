@@ -8,6 +8,7 @@ from typing import Any, Callable, Iterable, List, Optional, Union
 
 import jax
 import jax.numpy as jnp
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import xtructure.numpy as xnp
@@ -20,6 +21,7 @@ from helpers import human_format
 from helpers.artifact_manager import ArtifactManager
 from helpers.capture import tee_console
 from helpers.config_printer import print_config
+from helpers.eval_set import harvest_search_results_to_cache
 from helpers.logger import BaseLogger
 from helpers.metrics import calculate_benchmark_metrics, calculate_heuristic_metrics
 from helpers.path_analysis import extract_heuristic_accuracy_data
@@ -30,7 +32,7 @@ from JAxtar.search_build_spec import SearchBuildSpec
 from neural_util.neural_distance_base import NeuralDistanceBase
 from qfunction.q_base import QFunction
 
-from .comparison_generator import ComparisonGenerator
+from .comparison_generator import AccuracyReportInput, ComparisonGenerator
 from .config_utils import enrich_config
 from .search_outcome import (
     apply_benchmark_verification,
@@ -49,70 +51,51 @@ from .verification import (
 )
 
 
-def _plot_solved_distributions(*, solved_df, artifact_manager) -> None:
-    if solved_df.empty:
-        return
-    from helpers.plots import (
-        plot_nodes_generated_by_path_cost,
-        plot_path_cost_distribution,
-        plot_search_time_by_path_cost,
-    )
-
-    fig = plot_path_cost_distribution(solved_df)
-    artifact_manager.save_and_log_plot("path_cost_distribution", fig)
-
-    fig = plot_search_time_by_path_cost(solved_df)
-    artifact_manager.save_and_log_plot("search_time_by_path_cost", fig)
-
-    fig = plot_nodes_generated_by_path_cost(solved_df)
-    artifact_manager.save_and_log_plot("nodes_generated_by_path_cost", fig)
-
-
-def _plot_benchmark_comparison(*, solved_df, has_benchmark, artifact_manager) -> None:
-    if solved_df.empty or not has_benchmark:
-        return
-    from helpers.plots import plot_benchmark_path_comparison
-
-    fig = plot_benchmark_path_comparison(solved_df)
-    artifact_manager.save_and_log_plot("benchmark_path_comparison", fig)
-
-
-def _plot_heuristic_panel(*, results, metrics, file_suffix, artifact_manager) -> None:
-    from helpers.plots import plot_heuristic_accuracy
-
-    fig = plot_heuristic_accuracy(results, metrics=metrics)
-    artifact_manager.save_and_log_plot(f"heuristic_accuracy{file_suffix}", fig)
+_HEURISTIC_SCALAR_KEYS: tuple[str, ...] = (
+    "mae",
+    "rmse",
+    "bias",
+    "overestimation_rate",
+    "r_squared",
+    "ccc",
+    "near_mae",
+    "mid_mae",
+    "far_mae",
+)
 
 
 def _plot_per_seed_expansion(
     *,
-    results,
-    max_plots,
-    scatter_max_points,
-    max_node_size,
-    artifact_manager,
+    results: list[dict],
+    max_plots: int,
+    scatter_max_points: int,
+    max_node_size: int,
+    output_dir: Path,
 ) -> None:
+    """Save opt-in per-seed expansion and semantic tree plots locally (never logged remotely)."""
+    if max_plots <= 0:
+        return
+    selected = [r for r in results if r.get("expansion_analysis")][:max_plots]
+    if not selected:
+        return
+
     from helpers.plots import (
         plot_expansion_distribution,
         plot_search_tree_semantic,
     )
 
-    for r in [r for r in results if r.get("expansion_analysis")][:max_plots]:
+    expansion_dir = output_dir / "expansion_plots"
+    expansion_dir.mkdir(parents=True, exist_ok=True)
+    for r in selected:
         fig = plot_expansion_distribution([r], scatter_max_points=scatter_max_points)
-        artifact_manager.save_and_log_plot(
-            f"expansion_dist_seed_{r['seed']}",
-            fig,
-            sub_dir="expansion_plots",
-        )
+        fig.savefig(expansion_dir / f"expansion_dist_seed_{r['seed']}.png")
+        plt.close(fig)
         try:
             fig_tree = plot_search_tree_semantic(r, max_points=max_node_size)
-            artifact_manager.save_and_log_plot(
-                f"search_tree_semantic_seed_{r['seed']}",
-                fig_tree,
-                sub_dir="expansion_plots",
-            )
+            fig_tree.savefig(expansion_dir / f"search_tree_semantic_seed_{r['seed']}.png")
+            plt.close(fig_tree)
         except (ValueError, RuntimeError, AttributeError, OSError) as e:
-            # Semantic tree plot is best-effort; mirror prior behaviour.
+            # Semantic tree plot is best-effort because some search families omit parent links.
             print(f"Warning: Failed to generate semantic search tree plot: {e}")
 
 
@@ -225,19 +208,27 @@ class EvaluationRunner:
                 f"Results will be in [bold]{main_run_dir}[/bold]"
             )
 
-        sub_run_dirs = []
+        run_dirs_for_report: list[str] = []
+        all_sweep_results: list[dict] = []
+        representative_accuracy_results: list[dict] | None = None
+        representative_accuracy_metrics: dict[str, Any] | None = None
+        representative_accuracy_count: int = -1
+        optimal_heuristic_scalars_logged = False
+
         for i, (pr, cw, bs) in enumerate(param_combinations):
             run_dir = main_run_dir
             run_name = f"pr_{pr}_cw_{cw}_bs_{bs}".replace("inf", "Infinity")
             if is_sweep:
                 run_dir = main_run_dir / run_name
-                sub_run_dirs.append(str(run_dir))
+            run_dirs_for_report.append(str(run_dir))
 
             am = ArtifactManager(run_dir, self.logger, self.step, log_namespace=run_name)
 
-            current_eval_opts = self.eval_options.copy(
+            current_eval_opts = self.eval_options.model_copy(
                 update={"pop_ratio": pr, "cost_weight": cw, "batch_size": bs}
             )
+            is_representative_run = i == 0
+            trace_budget = current_eval_opts.max_expansion_plots if is_representative_run else 0
 
             config = {
                 "puzzle_options": self.puzzle_opts.model_dump(),
@@ -295,11 +286,13 @@ class EvaluationRunner:
                 search_fn=search_fn,
                 puzzle=self.puzzle,
                 eval_inputs=eval_inputs,
+                expansion_trace_budget=trace_budget,
             )
             for r in results:
                 r["pop_ratio"] = pr
                 r["cost_weight"] = cw
                 r["batch_size"] = bs
+            all_sweep_results.extend(results)
 
             # Calculate and store heuristic metrics
             heuristic_metrics = calculate_heuristic_metrics(results)
@@ -343,68 +336,102 @@ class EvaluationRunner:
             if not is_sweep:
                 self.console.print(create_summary_panel(results, heuristic_metrics))
 
-            _plot_solved_distributions(solved_df=solved_df, artifact_manager=am)
-
             if not solved_df.empty:
                 am.log_scalar("time_to_solve", solved_df["search_time_s"].mean())
                 am.log_scalar("nodes_generated", solved_df["nodes_generated"].mean())
                 am.log_scalar("path_cost", solved_df["path_cost"].mean())
 
-                has_benchmark_cost = (
-                    "benchmark_optimal_path_cost" in solved_df
-                    and solved_df["benchmark_optimal_path_cost"].notna().any()
-                )
-                has_benchmark_length = (
-                    "benchmark_optimal_action_count" in solved_df
-                    and solved_df["benchmark_optimal_action_count"].notna().any()
-                )
-                _plot_benchmark_comparison(
-                    solved_df=solved_df,
-                    has_benchmark=self.benchmark is not None
-                    and (has_benchmark_cost or has_benchmark_length),
-                    artifact_manager=am,
-                )
-
             if heuristic_metrics:
-                am.log_scalar("heuristic_r_squared", heuristic_metrics["r_squared"])
-                am.log_scalar("heuristic_ccc", heuristic_metrics["ccc"])
+                has_optimal = bool(heuristic_metrics.get("has_optimal_path_used"))
+                if has_optimal:
+                    if not optimal_heuristic_scalars_logged and self.logger:
+                        for metric_key in _HEURISTIC_SCALAR_KEYS:
+                            if metric_key in heuristic_metrics:
+                                self.logger.log_scalar(
+                                    f"Comparison/heuristic_{metric_key}",
+                                    float(heuristic_metrics[metric_key]),
+                                    self.step,
+                                )
+                        optimal_heuristic_scalars_logged = True
+                else:
+                    for metric_key in _HEURISTIC_SCALAR_KEYS:
+                        if metric_key in heuristic_metrics:
+                            am.log_scalar(
+                                f"heuristic_{metric_key}",
+                                float(heuristic_metrics[metric_key]),
+                            )
 
-            file_suffix = (
-                "_optimal_path"
-                if heuristic_metrics and heuristic_metrics.get("has_optimal_path_used")
-                else ""
-            )
+                results_for_accuracy = (
+                    results
+                    if has_optimal or current_eval_opts.plot_unsolved
+                    else [r for r in results if r["solved"]]
+                )
+                metric_count = int(heuristic_metrics.get("count", 0))
+                if has_optimal:
+                    if representative_accuracy_results is None:
+                        representative_accuracy_results = results_for_accuracy
+                        representative_accuracy_metrics = heuristic_metrics
+                        representative_accuracy_count = metric_count
+                elif metric_count > representative_accuracy_count:
+                    representative_accuracy_results = results_for_accuracy
+                    representative_accuracy_metrics = heuristic_metrics
+                    representative_accuracy_count = metric_count
 
-            results_for_plot = (
-                results if current_eval_opts.plot_unsolved else [r for r in results if r["solved"]]
-            )
+            if is_representative_run and current_eval_opts.max_expansion_plots > 0:
+                results_for_expansion = (
+                    results
+                    if current_eval_opts.plot_unsolved
+                    else [r for r in results if r["solved"]]
+                )
+                _plot_per_seed_expansion(
+                    results=results_for_expansion,
+                    max_plots=current_eval_opts.max_expansion_plots,
+                    scatter_max_points=current_eval_opts.scatter_max_points,
+                    max_node_size=current_eval_opts.max_node_size,
+                    output_dir=main_run_dir,
+                )
 
-            _plot_heuristic_panel(
-                results=results_for_plot,
-                metrics=heuristic_metrics,
-                file_suffix=file_suffix,
-                artifact_manager=am,
+        uses_optimal_paths = any(
+            bool(r.get("used_optimal_path_for_analysis")) for r in all_sweep_results
+        )
+        if not uses_optimal_paths:
+            harvested = harvest_search_results_to_cache(
+                self.puzzle,
+                all_sweep_results,
+                benchmark_name=self.benchmark_name,
             )
-            _plot_per_seed_expansion(
-                results=results_for_plot,
-                max_plots=current_eval_opts.max_expansion_plots,
-                scatter_max_points=current_eval_opts.scatter_max_points,
-                max_node_size=current_eval_opts.max_node_size,
-                artifact_manager=am,
-            )
+            if harvested is not None:
+                self.console.print(
+                    f"Updated search_harvested eval cache ({harvested.puzzle_key}): "
+                    f"{int(harvested.distances.shape[0])} states, fp={harvested.fingerprint}"
+                )
 
         if is_sweep:
             self.console.rule(
                 "[bold green]Sweep Complete. Generating Comparison Report.[/bold green]"
             )
-            comparison_generator = ComparisonGenerator(
-                run_dirs=sub_run_dirs,
-                output_dir=main_run_dir,
-                scatter_max_points=self.eval_options.scatter_max_points,
-                logger=self.logger,
-                step=self.step,
+        accuracy_report = None
+        if representative_accuracy_results and representative_accuracy_metrics:
+            accuracy_source_tier = (
+                "benchmark_optimal"
+                if representative_accuracy_metrics.get("has_optimal_path_used")
+                else "search_harvested"
             )
-            comparison_generator.generate_report()
+            accuracy_report = AccuracyReportInput(
+                results=representative_accuracy_results,
+                metrics=representative_accuracy_metrics,
+                source_tier=accuracy_source_tier,
+            )
+        comparison_generator = ComparisonGenerator(
+            run_dirs=run_dirs_for_report,
+            output_dir=main_run_dir,
+            scatter_max_points=self.eval_options.scatter_max_points,
+            logger=self.logger,
+            step=self.step,
+            accuracy_report=accuracy_report,
+        )
+        comparison_generator.generate_report()
+        if is_sweep:
             self.console.print(f"Comparison report saved in [bold]{main_run_dir}[/bold]")
 
     def _prepare_eval_inputs(self) -> List[int]:
@@ -645,12 +672,16 @@ class EvaluationRunner:
                 valid_np = batched_valid[batch_index, :length]
                 actual_dists = [float(v) for v in actual_np[valid_np]]
                 estimated_dists = [float(v) for v in estimated_np[valid_np]]
+                path_remaining_costs = [float(v) for v in actual_np]
+                states_concat = payload.get("states_concat") or xnp.concatenate(states)
 
                 result_item["path_analysis"] = {
                     "actual": actual_dists,
                     "estimated": estimated_dists,
-                    "states": payload.get("states_concat") or xnp.concatenate(states),
+                    "path_remaining_costs": path_remaining_costs,
+                    "states": states_concat,
                     "actions": actual_actions,
+                    "solve_config": solve_config,
                 }
 
             if result_item.get("matches_optimal_path") is None:
@@ -686,6 +717,7 @@ class EvaluationRunner:
                         qfunction_model=qfunction_model,
                     )
                     if optimal_analysis:
+                        optimal_analysis["solve_config"] = solve_config
                         result_item["path_analysis"] = optimal_analysis
                         result_item["used_optimal_path_for_analysis"] = True
 
@@ -694,16 +726,17 @@ class EvaluationRunner:
         search_fn,
         puzzle: Puzzle,
         eval_inputs: List[int],
+        *,
+        expansion_trace_budget: int = 0,
     ) -> list[dict]:
         num_puzzles = len(eval_inputs)
         results = []
         deferred_payloads = []
 
         # An expansion trace costs O(expanded nodes) host memory per sample and
-        # only the first `max_expansion_plots` plotted samples ever consume one
-        # (see _plot_per_seed_expansion); retaining one for every sample OOMs
-        # long benchmark runs, so collection stops once the budget is spent.
-        expansion_trace_budget = self.eval_options.max_expansion_plots
+        # only the first `max_expansion_plots` plotted samples of the representative
+        # configuration ever consume one; retaining traces otherwise OOMs long sweeps.
+        remaining_trace_budget = max(0, int(expansion_trace_budget))
 
         pbar = trange(
             num_puzzles,
@@ -721,10 +754,10 @@ class EvaluationRunner:
                 search_fn=search_fn,
                 heuristic_model=heuristic_model,
                 qfunction_model=qfunction_model,
-                collect_expansion_trace=expansion_trace_budget > 0,
+                collect_expansion_trace=remaining_trace_budget > 0,
             )
             if result_item["expansion_analysis"] is not None:
-                expansion_trace_budget -= 1
+                remaining_trace_budget -= 1
 
             results.append(result_item)
             if deferred_payload is not None:

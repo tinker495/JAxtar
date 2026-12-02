@@ -2,15 +2,18 @@
 
 import os
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 from puxle import Puzzle
 
 from cli.evaluation_runner import run_evaluation_sweep
 from config import benchmark_bundles, resolve_algorithm_for_component
 from config.pydantic_models import DistTrainOptions, PuzzleOptions
+from helpers.eval_set import DistanceEvalSet
+from helpers.metrics import compute_distance_accuracy_metrics
 from train_util.optimizer import setup_optimizer
 from train_util.train_state import TrainStateExtended
 
@@ -115,6 +118,63 @@ def setup_train_state(
         opt_state=opt_state,
     )
     return model, optimizer, state
+
+
+def build_lightweight_mae_evaluator(
+    search_model: Any,
+    eval_set: DistanceEvalSet,
+    *,
+    batch_size: int,
+) -> Callable[[dict[str, Any]], dict[str, float] | None]:
+    """Pre-encode a frozen eval snapshot and return a JIT-compiled accuracy evaluator.
+
+    Pads the trailing chunk by repeating the last valid input so norm layers never see
+    degenerate all-zero rows, then slices predictions back to ``n_valid`` before metrics.
+    """
+    n_valid = int(eval_set.distances.shape[0])
+    if n_valid == 0:
+        raise ValueError("DistanceEvalSet must contain at least one state.")
+
+    chunk_size = max(1, min(int(batch_size), 8192, n_valid))
+    num_chunks = (n_valid + chunk_size - 1) // chunk_size
+    padded_total = num_chunks * chunk_size
+    pad_count = padded_total - n_valid
+
+    x_eval = jax.jit(jax.vmap(search_model.pre_process))(eval_set.solve_configs, eval_set.states)
+    if pad_count > 0:
+        pad_rows = jnp.repeat(x_eval[-1:], pad_count, axis=0)
+        x_eval = jnp.concatenate([x_eval, pad_rows], axis=0)
+    x_chunks = x_eval.reshape((num_chunks, chunk_size, *x_eval.shape[1:]))
+
+    model = search_model.model
+    is_qfunction = search_model.role == "qfunction"
+
+    @jax.jit
+    def _predict(eval_params: dict[str, Any]) -> jax.Array:
+        def _chunk_forward(_carry: None, x_chunk: jax.Array) -> tuple[None, jax.Array]:
+            raw = model.apply(
+                eval_params,
+                x_chunk,
+                training=False,
+                rngs={"params": jax.random.PRNGKey(0)},
+            )
+            values = search_model.post_process(raw)
+            if is_qfunction:
+                values = jnp.min(values, axis=-1)
+            return None, jnp.asarray(values, dtype=jnp.float32).reshape((-1,))
+
+        _, chunk_preds = jax.lax.scan(_chunk_forward, None, x_chunks)
+        return chunk_preds.reshape((-1,))
+
+    def _evaluate(eval_params: dict[str, Any]) -> dict[str, float] | None:
+        preds = np.asarray(jax.device_get(_predict(eval_params)), dtype=np.float64)[:n_valid]
+        return compute_distance_accuracy_metrics(
+            eval_set.distances,
+            preds,
+            bucket_edges=eval_set.bucket_edges,
+        )
+
+    return _evaluate
 
 
 def run_training_eval(
