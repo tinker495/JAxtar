@@ -451,22 +451,32 @@ class SearchResult:
         solved_index = int(jax.device_get(solved_idx.hashidx.index))
         max_steps = max(1, int(jax.device_get(search_result.hashtable.size)) + 1)
 
-        (
-            path_idx,
-            path_costs,
-            path_dists,
-            length,
-            loop_detected,
-            corruption_detected,
-        ) = _reconstruct_path_arrays(
-            search_result.parent.hashidx.index,
-            search_result.cost,
-            search_result.dist,
-            jnp.array(solved_index, dtype=jnp.int32),
-            max_steps=max_steps,
-        )
-        path_idx = jax.device_get(path_idx)
-        length = int(jax.device_get(length))
+        # Most traces fit a small fixed buffer. If the walk fills it, retry with
+        # the original full budget to preserve long paths and cycle diagnostics.
+        for budget in (min(64, max_steps), max_steps):
+            (
+                path_idx,
+                path_costs,
+                path_dists,
+                length,
+                loop_detected,
+                corruption_detected,
+            ) = _reconstruct_path_arrays(
+                search_result.parent.hashidx.index,
+                search_result.cost,
+                search_result.dist,
+                jnp.array(solved_index, dtype=jnp.int32),
+                max_steps=budget,
+            )
+            path_idx, length = jax.device_get((path_idx, length))
+            length = int(length)
+            if budget == max_steps:
+                break
+            if length < budget:
+                # The full-budget loop check pads with INT_MAX - lane. Corrupt
+                # positive indices may alias those sentinels even on a short walk.
+                if length < 2 or int(path_idx[:length].max()) <= (1 << 31) - 1 - max_steps:
+                    break
         loop_detected = bool(jax.device_get(loop_detected))
         corruption_detected = bool(jax.device_get(corruption_detected))
 
