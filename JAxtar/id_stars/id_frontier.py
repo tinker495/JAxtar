@@ -1,3 +1,4 @@
+from dataclasses import replace
 from typing import Annotated, Any
 
 import chex
@@ -8,6 +9,9 @@ from puxle import Puzzle
 from xtructure import FieldDescriptor, Xtructurable, base_dataclass
 
 from JAxtar.annotate import ACTION_DTYPE, ACTION_PAD, KEY_DTYPE, TRACE_INDEX_DTYPE
+
+
+MAX_FRONTIER_STEPS = 100
 
 
 def validate_non_backtracking_steps(steps: int) -> int:
@@ -31,6 +35,21 @@ class IDFrontier:
     solution_state: Xtructurable
     solution_cost: jax.Array
     solution_actions_arr: jax.Array
+
+    def pad_action_history(self, max_path_len: int) -> "IDFrontier":
+        """Restore the public history width after the bounded frontier search."""
+        padding = max_path_len - self.action_history.shape[1]
+        if padding == 0:
+            return self
+        return replace(
+            self,
+            action_history=jnp.pad(
+                self.action_history, ((0, 0), (0, padding)), constant_values=ACTION_PAD
+            ),
+            solution_actions_arr=jnp.pad(
+                self.solution_actions_arr, (0, padding), constant_values=ACTION_PAD
+            ),
+        )
 
     @staticmethod
     def initialize_from_start(

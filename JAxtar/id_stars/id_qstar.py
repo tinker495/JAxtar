@@ -16,6 +16,7 @@ from JAxtar.search_build_spec import (
     _require_no_workload_signature,
 )
 from JAxtar.id_stars.id_frontier import (
+    MAX_FRONTIER_STEPS,
     IDFrontier,
     build_flat_children,
     build_frontier_node_batch,
@@ -58,7 +59,9 @@ def _id_qstar_frontier_builder(
     non_backtracking_steps = validate_non_backtracking_steps(non_backtracking_steps)
     trail_indices = jnp.arange(non_backtracking_steps, dtype=jnp.int32)
 
-    IDNodeBatch = build_frontier_node_batch(statecls, non_backtracking_steps, max_path_len)
+    # Each frontier expansion appends one action, starting at depth zero.
+    history_width = min(max_path_len, MAX_FRONTIER_STEPS)
+    IDNodeBatch = build_frontier_node_batch(statecls, non_backtracking_steps, history_width)
 
     variable_q_parent_switcher = variable_batch_switcher_builder(
         q_fn.batched_q_value,
@@ -81,7 +84,7 @@ def _id_qstar_frontier_builder(
             start,
             batch_size,
             non_backtracking_steps,
-            max_path_len,
+            history_width,
         )
 
         action_ids = jnp.arange(action_size, dtype=jnp.int32)
@@ -123,7 +126,7 @@ def _id_qstar_frontier_builder(
                 action_size,
                 batch_size,
                 flat_size,
-                max_path_len,
+                history_width,
             )
             flat_action_history = jnp.where(
                 flat_valid[:, None],
@@ -207,7 +210,7 @@ def _id_qstar_frontier_builder(
         final_val = jax.lax.while_loop(cond_bounded, body_bounded, init_loop)
         final_frontier, _ = final_val
 
-        return final_frontier
+        return final_frontier.pad_action_history(max_path_len)
 
     return generate_frontier
 

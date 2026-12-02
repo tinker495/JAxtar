@@ -23,7 +23,12 @@ from JAxtar.annotate import (
     TRACE_INVALID,
 )
 from JAxtar.expansion_trace import ExpansionTrace
-from JAxtar.id_stars.id_frontier import ACTION_PAD, IDFrontier, compact_by_valid
+from JAxtar.id_stars.id_frontier import (
+    ACTION_PAD,
+    MAX_FRONTIER_STEPS,
+    IDFrontier,
+    compact_by_valid,
+)
 from JAxtar.solution_trace import (
     SolutionTrace,
     action_pad_int,
@@ -81,7 +86,7 @@ def apply_non_backtracking(
     return jnp.logical_and(valid_mask, jnp.logical_not(blocked))
 
 
-def build_frontier_cond(batch_size: int, max_steps: int = 100):
+def build_frontier_cond(batch_size: int, max_steps: int = MAX_FRONTIER_STEPS):
     def cond_bounded(val: tuple["IDFrontier", jax.Array]):
         frontier, i = val
         num_valid = jnp.sum(frontier.valid_mask)
