@@ -12,12 +12,11 @@ from puxle import Puzzle, PuzzleMetadata
 from rich.console import Console
 
 from neural_util.aqt_utils import convert_to_serving, get_aqt_cfg
-from neural_util.basemodel import ResMLPModel, SwiGLUResMLPModel, TokenGMLPSwiGLUModel
+from neural_util.basemodel import ResMLPModel, TokenGMLPSwiGLUModel
 from neural_util.blueprint import (
     Blueprint,
     ConvResSpec,
     ResMLPSpec,
-    SwiGLUResMLPSpec,
     TokenGMLPSpec,
     blueprint_from_metadata,
 )
@@ -32,7 +31,6 @@ from neural_util.param_manager import (
 
 _MODEL_CLASSES = {
     ResMLPSpec: ResMLPModel,
-    SwiGLUResMLPSpec: SwiGLUResMLPModel,
     TokenGMLPSpec: TokenGMLPSwiGLUModel,
     ConvResSpec: ConvResModel,
 }

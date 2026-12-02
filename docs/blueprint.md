@@ -3,7 +3,7 @@
 A blueprint describes a neural heuristic or Q-function as three validated parts:
 
 -   `encoder`: maps a `(solve_config, state)` pair to a network input row (`rubikscube_onehot`, `rubikscube_tokens`, `slidepuzzle_onehot`, `slidepuzzle_conv`, `lightsout_flat`, `lightsout_conv`, `pancake_onehot`, `sokoban_onehot`, `world_model_latent`). Goal-capable encoders (`rubikscube_onehot`, `rubikscube_tokens`, `slidepuzzle_onehot`, `lightsout_flat`, `pancake_onehot`) include the goal only when `goal: random`. Fixed encoders (`slidepuzzle_conv`, `lightsout_conv`, `sokoban_onehot`, `world_model_latent`) always encode both state and goal and expose no `goal` field.
--   `backbone`: the network body (`resmlp`, `swiglu_resmlp`, `token_gmlp`, `conv_res`) and its hyperparameters.
+-   `backbone`: the network body (`resmlp`, `token_gmlp`, `conv_res`) and its hyperparameters.
 -   `head`: `scalar` regression or `hlg` (histogram loss with Gaussian targets over distance bins).
 
 Blueprints are validated by Pydantic in `neural_util/blueprint.py`. Unknown fields fail, and an encoder whose `input_kind` (`flat`, `tokens`, or `grid`) does not match the backbone fails. Building or loading a model also rejects pairing a `goal: fixed` encoder (`is_fixed=True`) with a goal-sampling puzzle (`Puzzle.fixed_target=False`), or requesting AQT quantization on a non-quantizable backbone (`conv_res`). Whether a network acts as a heuristic or Q-function is determined by the command (`role`: `"heuristic"` or `"qfunction"`).
@@ -40,7 +40,7 @@ When a child preset or dotlist override changes a component's `kind`, that compo
 
 ## Training (`-bp`, `-bo`, `--checkpoint`)
 
-Fresh training builds `float32` weights from `-bp` (preset name or YAML path), falling back to the puzzle's `default_blueprint` in `config/puzzle_registry.py` when `-bp` is omitted. For a fixed-goal 3×3 Rubik's Cube, `swiglu` and `token-gmlp` each have about 14.5M parameters (matching the default ResMLP); select `swiglu-4m` or `token-gmlp-4m` for the 4M models.
+Fresh training builds `float32` weights from `-bp` (preset name or YAML path), falling back to the puzzle's `default_blueprint` in `config/puzzle_registry.py` when `-bp` is omitted. For a fixed-goal 3×3 Rubik's Cube, `token-gmlp` has about 12.8M parameters (`d_e: 16`, `dim: 1000`, `ff_dim: 1000`), and `token-gmlp-4m` has about 5.4M parameters (`d_e: 16`, `dim: 640`, `ff_dim: 640`).
 
 ```bash
 uv run jaxtar distance-train heuristic -p rubikscube -bp rubikscube/token-gmlp -bo backbone.num_blocks=6
