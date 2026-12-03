@@ -1,16 +1,104 @@
 import importlib
+import math
 import os
 import shutil
-import subprocess
 from abc import ABC, abstractmethod
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from types import ModuleType
-from typing import Optional
+from typing import Any, Optional
 
 import imageio.v2 as imageio
 import numpy as np
 
-from helpers.util import convert_to_serializable_dict
+from helpers.util import convert_to_serializable_dict, runtime_provenance
+
+
+def _format_markdown_cell(value: Any) -> str:
+    if value is None:
+        return "-"
+    if isinstance(value, bool):
+        return "True" if value else "False"
+    if isinstance(value, (int, np.integer)):
+        return str(int(value))
+    if isinstance(value, (float, np.floating)):
+        fval = float(value)
+        if math.isnan(fval):
+            return "-"
+        if math.isinf(fval):
+            return "inf" if fval > 0 else "-inf"
+        return f"{fval:.4g}"
+    text = str(value).replace("\n", " ").replace("|", r"\|")
+    return text
+
+
+def _format_markdown_table(columns: Sequence[str], rows: Sequence[Sequence[Any]]) -> str:
+    """Format tabular data as a GitHub-flavored Markdown table using stdlib only."""
+    header = "| " + " | ".join(_format_markdown_cell(col) for col in columns) + " |"
+    separator = "| " + " | ".join("---" for _ in columns) + " |"
+    body = ["| " + " | ".join(_format_markdown_cell(cell) for cell in row) + " |" for row in rows]
+    return "\n".join([header, separator, *body])
+
+
+def _normalize_wandb_table_rows(
+    columns: Sequence[str], rows: Sequence[Sequence[Any]]
+) -> list[list[Any]]:
+    """Normalize rows for ``wandb.Table`` so every column has a homogeneous value type."""
+    num_cols = len(columns)
+    raw_rows = [list(row) for row in rows]
+    stringify_col = [False] * num_cols
+
+    for col_idx in range(num_cols):
+        saw_str = False
+        saw_num = False
+        for row in raw_rows:
+            if col_idx >= len(row):
+                continue
+            val = row[col_idx]
+            if val is None or isinstance(val, bool):
+                continue
+            if isinstance(val, (float, np.floating)):
+                if math.isinf(float(val)):
+                    stringify_col[col_idx] = True
+                    break
+                if not math.isnan(float(val)):
+                    saw_num = True
+            elif isinstance(val, (int, np.integer)):
+                saw_num = True
+            elif isinstance(val, str):
+                saw_str = True
+        if saw_str and saw_num:
+            stringify_col[col_idx] = True
+
+    normalized: list[list[Any]] = []
+    for row in raw_rows:
+        out_row: list[Any] = []
+        for col_idx in range(num_cols):
+            val = row[col_idx] if col_idx < len(row) else None
+            if val is None:
+                out_row.append(None)
+                continue
+            if isinstance(val, bool):
+                out_row.append(str(val) if stringify_col[col_idx] else val)
+                continue
+            if isinstance(val, (float, np.floating)):
+                fval = float(val)
+                if math.isnan(fval):
+                    out_row.append(None)
+                elif math.isinf(fval):
+                    out_row.append("inf" if fval > 0 else "-inf")
+                elif stringify_col[col_idx]:
+                    out_row.append(f"{fval:g}")
+                else:
+                    out_row.append(fval)
+                continue
+            if isinstance(val, (int, np.integer)):
+                ival = int(val)
+                out_row.append(str(ival) if stringify_col[col_idx] else ival)
+                continue
+            out_row.append(str(val))
+        normalized.append(out_row)
+    return normalized
 
 
 class BaseLogger(ABC):
@@ -31,14 +119,7 @@ class BaseLogger(ABC):
             f.write(config_str)
 
     def _get_git_commit_hash(self) -> str:
-        try:
-            return (
-                subprocess.check_output(["git", "rev-parse", "HEAD"], timeout=5)
-                .strip()
-                .decode("utf-8")
-            )
-        except (subprocess.CalledProcessError, FileNotFoundError):
-            return "N/A"
+        return str(runtime_provenance()["git"]["jaxtar"]["revision"])
 
     def _save_image_local(self, tag: str, image: np.ndarray, step: int):
         safe_tag = tag.replace("/", "_").replace(" ", "_")
@@ -64,11 +145,9 @@ class BaseLogger(ABC):
         if artifact_name is None:
             artifact_name = os.path.basename(artifact_path)
 
-        # Create artifacts subdirectory
         artifacts_dir = os.path.join(self.log_dir, "artifacts", artifact_type)
         os.makedirs(artifacts_dir, exist_ok=True)
 
-        # Copy artifact to artifacts directory
         dest_path = os.path.join(artifacts_dir, artifact_name)
         if os.path.isdir(artifact_path):
             shutil.copytree(artifact_path, dest_path, dirs_exist_ok=True)
@@ -77,6 +156,23 @@ class BaseLogger(ABC):
 
         print(f"Artifact saved to: {dest_path}")
         return dest_path
+
+    def log_scalars(self, scalars: Mapping[str, float], step: int) -> None:
+        """Log a batch of finite scalars at ``step``."""
+        for tag, value in scalars.items():
+            fval = float(value)
+            if math.isfinite(fval):
+                self.log_scalar(tag, fval, step)
+
+    def log_table(
+        self,
+        tag: str,
+        columns: Sequence[str],
+        rows: Sequence[Sequence[Any]],
+        step: int,
+    ) -> None:
+        """Log structured tabular data at ``step`` (default no-op for custom subclasses)."""
+        del tag, columns, rows, step
 
     @abstractmethod
     def _log_git_info(self):
@@ -141,7 +237,19 @@ class TensorboardLogger(BaseLogger):
         self._save_image_local(tag, image, step)
 
     def log_figure(self, tag: str, figure, step: int):
-        self.writer.add_figure(tag, figure, step)
+        # Pass close=False so callers retain lifecycle ownership of the figure.
+        self.writer.add_figure(tag, figure, step, close=False)
+
+    def log_table(
+        self,
+        tag: str,
+        columns: Sequence[str],
+        rows: Sequence[Sequence[Any]],
+        step: int,
+    ) -> None:
+        if not columns:
+            return
+        self.writer.add_text(tag, _format_markdown_table(columns, rows), step)
 
     def log_artifact(
         self,
@@ -220,6 +328,20 @@ class AimLogger(BaseLogger):
             ]
             self.aim_run.track(self._aim.Image(image_from_plot), name=tag, step=step)
 
+    def log_table(
+        self,
+        tag: str,
+        columns: Sequence[str],
+        rows: Sequence[Sequence[Any]],
+        step: int,
+    ) -> None:
+        if self.aim_run and columns:
+            self.aim_run.track(
+                self._aim.Text(_format_markdown_table(columns, rows)),
+                name=tag,
+                step=step,
+            )
+
     def log_artifact(
         self,
         artifact_path: str,
@@ -249,10 +371,11 @@ class WandbLogger(BaseLogger):
         super().__init__(log_dir_base, config)
         self.wandb_run = None
         self._wandb: ModuleType
+        # Coalesce multiple log calls targeting the same step into one wandb.log commit.
+        self._pending_step: int | None = None
+        self._pending_payload: dict[str, Any] = {}
         try:
             self._wandb = importlib.import_module("wandb")
-            # Initialize wandb with project name and config
-            # Support for run organization through config
             init_kwargs = {
                 "project": log_dir_base,
                 "config": convert_to_serializable_dict(config),
@@ -260,7 +383,6 @@ class WandbLogger(BaseLogger):
                 "reinit": "finish_previous",
             }
 
-            # Optional run organization parameters
             if "run_name" in config:
                 init_kwargs["name"] = config["run_name"]
             if "wandb_group" in config:
@@ -277,9 +399,22 @@ class WandbLogger(BaseLogger):
         self._log_hyperparameters()
         self._log_git_info()
 
+    def _flush_pending(self) -> None:
+        if self.wandb_run and self._pending_payload and self._pending_step is not None:
+            self._wandb.log(self._pending_payload, step=self._pending_step)
+        self._pending_payload = {}
+        self._pending_step = None
+
+    def _enqueue(self, payload: Mapping[str, Any], step: int) -> None:
+        if not self.wandb_run or not payload:
+            return
+        if self._pending_step is not None and self._pending_step != step:
+            self._flush_pending()
+        self._pending_step = step
+        self._pending_payload.update(payload)
+
     def _log_hyperparameters(self):
         super()._log_hyperparameters()
-        # Wandb automatically logs config during init, but we can also update it
         if self.wandb_run:
             self._wandb.config.update(
                 convert_to_serializable_dict(self.config), allow_val_change=True
@@ -292,13 +427,23 @@ class WandbLogger(BaseLogger):
             )
 
     def log_scalar(self, tag: str, value: float, step: int):
-        if self.wandb_run:
-            self._wandb.log({tag: float(value)}, step=step)
+        fval = float(value)
+        if math.isfinite(fval):
+            self._enqueue({tag: fval}, step)
+
+    def log_scalars(self, scalars: Mapping[str, float], step: int) -> None:
+        if not self.wandb_run:
+            return
+        finite_payload = {
+            tag: float(value) for tag, value in scalars.items() if math.isfinite(float(value))
+        }
+        if finite_payload:
+            self._enqueue(finite_payload, step)
 
     def log_histogram(self, tag: str, values: np.ndarray, step: int):
         if self.wandb_run:
             try:
-                self._wandb.log({tag: self._wandb.Histogram(values)}, step=step)
+                self._enqueue({tag: self._wandb.Histogram(values)}, step)
             except ValueError as e:
                 print(
                     f"Warning: Could not log histogram '{tag}' to Wandb at step {step}. "
@@ -309,16 +454,26 @@ class WandbLogger(BaseLogger):
         image = np.asarray(image)
         if self.wandb_run:
             if dataformats == "CHW":
-                # Convert CHW to HWC for wandb
                 image = np.transpose(image, (1, 2, 0))
-            self._wandb.log({tag: self._wandb.Image(image)}, step=step)
+            self._enqueue({tag: self._wandb.Image(image)}, step)
 
         self._save_image_local(tag, image, step)
 
     def log_figure(self, tag: str, figure, step: int):
         if self.wandb_run:
-            # Wrap figure with wandb.Image for better portability across backends
-            self._wandb.log({tag: self._wandb.Image(figure)}, step=step)
+            self._enqueue({tag: self._wandb.Image(figure)}, step)
+
+    def log_table(
+        self,
+        tag: str,
+        columns: Sequence[str],
+        rows: Sequence[Sequence[Any]],
+        step: int,
+    ) -> None:
+        if not self.wandb_run or not columns:
+            return
+        norm_rows = _normalize_wandb_table_rows(columns, rows)
+        self._enqueue({tag: self._wandb.Table(columns=list(columns), data=norm_rows)}, step)
 
     def log_artifact(
         self,
@@ -327,10 +482,7 @@ class WandbLogger(BaseLogger):
         artifact_type: str = "model",
         aliases: list[str] | None = None,
     ):
-        """
-        Log artifact to Wandb using native artifact support.
-        Wandb has excellent native artifact tracking capabilities.
-        """
+        """Log artifact to Wandb using native artifact support."""
         if not self.wandb_run:
             print("Warning: Wandb run not initialized, cannot log artifact")
             return
@@ -346,31 +498,26 @@ class WandbLogger(BaseLogger):
             aliases = ["latest"]
 
         try:
-            artifact_kwargs = {
-                "name": artifact_name,
-                "type": artifact_type,
-                "description": f"Artifact: {artifact_name} of type {artifact_type}",
-            }
-            artifact = self._wandb.Artifact(**artifact_kwargs)
-
-            # Add file or directory to artifact
+            artifact = self._wandb.Artifact(
+                name=artifact_name,
+                type=artifact_type,
+                description=f"Artifact: {artifact_name} of type {artifact_type}",
+            )
             if os.path.isdir(artifact_path):
                 artifact.add_dir(artifact_path)
             else:
                 artifact.add_file(artifact_path)
 
-            # Log artifact to wandb with explicit run context and aliases
             self.wandb_run.log_artifact(artifact, aliases=aliases)
             print(
                 f"Artifact '{artifact_name}' logged to Wandb successfully with aliases: {aliases}"
             )
-
         except (AttributeError, ValueError, RuntimeError, ConnectionError) as e:
             print(f"Error logging artifact to Wandb: {e}")
-            # Fallback: copy to local directory like other loggers
             self._save_artifact_local(artifact_path, artifact_name, artifact_type)
 
     def close(self):
+        self._flush_pending()
         if self.wandb_run:
             self._wandb.finish()
 
@@ -390,6 +537,9 @@ class NoOpLogger(BaseLogger):
     def log_scalar(self, tag: str, value: float, step: int):
         pass
 
+    def log_scalars(self, scalars: Mapping[str, float], step: int) -> None:
+        pass
+
     def log_histogram(self, tag: str, values: np.ndarray, step: int):
         pass
 
@@ -397,6 +547,15 @@ class NoOpLogger(BaseLogger):
         pass
 
     def log_figure(self, tag: str, figure, step: int):
+        pass
+
+    def log_table(
+        self,
+        tag: str,
+        columns: Sequence[str],
+        rows: Sequence[Sequence[Any]],
+        step: int,
+    ) -> None:
         pass
 
     def log_artifact(

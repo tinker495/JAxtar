@@ -1,129 +1,36 @@
-import concurrent.futures
+"""Pure Stage 2 search sweep evaluator and shared Stage 0/config helpers."""
+
+from __future__ import annotations
+
 import itertools
-import json
-import os
-from datetime import datetime
-from pathlib import Path
-from typing import Any, Callable, Iterable, List, Optional, Union
+import math
+from collections.abc import Callable, Iterable, Mapping
+from typing import Any, Union
 
 import jax
-import jax.numpy as jnp
-import numpy as np
 import pandas as pd
-import xtructure.numpy as xnp
 from puxle import Puzzle
-from puxle.benchmark import Benchmark
+from puxle.benchmark import Benchmark, BenchmarkSample
 from rich.console import Console
 
 from config.pydantic_models import EvalOptions, PuzzleOptions
-from helpers import human_format
-from helpers.artifact_manager import ArtifactManager
-from helpers.capture import tee_console
-from helpers.config_printer import print_config
-from helpers.logger import BaseLogger
-from helpers.metrics import calculate_benchmark_metrics, calculate_heuristic_metrics
-from helpers.path_analysis import extract_heuristic_accuracy_data
+from helpers.eval_set import (
+    DistanceEvalSet,
+    build_benchmark_optimal_eval_set,
+    build_trajectory_eval_set,
+)
+from helpers.formatting import human_format
+from helpers.metrics import (
+    SearchConfigSummary,
+    SearchSweepReport,
+    format_config_id,
+    summarize_search_config,
+)
 from helpers.rich_progress import trange
-from helpers.summaries import create_summary_panel
 from heuristic.heuristic_base import Heuristic
 from JAxtar.search_build_spec import SearchBuildSpec
 from neural_util.neural_distance_base import NeuralDistanceBase
 from qfunction.q_base import QFunction
-
-from .comparison_generator import ComparisonGenerator
-from .config_utils import enrich_config
-from .search_outcome import (
-    apply_benchmark_verification,
-    attach_expansion_analysis,
-    build_deferred_payload,
-    build_evaluation_result_item,
-    measure_search,
-    normalise_search_result,
-    with_solution_path,
-)
-from .verification import (
-    BenchmarkVerification,
-    benchmark_verification_from_exception,
-    build_benchmark_action_strings,
-    verify_benchmark_path,
-)
-
-
-def _plot_solved_distributions(*, solved_df, artifact_manager) -> None:
-    if solved_df.empty:
-        return
-    from helpers.plots import (
-        plot_nodes_generated_by_path_cost,
-        plot_path_cost_distribution,
-        plot_search_time_by_path_cost,
-    )
-
-    fig = plot_path_cost_distribution(solved_df)
-    artifact_manager.save_and_log_plot("path_cost_distribution", fig)
-
-    fig = plot_search_time_by_path_cost(solved_df)
-    artifact_manager.save_and_log_plot("search_time_by_path_cost", fig)
-
-    fig = plot_nodes_generated_by_path_cost(solved_df)
-    artifact_manager.save_and_log_plot("nodes_generated_by_path_cost", fig)
-
-
-def _plot_benchmark_comparison(*, solved_df, has_benchmark, artifact_manager) -> None:
-    if solved_df.empty or not has_benchmark:
-        return
-    from helpers.plots import plot_benchmark_path_comparison
-
-    fig = plot_benchmark_path_comparison(solved_df)
-    artifact_manager.save_and_log_plot("benchmark_path_comparison", fig)
-
-
-def _plot_heuristic_panel(*, results, metrics, file_suffix, artifact_manager) -> None:
-    from helpers.plots import plot_heuristic_accuracy
-
-    fig = plot_heuristic_accuracy(results, metrics=metrics)
-    artifact_manager.save_and_log_plot(f"heuristic_accuracy{file_suffix}", fig)
-
-
-def _plot_per_seed_expansion(
-    *,
-    results,
-    max_plots,
-    scatter_max_points,
-    max_node_size,
-    artifact_manager,
-) -> None:
-    from helpers.plots import (
-        plot_expansion_distribution,
-        plot_search_tree_semantic,
-    )
-
-    for r in [r for r in results if r.get("expansion_analysis")][:max_plots]:
-        fig = plot_expansion_distribution([r], scatter_max_points=scatter_max_points)
-        artifact_manager.save_and_log_plot(
-            f"expansion_dist_seed_{r['seed']}",
-            fig,
-            sub_dir="expansion_plots",
-        )
-        try:
-            fig_tree = plot_search_tree_semantic(r, max_points=max_node_size)
-            artifact_manager.save_and_log_plot(
-                f"search_tree_semantic_seed_{r['seed']}",
-                fig_tree,
-                sub_dir="expansion_plots",
-            )
-        except (ValueError, RuntimeError, AttributeError, OSError) as e:
-            # Semantic tree plot is best-effort; mirror prior behaviour.
-            print(f"Warning: Failed to generate semantic search tree plot: {e}")
-
-
-def _bulk_actual_estimated_batch(
-    costs: jnp.ndarray,
-    dists: jnp.ndarray,
-    path_costs: jnp.ndarray,
-) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
-    actual = path_costs[:, None] - costs
-    valid = jnp.isfinite(dists)
-    return actual, dists, valid
 
 
 def _model_observability_fields(search_model: Any) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -142,9 +49,79 @@ def _model_observability_fields(search_model: Any) -> tuple[dict[str, Any], dict
     }
 
 
-class EvaluationRunner:
+def build_stage0_eval_set(
+    puzzle: Puzzle,
+    *,
+    benchmark: Benchmark | None = None,
+    benchmark_name: str | None = None,
+    benchmark_args: Mapping[str, Any] | None = None,
+    k_max: int = 50,
+    using_hindsight_target: bool = False,
+) -> DistanceEvalSet | None:
+    """Build Stage 0 ``DistanceEvalSet`` via strict 2-tier ``None``-chaining.
+
+    Tries ``benchmark_optimal`` first when a benchmark is present; if no optimal action
+    sequences exist (or no benchmark is given), falls back to deterministic fixed-seed
+    ``trajectory_upper_bound``.
+    """
+    if benchmark is not None and benchmark_name:
+        eval_set = build_benchmark_optimal_eval_set(
+            puzzle,
+            benchmark,
+            benchmark_name=benchmark_name,
+            benchmark_args=benchmark_args,
+        )
+        if eval_set is not None:
+            return eval_set
+    return build_trajectory_eval_set(
+        puzzle,
+        k_max,
+        using_hindsight_target=using_hindsight_target,
+    )
+
+
+def build_eval_config_payload(
+    *,
+    puzzle_opts: PuzzleOptions,
+    search_model: Any,
+    search_model_name: str,
+    run_label: str,
+    eval_options: EvalOptions,
+    benchmark_name: str | None = None,
+    benchmark_args: Mapping[str, Any] | None = None,
+    benchmark_meta: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Assemble the top-level ``config.json`` v2 metadata shared across benchmark and train eval."""
+    model_metadata, model_summary = _model_observability_fields(search_model)
+    payload: dict[str, Any] = {
+        "run_label": run_label,
+        "puzzle_options": puzzle_opts.model_dump(),
+        "model": {
+            "role": search_model_name,
+            "class_name": search_model.__class__.__name__,
+            "metadata": model_metadata,
+            **model_summary,
+        },
+        "eval_options": eval_options.model_dump(),
+        "benchmark": (
+            {
+                "name": benchmark_name,
+                "args": dict(benchmark_args) if benchmark_args else {},
+                **(dict(benchmark_meta) if benchmark_meta else {}),
+            }
+            if benchmark_name
+            else None
+        ),
+    }
+    return payload
+
+
+class SearchSweepEvaluator:
+    """Pure Stage 2 search sweep executor producing an immutable ``SearchSweepReport``."""
+
     def __init__(
         self,
+        *,
         puzzle: Puzzle,
         puzzle_name: str,
         search_model: Union[Heuristic, QFunction],
@@ -152,13 +129,14 @@ class EvaluationRunner:
         search_builder_fn: Callable,
         eval_options: EvalOptions,
         puzzle_opts: PuzzleOptions,
-        output_dir: Optional[Path] = None,
-        logger: Optional[BaseLogger] = None,
-        step: int = 0,
-        node_metric_label: Optional[str] = None,
-        run_label: Optional[str] = None,
-        **kwargs,
-    ):
+        node_metric_label: str | None = None,
+        run_label: str | None = None,
+        uses_pop_ratio: bool = True,
+        benchmark: Benchmark | None = None,
+        benchmark_name: str | None = None,
+        benchmark_cli_options: Mapping[str, Any] | None = None,
+        console: Console | None = None,
+    ) -> None:
         self.puzzle = puzzle
         self.puzzle_name = puzzle_name
         self.search_model = search_model
@@ -166,252 +144,41 @@ class EvaluationRunner:
         self.search_builder_fn = search_builder_fn
         self.eval_options = eval_options
         self.puzzle_opts = puzzle_opts
-        self.output_dir = output_dir
-        self.logger = logger
-        self.step = step
-        self.console = Console()
         self.node_metric_label = node_metric_label or "Nodes Generated"
-        self.kwargs = kwargs
         self.run_label = run_label or search_model_name
-        self.benchmark: Optional[Benchmark] = kwargs.get("benchmark")
-        self.benchmark_name: Optional[str] = kwargs.get("benchmark_name")
-        benchmark_cli_options = kwargs.get("benchmark_cli_options", {})
-        self.benchmark_sample_ids: Optional[Iterable] = benchmark_cli_options.get("sample_ids")
-        self.benchmark_sample_limit: Optional[int] = benchmark_cli_options.get("sample_limit")
-        self._benchmark_total_samples: Optional[int] = None
-        self._selected_benchmark_ids: Optional[list] = None
+        self.uses_pop_ratio = bool(uses_pop_ratio)
+        self.benchmark = benchmark
+        self.benchmark_name = benchmark_name
+        cli_opts = dict(benchmark_cli_options) if benchmark_cli_options else {}
+        self.benchmark_sample_ids: Iterable[Any] | None = cli_opts.get("sample_ids")
+        self.benchmark_sample_limit: int | None = cli_opts.get("sample_limit")
+        self.console = console if console is not None else Console()
 
-        self.base_run_name = (
-            self.eval_options.run_name
-            if self.eval_options.run_name
-            else f"{self.puzzle_name}_{self.run_label}_{datetime.now().strftime('%Y-%m-%d_%H-%M-%S')}"
-        )
-        self.main_run_dir = (
-            self.output_dir if self.output_dir else Path("runs") / self.base_run_name
-        )
-        self.main_run_dir.mkdir(parents=True, exist_ok=True)
-        self.log_path = self.main_run_dir / "console.log"
+        self._benchmark_total_samples: int | None = None
+        self._selected_benchmark_ids: list[Any] | None = None
+        self._sample_cache: dict[Any, BenchmarkSample] = {}
 
-    def run(self):
-        model_metadata, model_summary = _model_observability_fields(self.search_model)
+    @property
+    def benchmark_meta(self) -> dict[str, Any] | None:
+        if self.benchmark is None:
+            return None
+        return {
+            "total_available_samples": self._benchmark_total_samples,
+            "selected_sample_ids": list(self._selected_benchmark_ids or []),
+            "sample_limit": self.benchmark_sample_limit,
+        }
 
-        pop_ratios = (
-            self.eval_options.pop_ratio
-            if isinstance(self.eval_options.pop_ratio, list)
-            else [self.eval_options.pop_ratio]
-        )
-        cost_weights = (
-            self.eval_options.cost_weight
-            if isinstance(self.eval_options.cost_weight, list)
-            else [self.eval_options.cost_weight]
-        )
-        batch_sizes = (
-            self.eval_options.batch_size
-            if isinstance(self.eval_options.batch_size, list)
-            else [self.eval_options.batch_size]
-        )
+    def _get_benchmark_sample(self, sample_id: Any) -> BenchmarkSample:
+        assert self.benchmark is not None
+        if sample_id not in self._sample_cache:
+            self._sample_cache[sample_id] = self.benchmark.get_sample(sample_id, include_path=False)
+        return self._sample_cache[sample_id]
 
-        param_combinations = list(itertools.product(pop_ratios, cost_weights, batch_sizes))
-        is_sweep = len(param_combinations) > 1
-
-        eval_inputs = self._prepare_eval_inputs()
-
-        main_run_dir = self.main_run_dir
-        main_run_dir.mkdir(parents=True, exist_ok=True)
-
-        if is_sweep:
-            self.console.print(
-                f"Starting parameter sweep with {len(param_combinations)} combinations."
-                f"Results will be in [bold]{main_run_dir}[/bold]"
-            )
-
-        sub_run_dirs = []
-        for i, (pr, cw, bs) in enumerate(param_combinations):
-            run_dir = main_run_dir
-            run_name = f"pr_{pr}_cw_{cw}_bs_{bs}".replace("inf", "Infinity")
-            if is_sweep:
-                run_dir = main_run_dir / run_name
-                sub_run_dirs.append(str(run_dir))
-
-            am = ArtifactManager(run_dir, self.logger, self.step, log_namespace=run_name)
-
-            current_eval_opts = self.eval_options.copy(
-                update={"pop_ratio": pr, "cost_weight": cw, "batch_size": bs}
-            )
-
-            config = {
-                "puzzle_options": self.puzzle_opts.model_dump(),
-                self.search_model_name: self.search_model.__class__.__name__,
-                f"{self.search_model_name}_metadata": model_metadata,
-                **model_summary,
-                "eval_options": current_eval_opts.model_dump(),
-                "node_metric_label": self.node_metric_label,
-            }
-
-            if self.benchmark is not None:
-                config["benchmark"] = {
-                    "name": self.benchmark_name,
-                    "total_available_samples": self._benchmark_total_samples,
-                    "selected_sample_ids": list(self._selected_benchmark_ids or []),
-                    "sample_limit": self.benchmark_sample_limit,
-                }
-
-            if is_sweep:
-                self.console.rule(
-                    f"[bold cyan]Run {i + 1}/{len(param_combinations)}: pr={pr}, cw={cw}, bs={bs}[/bold cyan]"
-                )
-
-            config_title = f"{self.run_label.replace('_', ' ').title()} Evaluation Configuration"
-            print_config(config_title, enrich_config(config))
-
-            warmup_inputs = None
-            if eval_inputs:
-                warmup_identifier = eval_inputs[0]
-                if self.benchmark is not None:
-                    warmup_sample = self.benchmark.get_sample(warmup_identifier)
-                    warmup_inputs = (warmup_sample.solve_config, warmup_sample.state)
-                else:
-                    warmup_inputs = self.puzzle.get_inits(
-                        jax.random.PRNGKey(int(warmup_identifier))
-                    )
-            spec = SearchBuildSpec(
-                pop_ratio=pr,
-                cost_weight=cw,
-                bound_step=current_eval_opts.bound_step,
-                max_path_len=current_eval_opts.max_path_len,
-                show_compile_time=current_eval_opts.show_compile_time,
-                warmup_inputs=warmup_inputs,
-                emit_workload_signature=current_eval_opts.emit_workload_signature,
-            )
-            search_fn = self.search_builder_fn(
-                self.puzzle,
-                self.search_model,
-                bs,
-                self.eval_options.get_max_node_size(bs),
-                spec,
-            )
-
-            results = self._run_evaluation(
-                search_fn=search_fn,
-                puzzle=self.puzzle,
-                eval_inputs=eval_inputs,
-            )
-            for r in results:
-                r["pop_ratio"] = pr
-                r["cost_weight"] = cw
-                r["batch_size"] = bs
-
-            # Calculate and store heuristic metrics
-            heuristic_metrics = calculate_heuristic_metrics(results)
-            if heuristic_metrics:
-                config["heuristic_metrics"] = heuristic_metrics
-
-            if self.benchmark is not None:
-                benchmark_metrics = calculate_benchmark_metrics(results)
-                if benchmark_metrics:
-                    config["benchmark_metrics"] = benchmark_metrics
-
-                    # Log metrics to artifact manager
-                    for metric_key in (
-                        "avg_optimal_cost",
-                        "avg_path_cost",
-                        "avg_cost_gap",
-                        "avg_optimal_actions",
-                        "avg_path_actions",
-                        "avg_action_gap",
-                        "exact_optimal_path_rate",
-                    ):
-                        if metric_key in benchmark_metrics:
-                            am.log_scalar(f"benchmark/{metric_key}", benchmark_metrics[metric_key])
-
-            if current_eval_opts.emit_workload_signature:
-                sig_records = [
-                    {k: v for k, v in r.items() if str(k).startswith("xtr_")} for r in results
-                ]
-                with open(run_dir / "workload_signature.json", "w", encoding="utf-8") as f:
-                    json.dump({"records": sig_records}, f, indent=2)
-
-            am.save_config(config)
-            am.save_results(results)
-            am.save_path_states(results)
-
-            solved_df = pd.DataFrame([r for r in results if r["solved"]])
-            # Log final success rate based on results
-            total = len(results)
-            final_success_rate = (len(solved_df) / total) * 100 if total > 0 else 0.0
-            am.log_scalar("success_rate", final_success_rate)
-            if not is_sweep:
-                self.console.print(create_summary_panel(results, heuristic_metrics))
-
-            _plot_solved_distributions(solved_df=solved_df, artifact_manager=am)
-
-            if not solved_df.empty:
-                am.log_scalar("time_to_solve", solved_df["search_time_s"].mean())
-                am.log_scalar("nodes_generated", solved_df["nodes_generated"].mean())
-                am.log_scalar("path_cost", solved_df["path_cost"].mean())
-
-                has_benchmark_cost = (
-                    "benchmark_optimal_path_cost" in solved_df
-                    and solved_df["benchmark_optimal_path_cost"].notna().any()
-                )
-                has_benchmark_length = (
-                    "benchmark_optimal_action_count" in solved_df
-                    and solved_df["benchmark_optimal_action_count"].notna().any()
-                )
-                _plot_benchmark_comparison(
-                    solved_df=solved_df,
-                    has_benchmark=self.benchmark is not None
-                    and (has_benchmark_cost or has_benchmark_length),
-                    artifact_manager=am,
-                )
-
-            if heuristic_metrics:
-                am.log_scalar("heuristic_r_squared", heuristic_metrics["r_squared"])
-                am.log_scalar("heuristic_ccc", heuristic_metrics["ccc"])
-
-            file_suffix = (
-                "_optimal_path"
-                if heuristic_metrics and heuristic_metrics.get("has_optimal_path_used")
-                else ""
-            )
-
-            results_for_plot = (
-                results if current_eval_opts.plot_unsolved else [r for r in results if r["solved"]]
-            )
-
-            _plot_heuristic_panel(
-                results=results_for_plot,
-                metrics=heuristic_metrics,
-                file_suffix=file_suffix,
-                artifact_manager=am,
-            )
-            _plot_per_seed_expansion(
-                results=results_for_plot,
-                max_plots=current_eval_opts.max_expansion_plots,
-                scatter_max_points=current_eval_opts.scatter_max_points,
-                max_node_size=current_eval_opts.max_node_size,
-                artifact_manager=am,
-            )
-
-        if is_sweep:
-            self.console.rule(
-                "[bold green]Sweep Complete. Generating Comparison Report.[/bold green]"
-            )
-            comparison_generator = ComparisonGenerator(
-                run_dirs=sub_run_dirs,
-                output_dir=main_run_dir,
-                scatter_max_points=self.eval_options.scatter_max_points,
-                logger=self.logger,
-                step=self.step,
-            )
-            comparison_generator.generate_report()
-            self.console.print(f"Comparison report saved in [bold]{main_run_dir}[/bold]")
-
-    def _prepare_eval_inputs(self) -> List[int]:
+    def _prepare_eval_inputs(self) -> list[int]:
         if self.benchmark is None:
             limit = self.eval_options.num_eval
             if limit < 0:
-                raise ValueError("num_eval must be non-negative when no benchmark is provided")
+                raise ValueError("num_eval must be non-negative when no benchmark is provided.")
             return list(range(limit))
 
         available_ids = list(self.benchmark.sample_ids())
@@ -419,11 +186,8 @@ class EvaluationRunner:
             raise ValueError(f"Benchmark '{self.benchmark_name}' provided no sample ids.")
 
         self._benchmark_total_samples = len(available_ids)
-
         if self.benchmark_sample_ids is not None:
-            selected = [
-                sample_id for sample_id in self.benchmark_sample_ids if sample_id in available_ids
-            ]
+            selected = [sid for sid in self.benchmark_sample_ids if sid in available_ids]
             if not selected:
                 raise ValueError(
                     "None of the provided sample IDs were found in the benchmark dataset."
@@ -432,30 +196,59 @@ class EvaluationRunner:
             limit = self.benchmark_sample_limit
             if limit is None or limit < 0:
                 limit = self.eval_options.num_eval
-
-            if limit is None or limit < 0:
-                selected = available_ids
-            else:
-                selected = available_ids[: min(limit, len(available_ids))]
+            selected = (
+                available_ids
+                if (limit is None or limit < 0)
+                else available_ids[: min(limit, len(available_ids))]
+            )
 
         self._selected_benchmark_ids = selected
         return selected
 
-    def _evaluate_single_sample(
-        self,
-        identifier: int,
-        search_fn,
-        heuristic_model,
-        qfunction_model,
-        collect_expansion_trace: bool,
-    ) -> tuple[dict, Optional[dict]]:
-        benchmark_sample = None
+    def _resolve_sweep_grid(self) -> list[tuple[float, float, int]]:
+        pop_ratios = (
+            list(self.eval_options.pop_ratio)
+            if isinstance(self.eval_options.pop_ratio, list)
+            else [self.eval_options.pop_ratio]
+        )
+        cost_weights = (
+            list(self.eval_options.cost_weight)
+            if isinstance(self.eval_options.cost_weight, list)
+            else [self.eval_options.cost_weight]
+        )
+        batch_sizes = (
+            list(self.eval_options.batch_size)
+            if isinstance(self.eval_options.batch_size, list)
+            else [self.eval_options.batch_size]
+        )
+
+        if not self.uses_pop_ratio:
+            if len(pop_ratios) > 1 or any(not math.isinf(float(pr)) for pr in pop_ratios):
+                self.console.print(
+                    f"[yellow]Algorithm '{self.run_label}' does not use pop_ratio; "
+                    f"collapsing pop_ratio sweep to ['inf'].[/yellow]"
+                )
+            pop_ratios = [float("inf")]
+
+        return [
+            (float(pr), float(cw), int(bs))
+            for pr, cw, bs in itertools.product(pop_ratios, cost_weights, batch_sizes)
+        ]
+
+    def _evaluate_single_sample(self, identifier: Any, search_fn: Callable) -> dict[str, Any]:
+        from .search_outcome import (
+            build_evaluation_result_item,
+            measure_search,
+            normalise_search_result,
+            with_solution_path,
+        )
+
+        benchmark_sample: BenchmarkSample | None = None
         if self.benchmark is not None:
-            sample_id = identifier
-            benchmark_sample = self.benchmark.get_sample(sample_id)
+            benchmark_sample = self._get_benchmark_sample(identifier)
             solve_config = benchmark_sample.solve_config
             state = benchmark_sample.state
-            run_identifier = sample_id
+            run_identifier = identifier
         else:
             seed = int(identifier)
             solve_config, state = self.puzzle.get_inits(jax.random.PRNGKey(seed))
@@ -466,395 +259,209 @@ class EvaluationRunner:
             search_result,
             emit_workload_signature=self.eval_options.emit_workload_signature,
         )
-
         if outcome.solved:
+            # Skip path-level model inference; accuracy is computed once in Stage 1.
             outcome = with_solution_path(
                 outcome,
                 search_result,
                 puzzle=self.puzzle,
                 solve_config=solve_config,
                 initial_state=state,
-                heuristic=heuristic_model,
-                qfunction=qfunction_model,
+                heuristic=None,
+                qfunction=None,
                 benchmark=self.benchmark,
                 benchmark_sample=benchmark_sample,
             )
 
-        result_item = build_evaluation_result_item(
+        return build_evaluation_result_item(
             run_identifier=run_identifier,
             outcome=outcome,
-            node_metric_label=self.node_metric_label,
             search_time_s=search_time,
-            benchmark_sample=benchmark_sample if self.benchmark is not None else None,
-        )
-
-        deferred_payload = build_deferred_payload(
-            result_item=result_item,
-            outcome=outcome,
-            solve_config=solve_config,
-            initial_state=state,
             benchmark_sample=benchmark_sample,
         )
 
-        if collect_expansion_trace and (self.eval_options.plot_unsolved or outcome.solved):
-            attach_expansion_analysis(result_item, search_result)
-
-        return result_item, deferred_payload
-
-    def _finalize_deferred_results(
+    def _run_single_config(
         self,
-        deferred_payloads: list[dict],
-        heuristic_model,
-        qfunction_model,
-    ) -> None:
-        batched_payloads = []
-        batched_costs = []
-        batched_dists = []
-        batched_lengths = []
-        batched_path_costs = []
-        max_len = 0
-
-        verify_jobs = []
-        for idx, payload in enumerate(deferred_payloads):
-            result_item = payload["result_item"]
-            path_steps = payload.get("path_steps")
-            states = payload.get("states") or []
-            actual_actions = payload.get("actual_actions") or []
-            verification = payload.get("benchmark_verification")
-
-            if isinstance(verification, BenchmarkVerification):
-                apply_benchmark_verification(result_item, verification)
-            elif payload.get("path_action_strings") is not None:
-                result_item["path_action_strings"] = payload.get("path_action_strings")
-
-            if (
-                self.benchmark is not None
-                and states
-                and hasattr(self.benchmark, "verify_solution")
-                and verification is None
-                and result_item.get("matches_optimal_path") is None
-            ):
-                action_strings = result_item.get("path_action_strings")
-                if action_strings is None and path_steps and actual_actions:
-                    action_strings = build_benchmark_action_strings(
-                        puzzle=self.puzzle,
-                        actual_actions=actual_actions,
-                    )
-                    if action_strings is not None:
-                        result_item["path_action_strings"] = action_strings
-                verify_jobs.append(
-                    (
-                        idx,
-                        payload.get("benchmark_sample"),
-                        states,
-                        action_strings,
-                    )
-                )
-
-        for payload in deferred_payloads:
-            result_item = payload["result_item"]
-            path_steps = payload.get("path_steps")
-            states = payload.get("states") or []
-            if path_steps and states and not result_item.get("path_analysis"):
-                # build_deferred_payload always sets path_costs/dists/len alongside path_steps.
-                costs = payload["path_costs"]
-                dists = payload["path_dists"]
-                length = payload["path_len"]
-                if length == 0:
-                    continue
-                payload["_batch_index"] = len(batched_payloads)
-                batched_payloads.append(payload)
-                batched_costs.append(costs)
-                batched_dists.append(dists)
-                batched_lengths.append(length)
-                batched_path_costs.append(float(costs[-1]))
-                if length > max_len:
-                    max_len = length
-
-        verify_results = {}
-        if verify_jobs:
-            max_workers = min(32, len(verify_jobs), max(1, os.cpu_count() or 1))
-            with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
-                future_map = {
-                    executor.submit(
-                        verify_benchmark_path,
-                        benchmark=self.benchmark,
-                        puzzle=self.puzzle,
-                        benchmark_sample=sample,
-                        states=states,
-                        actual_actions=None,
-                        path_action_strings=actions,
-                    ): idx
-                    for idx, sample, states, actions in verify_jobs
-                }
-                for future in concurrent.futures.as_completed(future_map):
-                    idx = future_map[future]
-                    try:
-                        verify_results[idx] = future.result()
-                    except Exception as exc:  # noqa: BLE001
-                        verify_results[idx] = benchmark_verification_from_exception(exc)
-
-        batched_actual = None
-        batched_estimated = None
-        batched_valid = None
-        padded_costs = None
-        padded_dists = None
-        if batched_payloads:
-            padded_costs = np.full((len(batched_payloads), max_len), 0.0, dtype=np.float32)
-            padded_dists = np.full((len(batched_payloads), max_len), np.inf, dtype=np.float32)
-            for i, (costs, dists, length) in enumerate(
-                zip(batched_costs, batched_dists, batched_lengths)
-            ):
-                padded_costs[i, :length] = np.asarray(costs, dtype=np.float32)
-                padded_dists[i, :length] = np.asarray(dists, dtype=np.float32)
-                if length < max_len:
-                    padded_costs[i, length:] = padded_costs[i, length - 1]
-
-        finalize_bar = trange(
-            len(deferred_payloads),
-            desc="Finalizing Results",
-        )
-        for idx in finalize_bar:
-            payload = deferred_payloads[idx]
-            result_item = payload["result_item"]
-            path_steps = payload.get("path_steps")
-            states = payload.get("states") or []
-            actual_actions = payload.get("actual_actions") or []
-            benchmark_sample = payload.get("benchmark_sample")
-            solve_config = payload.get("solve_config")
-            initial_state = payload.get("initial_state")
-
-            if path_steps and states and not result_item.get("path_analysis"):
-                batch_index = payload.get("_batch_index")
-                if batched_actual is None and batched_payloads:
-                    actual_arr, estimated_arr, valid_mask = _bulk_actual_estimated_batch(
-                        jnp.asarray(padded_costs),
-                        jnp.asarray(padded_dists),
-                        jnp.asarray(batched_path_costs, dtype=jnp.float32),
-                    )
-                    batched_actual = np.asarray(actual_arr)
-                    batched_estimated = np.asarray(estimated_arr)
-                    batched_valid = np.asarray(valid_mask)
-
-                assert batched_actual is not None
-                assert batched_estimated is not None
-                assert batched_valid is not None
-                length = batched_lengths[batch_index]
-                actual_np = batched_actual[batch_index, :length]
-                estimated_np = batched_estimated[batch_index, :length]
-                valid_np = batched_valid[batch_index, :length]
-                actual_dists = [float(v) for v in actual_np[valid_np]]
-                estimated_dists = [float(v) for v in estimated_np[valid_np]]
-
-                result_item["path_analysis"] = {
-                    "actual": actual_dists,
-                    "estimated": estimated_dists,
-                    "states": payload.get("states_concat") or xnp.concatenate(states),
-                    "actions": actual_actions,
-                }
-
-            if result_item.get("matches_optimal_path") is None:
-                if (
-                    payload.get("verify_result") is not None
-                    or payload.get("verify_error") is not None
-                ):
-                    result_item["matches_optimal_path"] = payload.get("verify_result")
-                    if payload.get("verify_error") is not None:
-                        result_item["benchmark_verification_error"] = payload.get("verify_error")
-                else:
-                    verify_result = verify_results.get(idx)
-                    if isinstance(verify_result, BenchmarkVerification):
-                        apply_benchmark_verification(result_item, verify_result)
-
-            if self.benchmark is not None and solve_config is not None:
-                optimal_sequence = result_item.get("benchmark_optimal_action_sequence")
-                if optimal_sequence is None and benchmark_sample is not None:
-                    optimal_sequence = getattr(benchmark_sample, "optimal_action_sequence", None)
-
-                optimal_path = None
-                if benchmark_sample is not None:
-                    optimal_path = getattr(benchmark_sample, "optimal_path", None)
-
-                if optimal_sequence or optimal_path:
-                    optimal_analysis = extract_heuristic_accuracy_data(
-                        puzzle=self.puzzle,
-                        solve_config=solve_config,
-                        initial_state=initial_state,
-                        action_sequence=optimal_sequence,
-                        path_states=optimal_path,
-                        heuristic_model=heuristic_model,
-                        qfunction_model=qfunction_model,
-                    )
-                    if optimal_analysis:
-                        result_item["path_analysis"] = optimal_analysis
-                        result_item["used_optimal_path_for_analysis"] = True
-
-    def _run_evaluation(
-        self,
-        search_fn,
-        puzzle: Puzzle,
-        eval_inputs: List[int],
-    ) -> list[dict]:
+        *,
+        search_fn: Callable,
+        eval_inputs: list[Any],
+    ) -> tuple[list[dict[str, Any]], bool]:
         num_puzzles = len(eval_inputs)
-        results = []
-        deferred_payloads = []
+        results: list[dict[str, Any]] = []
+        early_stopped = False
 
-        # An expansion trace costs O(expanded nodes) host memory per sample and
-        # only the first `max_expansion_plots` plotted samples ever consume one
-        # (see _plot_per_seed_expansion); retaining one for every sample OOMs
-        # long benchmark runs, so collection stops once the budget is spent.
-        expansion_trace_budget = self.eval_options.max_expansion_plots
-
-        pbar = trange(
-            num_puzzles,
-            desc="Running Evaluations",
-        )
-
-        heuristic_model = self.search_model if isinstance(self.search_model, Heuristic) else None
-        qfunction_model = self.search_model if isinstance(self.search_model, QFunction) else None
-
-        for i in pbar:
-            identifier = eval_inputs[i]
-
-            result_item, deferred_payload = self._evaluate_single_sample(
-                identifier=identifier,
-                search_fn=search_fn,
-                heuristic_model=heuristic_model,
-                qfunction_model=qfunction_model,
-                collect_expansion_trace=expansion_trace_budget > 0,
-            )
-            if result_item["expansion_analysis"] is not None:
-                expansion_trace_budget -= 1
-
+        pbar = trange(num_puzzles, desc="Running Evaluations")
+        for idx in pbar:
+            result_item = self._evaluate_single_sample(eval_inputs[idx], search_fn)
             results.append(result_item)
-            if deferred_payload is not None:
-                deferred_payloads.append(deferred_payload)
 
             solved_results = [r for r in results if r["solved"]]
             num_solved = len(solved_results)
-            total_completed = i + 1
-            success_rate = (num_solved / total_completed) * 100
+            total_completed = idx + 1
+            success_rate = (num_solved / total_completed) * 100.0
 
-            optimal_reference_results = [
-                r for r in solved_results if r.get("matches_optimal_path") is not None
-            ]
-            optimal_hits = [r for r in optimal_reference_results if r["matches_optimal_path"]]
-            optimal_rate = (
-                (len(optimal_hits) / len(optimal_reference_results)) * 100
-                if optimal_reference_results
-                else None
+            has_opt = any(
+                r["matches_optimal_path"] is not None
+                or r["benchmark_optimal_path_cost"] is not None
+                for r in results
             )
-
-            success_key = (
-                "Success Rate/Optimal Rate" if optimal_rate is not None else "Success Rate"
-            )
-            if optimal_rate is not None:
-                rate_label = f"{success_rate:.2f}%/{optimal_rate:.2f}%"
+            if has_opt:
+                opt_hits = sum(1 for r in results if r["is_optimal"])
+                opt_rate = (opt_hits / total_completed) * 100.0
+                pbar_desc: dict[str, Any] = {"Solve/Opt": f"{success_rate:.1f}%/{opt_rate:.1f}%"}
             else:
-                rate_label = f"{success_rate:.2f}%"
+                pbar_desc = {"Solve": f"{success_rate:.1f}%"}
 
-            pbar_desc_dict = {success_key: rate_label}
             if num_solved > 0:
                 avg_time = sum(r["search_time_s"] for r in solved_results) / num_solved
                 avg_nodes = sum(r["nodes_generated"] for r in solved_results) / num_solved
-                path_costs = [
-                    r["path_cost"] for r in solved_results if r.get("path_cost") is not None
-                ]
-                avg_path_cost = None
+                path_costs = [r["path_cost"] for r in solved_results if r["path_cost"] is not None]
+                pbar_desc["Avg Time"] = f"{avg_time:.2f}s"
+                pbar_desc[f"Avg {self.node_metric_label}"] = human_format(avg_nodes)
                 if path_costs:
-                    avg_path_cost = sum(path_costs) / len(path_costs)
-                pbar_desc_dict.update(
-                    {
-                        "Avg Time (Solved)": f"{avg_time:.2f}s",
-                        f"Avg {self.node_metric_label} (Solved)": f"{human_format(avg_nodes)}",
-                    }
-                )
-                solved_with_optimal_cost = [
-                    r
-                    for r in solved_results
-                    if r.get("benchmark_has_optimal_action_sequence")
-                    and r.get("benchmark_optimal_path_cost") is not None
-                    and r.get("path_cost") is not None
-                ]
-                optimal_costs = [r["benchmark_optimal_path_cost"] for r in solved_with_optimal_cost]
-                has_optimal_cost_info = bool(solved_with_optimal_cost)
-                cost_key = "Avg Cost/Optimal Cost" if has_optimal_cost_info else "Avg Cost"
-                if avg_path_cost is not None:
-                    cost_label = f"{avg_path_cost:.2f}"
-                    if has_optimal_cost_info:
-                        avg_optimal_cost = sum(optimal_costs) / len(optimal_costs)
-                        delta = avg_path_cost - avg_optimal_cost
-                        cost_label = f"{avg_path_cost:.2f}/{avg_optimal_cost:.2f} ({delta:+.2f})"
-                    pbar_desc_dict[cost_key] = cost_label
-            pbar.set_description("Evaluating", desc_dict=pbar_desc_dict)
+                    avg_cost = sum(path_costs) / len(path_costs)
+                    cost_gaps = [r["cost_gap"] for r in solved_results if r["cost_gap"] is not None]
+                    if cost_gaps:
+                        avg_gap = sum(cost_gaps) / len(cost_gaps)
+                        pbar_desc["Cost (Gap)"] = f"{avg_cost:.2f} ({avg_gap:+.2f})"
+                    else:
+                        pbar_desc["Cost"] = f"{avg_cost:.2f}"
+            pbar.set_description("Evaluating", desc_dict=pbar_desc)
 
-            # Early stopping logic
             if (
                 self.eval_options.use_early_stopping
-                and (i + 1) >= self.eval_options.early_stop_patience
+                and total_completed >= self.eval_options.early_stop_patience
+                and (num_solved / total_completed) < self.eval_options.early_stop_threshold
             ):
-                current_success_rate = num_solved / (i + 1)
-                if current_success_rate < self.eval_options.early_stop_threshold:
-                    self.console.print(
-                        f"[bold yellow]Early stopping triggered![/bold yellow] "
-                        f"Success rate ({current_success_rate:.2%}) below threshold "
-                        f"({self.eval_options.early_stop_threshold:.2%}) after {i + 1} samples."
-                    )
-                    break
+                early_stopped = True
+                self.console.print(
+                    f"[bold yellow]Early stopping triggered![/bold yellow] "
+                    f"Success rate ({num_solved / total_completed:.2%}) below threshold "
+                    f"({self.eval_options.early_stop_threshold:.2%}) after {total_completed} samples."
+                )
+                break
 
-        if deferred_payloads:
-            self._finalize_deferred_results(
-                deferred_payloads,
-                heuristic_model=heuristic_model,
-                qfunction_model=qfunction_model,
+        return results, early_stopped
+
+    def run(self) -> SearchSweepReport:
+        """Execute all sweep configurations and return a structured ``SearchSweepReport``."""
+        param_combinations = self._resolve_sweep_grid()
+        eval_inputs = self._prepare_eval_inputs()
+        is_sweep = len(param_combinations) > 1
+
+        if is_sweep:
+            self.console.print(
+                f"Starting parameter sweep with {len(param_combinations)} configurations "
+                f"({len(eval_inputs)} samples each)."
             )
 
-        return results
+        warmup_inputs = None
+        if eval_inputs:
+            warmup_id = eval_inputs[0]
+            if self.benchmark is not None:
+                warmup_sample = self._get_benchmark_sample(warmup_id)
+                warmup_inputs = (warmup_sample.solve_config, warmup_sample.state)
+            else:
+                warmup_inputs = self.puzzle.get_inits(jax.random.PRNGKey(int(warmup_id)))
 
+        all_rows: list[dict[str, Any]] = []
+        raw_summaries: list[tuple[str, float, float, int, bool, bool, list[dict[str, Any]]]] = []
+        configs_meta: list[dict[str, Any]] = []
 
-def run_evaluation_sweep(
-    puzzle: Puzzle,
-    puzzle_name: str,
-    search_model: Union[Heuristic, QFunction],
-    search_model_name: str,
-    search_builder_fn: Callable,
-    eval_options: EvalOptions,
-    puzzle_opts: PuzzleOptions,
-    run_label: Optional[str] = None,
-    output_dir: Optional[Path] = None,
-    logger: Optional[BaseLogger] = None,
-    step: int = 0,
-    **kwargs,
-):
-    runner = EvaluationRunner(
-        puzzle=puzzle,
-        puzzle_name=puzzle_name,
-        search_model=search_model,
-        search_model_name=search_model_name,
-        run_label=run_label,
-        search_builder_fn=search_builder_fn,
-        eval_options=eval_options,
-        puzzle_opts=puzzle_opts,
-        output_dir=output_dir,
-        logger=logger,
-        step=step,
-        **kwargs,
-    )
+        for idx, (pr, cw, bs) in enumerate(param_combinations):
+            config_id = format_config_id(pr, cw, bs)
+            is_rep = idx == 0
+            if is_sweep:
+                pr_label = "inf" if math.isinf(pr) else f"{pr:g}"
+                self.console.rule(
+                    f"[bold cyan]Run {idx + 1}/{len(param_combinations)}: "
+                    f"pr={pr_label}, cw={cw:g}, bs={bs}[/bold cyan]"
+                )
 
-    with tee_console(runner.log_path):
-        config_title_label = run_label if run_label else search_model_name
-        config_title = f"{config_title_label.replace('_', ' ').title()} Evaluation Configuration"
-        model_metadata, model_summary = _model_observability_fields(search_model)
-        print_config(
-            config_title,
-            enrich_config(
+            spec = SearchBuildSpec(
+                pop_ratio=pr,
+                cost_weight=cw,
+                bound_step=self.eval_options.bound_step,
+                max_path_len=self.eval_options.max_path_len,
+                show_compile_time=self.eval_options.show_compile_time,
+                warmup_inputs=warmup_inputs,
+                emit_workload_signature=self.eval_options.emit_workload_signature,
+            )
+            search_fn = self.search_builder_fn(
+                self.puzzle,
+                self.search_model,
+                bs,
+                self.eval_options.get_max_node_size(bs),
+                spec,
+            )
+            cfg_rows, early_stopped = self._run_single_config(
+                search_fn=search_fn, eval_inputs=eval_inputs
+            )
+            for row in cfg_rows:
+                row["config_id"] = config_id
+                row["pop_ratio"] = pr
+                row["cost_weight"] = cw
+                row["batch_size"] = bs
+            all_rows.extend(cfg_rows)
+            raw_summaries.append((config_id, pr, cw, bs, is_rep, early_stopped, cfg_rows))
+            configs_meta.append(
                 {
-                    "puzzle_options": puzzle_opts.model_dump(),
-                    search_model_name: search_model.__class__.__name__,
-                    f"{search_model_name}_metadata": model_metadata,
-                    **model_summary,
-                    "eval_options": eval_options.model_dump(),
+                    "config_id": config_id,
+                    "is_representative": is_rep,
+                    "pop_ratio": pr,
+                    "cost_weight": cw,
+                    "batch_size": bs,
                 }
-            ),
+            )
+
+        has_benchmark_optimal = any(
+            row["matches_optimal_path"] is not None
+            or row["benchmark_optimal_path_cost"] is not None
+            for row in all_rows
         )
-        runner.run()
+        has_benchmark_optimal_cost = any(
+            row["benchmark_optimal_path_cost"] is not None for row in all_rows
+        )
+
+        config_summaries: list[SearchConfigSummary] = []
+        summary_rows: list[dict[str, Any]] = []
+        for config_id, pr, cw, bs, is_rep, early_stopped, cfg_rows in raw_summaries:
+            cfg_df = pd.DataFrame(cfg_rows)
+            summary = summarize_search_config(
+                cfg_df,
+                config_id=config_id,
+                pop_ratio=pr,
+                cost_weight=cw,
+                batch_size=bs,
+                is_representative=is_rep,
+                n_requested=len(eval_inputs),
+                early_stopped=early_stopped,
+                has_benchmark_optimal=has_benchmark_optimal,
+                has_benchmark_optimal_cost=has_benchmark_optimal_cost,
+            )
+            config_summaries.append(summary)
+            summary_rows.append(
+                summary.to_row_dict(
+                    include_optimal=has_benchmark_optimal,
+                    include_cost_gap=has_benchmark_optimal_cost,
+                )
+            )
+
+        summary_df = pd.DataFrame(summary_rows)
+        results_df = pd.DataFrame(all_rows)
+        rep_summary = config_summaries[0]
+        rep_config = configs_meta[0]
+
+        if is_sweep:
+            self.console.rule("[bold green]Sweep Complete[/bold green]")
+
+        return SearchSweepReport(
+            summary_df=summary_df,
+            results_df=results_df,
+            representative_summary=rep_summary,
+            representative_config=rep_config,
+            configs=configs_meta,
+            node_metric_label=self.node_metric_label,
+            has_benchmark_optimal=has_benchmark_optimal,
+            has_benchmark_optimal_cost=has_benchmark_optimal_cost,
+        )

@@ -1,141 +1,142 @@
-from typing import Dict, Optional
+"""Rich console summary panels aligned 1:1 with Eval CSVs and remote scalar metrics."""
 
-import numpy as np
+from __future__ import annotations
+
+import math
+from typing import Any
+
 import pandas as pd
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
 from helpers.formatting import human_format
+from helpers.metrics import AccuracyReport
 
 
-def create_summary_panel(results: list[dict], metrics: Optional[Dict[str, float]] = None) -> Panel:
-    """Creates a rich Panel with a summary of evaluation results."""
-    summary_table = Table(
-        title="[bold cyan]Evaluation Summary[/bold cyan]",
+def _fmt_float(val: Any, fmt: str = ".3f", suffix: str = "") -> str:
+    if val is None or pd.isna(val):
+        return "N/A"
+    fval = float(val)
+    if not math.isfinite(fval):
+        return "N/A"
+    return f"{fval:{fmt}}{suffix}"
+
+
+def _fmt_ratio_pct(val: Any) -> str:
+    if val is None or pd.isna(val):
+        return "N/A"
+    fval = float(val)
+    if not math.isfinite(fval):
+        return "N/A"
+    return f"{fval * 100.0:.1f}%"
+
+
+def _fmt_nodes(val: Any) -> str:
+    if val is None or pd.isna(val):
+        return "N/A"
+    fval = float(val)
+    if not math.isfinite(fval):
+        return "N/A"
+    return human_format(fval)
+
+
+def create_accuracy_panel(accuracy_report: AccuracyReport) -> Panel:
+    """Create a compact Rich panel summarizing Stage 1 model accuracy metrics."""
+    meta = accuracy_report.eval_set_meta
+    table = Table(
+        title=(
+            f"[bold cyan]Model Accuracy ({accuracy_report.estimator_label} | "
+            f"{meta.get('source_tier', 'unknown')}, "
+            f"n={meta.get('num_states', len(accuracy_report.y_true))})[/bold cyan]"
+        ),
         show_header=True,
         header_style="bold magenta",
     )
-    summary_table.add_column("Metric", style="dim", width=30)
-    summary_table.add_column("Value", justify="right")
+    table.add_column("Metric", style="dim", no_wrap=True)
+    table.add_column("Value", justify="right", no_wrap=True)
 
-    num_puzzles = len(results)
-    solved_results = [r for r in results if r["solved"]]
-    num_solved = len(solved_results)
-    success_rate = (num_solved / num_puzzles) * 100 if num_puzzles > 0 else 0
-
-    summary_table.add_row("Puzzles Attempted", str(num_puzzles))
-    summary_table.add_row("Success Rate", f"{success_rate:.2f}% ({num_solved}/{num_puzzles})")
-
-    solved_with_opt_ref = [
-        r
-        for r in solved_results
-        if r.get("benchmark_optimal_path_cost") is not None and r.get("path_cost") is not None
-    ]
-    optimal_matches = [
-        r
-        for r in solved_with_opt_ref
-        if abs(r["path_cost"] - r["benchmark_optimal_path_cost"]) < 1e-6
-    ]
-    if solved_with_opt_ref:
-        denom = len(solved_with_opt_ref)
-        optimal_rate = (len(optimal_matches) / denom) * 100 if denom > 0 else 0.0
-        summary_table.add_row(
-            "Optimal Rate",
-            f"{optimal_rate:.2f}% ({len(optimal_matches)}/{denom})",
-        )
-
-    if metrics:
-        r_squared = metrics.get("r_squared")
-        ccc = metrics.get("ccc")
-        if r_squared is not None:
-            summary_table.add_row("Heuristic R-squared (R²)", f"{r_squared:.3f}")
-        if ccc is not None:
-            summary_table.add_row("Heuristic CCC (ρc)", f"{ccc:.3f}")
-
-    if solved_results:
-        solved_times = [r["search_time_s"] for r in solved_results]
-        solved_nodes = [r["nodes_generated"] for r in solved_results]
-        solved_paths = [r["path_cost"] for r in solved_results]
-
-        summary_table.add_row("Avg. Search Time (Solved)", f"{np.mean(solved_times):.3f} s")
-        summary_table.add_row(
-            "Avg. Generated Nodes (Solved)",
-            human_format(np.mean(solved_nodes)),
-        )
-        summary_table.add_row("Avg. Path Cost", f"{np.mean(solved_paths):.2f}")
-
-        optimal_costs = [r.get("benchmark_optimal_path_cost") for r in solved_with_opt_ref]
-        optimal_costs = [c for c in optimal_costs if c is not None]
-        if optimal_costs:
-            mean_opt_cost = np.mean(optimal_costs)
-            summary_table.add_row("Avg. Optimal Cost", f"{float(mean_opt_cost):.2f}")
-            cost_gaps = [
-                r["path_cost"] - r["benchmark_optimal_path_cost"] for r in solved_with_opt_ref
-            ]
-            if cost_gaps:
-                mean_gap = np.mean(cost_gaps)
-                summary_table.add_row("Avg. Cost Gap", f"{float(mean_gap):+.2f}")
-
-        # Length statistics are redundant with cost metrics for unit-cost puzzles,
-        # so they are omitted from the summary table.
-    else:
-        summary_table.add_row("Avg. Search Time (Solved)", "N/A")
-        summary_table.add_row("Avg. Generated Nodes (Solved)", "N/A")
-        summary_table.add_row("Avg. Path Cost", "N/A")
-
-    return Panel(summary_table, border_style="green", expand=False)
+    metrics = accuracy_report.metrics
+    table.add_row("MAE", _fmt_float(metrics.get("mae"), ".3f"))
+    table.add_row("Bias", _fmt_float(metrics.get("bias"), "+.3f"))
+    table.add_row("Overest Rate", _fmt_ratio_pct(metrics.get("overest_rate")))
+    table.add_row("Overest P95", _fmt_float(metrics.get("overest_p95"), ".3f"))
+    table.add_row("Spearman rho", _fmt_float(metrics.get("spearman"), ".3f"))
+    if "consistency_violation" in metrics:
+        table.add_row("Consistency Viol.", _fmt_float(metrics["consistency_violation"], ".3f"))
+    if "q_action_regret" in metrics:
+        table.add_row("Q Action Regret", _fmt_float(metrics["q_action_regret"], ".3f"))
+    return Panel(table, border_style="green", expand=False)
 
 
-def create_comparison_summary_panel(combined_df: pd.DataFrame) -> Panel:
-    """Creates a rich Panel with a summary of comparison results."""
-    summary_table = Table(
-        title="[bold cyan]Evaluation Comparison Summary[/bold cyan]",
+def create_search_summary_table(
+    summary_df: pd.DataFrame,
+    *,
+    node_metric_label: str = "Nodes Generated",
+    is_compare: bool = False,
+) -> Panel:
+    """Create a compact Rich panel aligned 1:1 with ``summary.csv`` and ``Eval/search/*``."""
+    title = (
+        "[bold cyan]Evaluation Comparison Summary[/bold cyan]"
+        if is_compare
+        else "[bold cyan]Search Sweep Summary[/bold cyan]"
+    )
+    has_opt = "optimal_rate" in summary_df.columns and summary_df["optimal_rate"].notna().any()
+    has_gap = "cost_gap" in summary_df.columns and summary_df["cost_gap"].notna().any()
+    has_acc = is_compare and "accuracy_mae" in summary_df.columns
+    compact = is_compare or has_gap
+
+    table = Table(
+        title=title,
         show_header=True,
         header_style="bold magenta",
+        padding=(0, 0) if compact else (0, 1),
     )
-    summary_table.add_column("Run (Config Differences)", style="dim", width=30)
-    summary_table.add_column("Success Rate", justify="right")
-    summary_table.add_column("Avg. Search Time (Solved)", justify="right")
-    summary_table.add_column("Avg. Generated Nodes (Solved)", justify="right")
-    summary_table.add_column("Avg. Path Cost", justify="right")
-    summary_table.add_column("R²", justify="right")
-    summary_table.add_column("CCC", justify="right")
 
-    for label, group in combined_df.groupby("run_label"):
-        num_puzzles = len(group)
-        solved_group = group[group["solved"]]
-        num_solved = len(solved_group)
-        success_rate = (num_solved / num_puzzles) * 100 if num_puzzles > 0 else 0
+    short_node_hdr = "Slots" if "Slot" in node_metric_label else "Nodes"
+    time_hdr = "Time"
+    if is_compare and "run_id" in summary_df.columns:
+        table.add_column("Run", style="cyan", min_width=8, overflow="fold")
+    table.add_column(
+        "Config",
+        style="dim",
+        min_width=10 if is_compare else 16,
+        no_wrap=not compact,
+        overflow="fold",
+    )
+    table.add_column("Solve", justify="right", no_wrap=not is_compare)
+    if has_opt:
+        table.add_column("Opt", justify="right", no_wrap=True)
+    table.add_column(short_node_hdr, justify="right", no_wrap=True)
+    table.add_column(time_hdr, justify="right", no_wrap=True)
+    table.add_column("Cost", justify="right", no_wrap=True)
+    if has_gap:
+        table.add_column("Gap", justify="right", no_wrap=True)
+    if has_acc:
+        table.add_column("MAE", justify="right", no_wrap=True)
+        table.add_column("Bias", justify="right", no_wrap=True)
 
-        # Heuristic metrics are stored per-run, not per-row. We need to get them from the config.
-        # This requires a bit of a workaround since the config isn't directly passed here.
-        # We assume the comparison report generation step will add these to the dataframe.
-        r_squared = None
-        if "heuristic_metrics.r_squared" in group.columns:
-            r_squared = group["heuristic_metrics.r_squared"].iloc[0]
-        ccc = None
-        if "heuristic_metrics.ccc" in group.columns:
-            ccc = group["heuristic_metrics.ccc"].iloc[0]
+    for _, row in summary_df.iterrows():
+        cells: list[str] = []
+        if is_compare and "run_id" in summary_df.columns:
+            cells.append(escape(str(row["run_id"])))
+        cfg_label = escape(str(row["config_id"]))
+        if bool(row.get("is_representative", False)) and not is_compare:
+            cfg_label = f"* {cfg_label}"
+        cells.append(cfg_label)
+        n_solved = int(row["n_solved"]) if pd.notna(row.get("n_solved")) else 0
+        n_att = int(row["n_attempted"]) if pd.notna(row.get("n_attempted")) else 0
+        cells.append(f"{_fmt_ratio_pct(row.get('success_rate'))} ({n_solved}/{n_att})")
+        if has_opt:
+            cells.append(_fmt_ratio_pct(row.get("optimal_rate")))
+        cells.append(_fmt_nodes(row.get("nodes_median")))
+        cells.append(_fmt_float(row.get("time_s_median"), ".2f", "s"))
+        cells.append(_fmt_float(row.get("path_cost"), ".2f"))
+        if has_gap:
+            cells.append(_fmt_float(row.get("cost_gap"), "+.2f"))
+        if has_acc:
+            cells.append(_fmt_float(row.get("accuracy_mae"), ".3f"))
+            cells.append(_fmt_float(row.get("accuracy_bias"), "+.3f"))
+        table.add_row(*cells)
 
-        r_squared_str = f"{r_squared:.3f}" if pd.notna(r_squared) else "N/A"
-        ccc_str = f"{ccc:.3f}" if pd.notna(ccc) else "N/A"
-
-        if not solved_group.empty:
-            avg_time_str = f"{solved_group['search_time_s'].mean():.3f} s"
-            avg_nodes_str = human_format(solved_group["nodes_generated"].mean())
-            avg_path_cost_str = f"{solved_group['path_cost'].mean():.2f}"
-        else:
-            avg_time_str = "N/A"
-            avg_nodes_str = "N/A"
-            avg_path_cost_str = "N/A"
-
-        summary_table.add_row(
-            label,
-            f"{success_rate:.2f}% ({num_solved}/{num_puzzles})",
-            avg_time_str,
-            avg_nodes_str,
-            avg_path_cost_str,
-            r_squared_str,
-            ccc_str,
-        )
-    return Panel(summary_table, border_style="green", expand=False)
+    return Panel(table, border_style="green", expand=False)
