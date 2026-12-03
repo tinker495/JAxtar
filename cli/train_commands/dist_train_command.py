@@ -8,11 +8,14 @@ import numpy as np
 from puxle import Puzzle
 from puxle.benchmark import Benchmark
 
+from cli.evaluation_runner import build_stage0_eval_set
 from config.pydantic_models import DistTrainOptions, PuzzleOptions
 from helpers.config_printer import print_config
-from helpers.eval_set import load_or_build_eval_set
+from helpers.eval_accuracy import ModelAccuracyEvaluator
+from helpers.eval_reporter import EvalReporter
 from helpers.jax_compile import compile_with_example
 from helpers.logger import create_logger
+from helpers.metrics import AccuracyReport
 from helpers.rich_progress import trange
 from heuristic.neuralheuristic.neuralheuristic_base import NeuralHeuristic
 from heuristic.neuralheuristic.target_dataset_builder import (
@@ -28,7 +31,7 @@ from train_util.train_state import hard_update_target, soft_update_target
 
 from ..config_utils import enrich_config
 from .train_session import (
-    build_lightweight_mae_evaluator,
+    TrainingEvalContext,
     finalize_training,
     init_train_key,
     resolve_eval_context,
@@ -38,21 +41,6 @@ from .train_session import (
 
 # Compile the host-side diagnostic without changing the training graph.
 target_online_gap = jax.jit(_target_online_gap)
-
-_EVAL_MAE_SCALAR_KEYS: tuple[str, ...] = (
-    "mae",
-    "rmse",
-    "bias",
-    "overestimation_rate",
-    "r_squared",
-    "ccc",
-    "near_mae",
-    "near_bias",
-    "mid_mae",
-    "mid_bias",
-    "far_mae",
-    "far_bias",
-)
 
 
 def _should_update_hard_target(
@@ -158,6 +146,7 @@ def _run_distance_training(
     dataset_extra_kwargs: dict[str, Any] | None = None,
     **kwargs,
 ):
+    del kwargs
     eval_options = train_options.eval_options
     eval_puzzle, eval_puzzle_name, eval_puzzle_opts, eval_kwargs = resolve_eval_context(
         puzzle, puzzle_name, puzzle_opts, puzzle_bundle
@@ -192,22 +181,22 @@ def _run_distance_training(
         blueprint_label = runtime_meta.get("blueprint_source") or "blueprint"
         print(f"Fresh training from blueprint: {blueprint_label}")
 
+    need_eval_set = train_options.accuracy_eval_count > 0 or (
+        train_options.eval_count > 0 and eval_options.num_eval != 0
+    )
     eval_set = None
-    if train_options.mae_eval_count > 0:
-        # Freeze the evaluation snapshot once at run startup so mid-run cache updates
-        # from Comparison sweeps never shift the EvalMAE baseline mid-curve.
+    if need_eval_set:
         raw_benchmark = eval_kwargs.get("benchmark")
         raw_benchmark_name = eval_kwargs.get("benchmark_name")
-        eval_set = load_or_build_eval_set(
+        raw_benchmark_args = eval_kwargs.get("benchmark_args")
+        eval_set = build_stage0_eval_set(
             eval_puzzle,
             benchmark=raw_benchmark if isinstance(raw_benchmark, Benchmark) else None,
             benchmark_name=raw_benchmark_name if isinstance(raw_benchmark_name, str) else None,
+            benchmark_args=raw_benchmark_args if isinstance(raw_benchmark_args, dict) else None,
+            k_max=k_max,
+            using_hindsight_target=train_options.using_hindsight_target,
         )
-        if eval_set is None:
-            print(
-                f"EvalMAE skipped: no cached eval set for '{eval_puzzle_name}' yet "
-                "(will seed after first evaluation sweep)."
-            )
 
     derived_parameters: dict[str, Any] = {
         "training_loop_iterations": steps,
@@ -233,6 +222,7 @@ def _run_distance_training(
     }
     print_config(config_title, enrich_config(config))
     logger = create_logger(train_options.logger, f"{puzzle_name}-{logger_suffix}", config)
+    reporter = EvalReporter(logger)
     key = init_train_key(train_options)
     key, _ = jax.random.split(key)
 
@@ -261,7 +251,6 @@ def _run_distance_training(
 
     diffusion_warmup_steps = 0
     if train_options.label == "warmup_td":
-        # max(1, ...) keeps a warmup phase even in tiny smoke runs
         diffusion_warmup_steps = max(1, int(steps * train_options.warmup_ratio))
 
     dataset_kwargs = {
@@ -290,22 +279,25 @@ def _run_distance_training(
     dataset_key, train_key = jax.random.split(jax.random.PRNGKey(0))
     compile_with_example(train_fn, train_key, get_datasets(state, dataset_key, 0), state)
 
-    eval_interval = steps
-    if train_options.eval_count > 0:
-        eval_interval = max(1, steps // train_options.eval_count)
+    eval_interval = (
+        max(1, steps // train_options.eval_count) if train_options.eval_count > 0 else steps
+    )
+    accuracy_eval_interval = (
+        max(1, steps // train_options.accuracy_eval_count)
+        if train_options.accuracy_eval_count > 0
+        else steps
+    )
 
-    mae_evaluator = None
-    mae_eval_interval = steps
-    if eval_set is not None and train_options.mae_eval_count > 0 and steps > 0:
-        mae_evaluator = build_lightweight_mae_evaluator(
+    accuracy_evaluator: ModelAccuracyEvaluator | None = None
+    if eval_set is not None:
+        accuracy_evaluator = ModelAccuracyEvaluator(
             search_model,
             eval_set,
             batch_size=train_options.train_minibatch_size,
         )
-        mae_eval_interval = max(1, steps // train_options.mae_eval_count)
 
     pbar = trange(steps)
-    eval_ctx = dict(
+    eval_ctx = TrainingEvalContext(
         train_options=train_options,
         search_model=search_model,
         search_model_name=search_model_name,
@@ -313,7 +305,8 @@ def _run_distance_training(
         eval_puzzle_name=eval_puzzle_name,
         eval_puzzle_opts=eval_puzzle_opts,
         eval_kwargs=eval_kwargs,
-        logger=logger,
+        reporter=reporter,
+        accuracy_evaluator=accuracy_evaluator,
         pbar=pbar,
     )
     last_update_iteration = 0
@@ -337,12 +330,13 @@ def _run_distance_training(
             )
         )
         mean_log_infos = [info for info in log_info_leaves if info.log_mean]
-        for info, value in zip(mean_log_infos, means, strict=True):
-            logger.log_scalar(info.mean_name, float(value), i)
-        for name, value in diagnostic_scalars.items():
-            logger.log_scalar(name, float(value), i)
-        for name, value in scalars.items():
-            logger.log_scalar(name, float(value), i)
+
+        step_scalars: dict[str, float] = {
+            info.mean_name: float(value) for info, value in zip(mean_log_infos, means, strict=True)
+        }
+        step_scalars.update({name: float(value) for name, value in diagnostic_scalars.items()})
+        step_scalars.update({name: float(value) for name, value in scalars.items()})
+        step_scalars["Metrics/Learning Rate"] = float(lr)
 
         discription_logs: dict[str, np.ndarray | float] = {"lr": lr}
         if include_loss_in_progress:
@@ -360,7 +354,6 @@ def _run_distance_training(
             discription_logs["eval_mae"] = latest_eval_mae
         pbar.set_description(desc=progress_title, desc_dict=discription_logs)
 
-        logger.log_scalar("Metrics/Learning Rate", float(lr), i)
         if i % 100 == 0:
             for v in log_info_leaves:
                 if v.log_histogram:
@@ -386,60 +379,54 @@ def _run_distance_training(
                 state = state.replace(opt_state=init_optimizer_state(optimizer, state.params))
             last_update_iteration = i
             target_updated = True
-        # Warm the diagnostic on iteration zero; unchanged targets reuse the existing gap.
-        logger.log_scalar(
-            "Metrics/TD Target Online Gap After Update",
-            float(
-                target_online_gap(state)
-                if target_updated or i == 0
-                else diagnostic_scalars["Metrics/TD Target Online Gap Before Update"]
-            ),
-            i,
+
+        # Emit all per-step training scalars in one batched call after the target-update block.
+        step_scalars["Metrics/TD Target Online Gap After Update"] = float(
+            target_online_gap(state)
+            if target_updated or i == 0
+            else diagnostic_scalars["Metrics/TD Target Online Gap Before Update"]
+        )
+        logger.log_scalars(step_scalars, i)
+
+        will_run_mid_eval = train_options.eval_count > 0 and i > 0 and i % eval_interval == 0
+        will_run_mid_search = will_run_mid_eval and eval_options.num_eval != 0
+        will_run_periodic_acc = (
+            accuracy_evaluator is not None
+            and train_options.accuracy_eval_count > 0
+            and i % accuracy_eval_interval == 0
         )
 
-        if mae_evaluator is not None and (i % mae_eval_interval == 0 or i == steps - 1):
-            mae_metrics = mae_evaluator(state.get_full_eval_params())
-            if mae_metrics:
-                for metric_name in _EVAL_MAE_SCALAR_KEYS:
-                    if metric_name in mae_metrics:
-                        logger.log_scalar(
-                            f"EvalMAE/{metric_name}",
-                            float(mae_metrics[metric_name]),
-                            i,
-                        )
-                latest_eval_mae = float(mae_metrics["mae"])
+        step_accuracy: AccuracyReport | None = None
+        if will_run_periodic_acc:
+            assert accuracy_evaluator is not None
+            step_accuracy = accuracy_evaluator.evaluate(state.get_full_eval_params())
+            if "mae" in step_accuracy.metrics:
+                latest_eval_mae = float(step_accuracy.metrics["mae"])
                 discription_logs["eval_mae"] = latest_eval_mae
                 pbar.set_description(desc=progress_title, desc_dict=discription_logs)
-                if i == steps - 1 and eval_set is not None:
-                    print(
-                        f"EvalMAE (step {i}, {eval_set.source_tier}, "
-                        f"n={int(mae_metrics['count'])}, fp={eval_set.fingerprint}): "
-                        f"mae={mae_metrics['mae']:.4f}, rmse={mae_metrics['rmse']:.4f}, "
-                        f"bias={mae_metrics['bias']:+.4f}, "
-                        f"overest={mae_metrics['overestimation_rate']:.1%}, "
-                        f"r2={mae_metrics['r_squared']:.4f}, ccc={mae_metrics['ccc']:.4f}"
-                    )
+            if not will_run_mid_search:
+                reporter.log_accuracy_only(step_accuracy, step=i)
 
-        if train_options.eval_count > 0 and i % eval_interval == 0 and i != 0:
+        if will_run_mid_eval:
             search_model.params = jax.tree.map(jnp.copy, state.get_full_eval_params())
             backup_path = os.path.join(logger.log_dir, f"{save_prefix}_{i}.pkl")
             search_model.save_model(path=backup_path)
-            if eval_options.num_eval > 0:
+            if will_run_mid_search:
                 run_training_eval(
+                    ctx=eval_ctx,
                     step=i,
                     eval_options=eval_options.light_eval_options,
                     output_dir=Path(logger.log_dir) / "evaluation" / f"step_{i}",
-                    **eval_ctx,
-                    **kwargs,
+                    precomputed_accuracy=step_accuracy,
                 )
 
     finalize_training(
+        ctx=eval_ctx,
         state=state,
         save_prefix=save_prefix,
         steps=steps,
         eval_options=eval_options,
-        **eval_ctx,
-        **kwargs,
+        logger=logger,
     )
 
 

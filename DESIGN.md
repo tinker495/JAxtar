@@ -140,13 +140,13 @@ Source of truth:
 | --- | --- |
 | Search screens | `helpers/visualization.py` (`build_seed_setup_panel`, `build_result_table`, `build_summary_table`, `build_solution_path_panel`, `build_vmapped_*`), `cli/search_runner.py` |
 | Config panel | `helpers/config_printer.py` `print_config` |
-| Evaluation / comparison | `helpers/summaries.py`, `cli/evaluation_runner.py`, `cli/comparison_generator.py`, `cli/benchmark_commands.py` |
+| Evaluation / comparison | `helpers/summaries.py`, `helpers/eval_reporter.py`, `cli/evaluation_runner.py`, `cli/benchmark_commands.py` |
 | Progress | `helpers/rich_progress.py` `RichProgressBar`, `tqdm`, `trange` |
 | Number and distance text | `helpers/formatting.py` |
 | Error boundary | `cli/runtime.py` `run_cli` |
 | Log capture of rich output | `helpers/capture.py` `_LogSanitizer`, `tee_console` |
 
-Out of scope: matplotlib figures (`helpers/plots/`), solution GIF/PNG frames
+Out of scope: matplotlib figures (`helpers/plots.py`), solution GIF/PNG frames
 (`save_solution_animation_and_frames`, which draws PuXle `img()` output) and log files.
 
 ## Colors
@@ -204,10 +204,9 @@ Numerals:
 | Quantity | Format | Example | Where |
 | --- | --- | --- | --- |
 | Counts, rates | `human_format`: round to 3 significant digits, then pick `K/M/B/T` (999,999 → `1M`) | `1.23M` | all tables, config panel, progress postfix |
-| Search time | `{:.2f} s` | `0.41 s` | result table |
-| Average time | `{:.3f} s` | `0.412 s` | evaluation summary |
-| Cost | `{:.1f}` (search), `{:.2f}` (evaluation averages) | `20.0` | tables |
-| Rates | `{:.1f}%` (search summary), `{:.2f}% (n/N)` (evaluation) | `95.00% (19/20)` | tables |
+| Search time | `{:.2f} s` (result), `{:.2f}s` (evaluation summary) | `0.41 s`, `0.05s` | result and evaluation tables |
+| Cost | `{:.1f}` (search), `{:.2f}` (evaluation averages) | `20.0`, `22.00` | tables |
+| Rates | `{:.1f}%` (search), `{:.1f}% (n/N)` (evaluation) | `95.0% (19/20)` | tables |
 | Cost gap | signed `{:+.2f}` | `+0.35` | evaluation summary |
 | R², CCC | `{:.3f}` | `0.981` | evaluation summary |
 | g / h / f | `{:4.1f}` | `g:12.0` | step panel titles |
@@ -276,9 +275,8 @@ Flat. There are no background fills, shadows or reverse video. Hierarchy comes f
 | Vmapped setup and results | `build_vmapped_setup_panel`, `build_vmapped_results_table_multi` / `_single` | Panel `Vmapped Search Setup` (bold blue) with batch ↓ goals; Metric/Value tables with speed-ups | `state-heading`, `metric-label` |
 | Workload signature | `cli/search_runner.py` | Panel `Xtructure Workload Signature` (bold cyan) around indented JSON | `metric-label` |
 | Config panel | `helpers/config_printer.py` `print_config` | Dim-bordered panel, bold green title, tree with bright-blue guides, bold magenta keys | `config-panel-title`, `config-panel-border`, `config-key`, `config-tree-guide` |
-| Evaluation summary | `helpers/summaries.py` `create_summary_panel` | Green-bordered panel around a table titled `Evaluation Summary` (bold cyan), bold magenta header, dim Metric column (width 30) | `summary-panel-border`, `eval-table-title`, `eval-table-header`, `eval-row-label` |
-| Comparison summary | `create_comparison_summary_panel` | As above; one row per run label | same |
-| Configuration differences | `cli/comparison_generator.py` | Yellow-bordered panel, table `Configuration Differences` | `diff-panel-border`, `eval-table-title`, `eval-table-header` |
+| Accuracy summary | `helpers/summaries.py` `create_accuracy_panel` | Green-bordered panel around a table titled `Model Accuracy (...)` (bold cyan), bold magenta header, dim Metric column | `summary-panel-border`, `eval-table-title`, `eval-table-header`, `eval-row-label` |
+| Search / comparison summary | `helpers/summaries.py` `create_search_summary_table` | Green-bordered panel around a table titled `Search Sweep Summary` / `Evaluation Comparison Summary` (bold cyan), bold magenta header | `summary-panel-border`, `eval-table-title`, `eval-table-header` |
 | Progress bar | `helpers/rich_progress.py` `RichProgressBar` (`tqdm`, `trange`) | Description line, optional detail lines, bar row with green bar and cyan metrics | `progress-description`, `progress-metrics`, `progress-bar` |
 | Sweep rules | `cli/evaluation_runner.py` | `Run i/N: pr=…, cw=…, bs=…` (bold cyan); `Sweep Complete…` (bold green) | `rule-run`, `rule-complete` |
 | Status lines | `console.print` one-liners | One sentence; the key word or path in bold/color | `status-success`, `status-failure`, `status-warning` |
@@ -317,5 +315,3 @@ Current code that does not follow the rules above. Don't copy these patterns.
 
 - Two table title styles: search tables use plain `[bold]` titles with default headers, while
   evaluation tables use `[bold cyan]` titles and `bold magenta` headers.
-- Status lines interpolate run directories into markup without escaping
-  (`cli/evaluation_runner.py`, `cli/benchmark_commands.py`, `cli/comparison_generator.py`).

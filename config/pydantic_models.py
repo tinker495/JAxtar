@@ -99,20 +99,8 @@ class EvalOptions(BaseModel):
     )
     num_eval: int = Field(-1, description="Number of puzzles to evaluate.")
     run_name: Optional[str] = Field(None, description="Name of the evaluation run.")
-    scatter_max_points: int = Field(
-        200, description="Maximum number of points to plot in scatter plots."
-    )
-    max_expansion_plots: int = Field(
-        0,
-        ge=0,
-        description=(
-            "Maximum number of local per-seed expansion plots to generate for the representative "
-            "configuration. Also bounds how many per-sample expansion traces are retained in host "
-            "memory. Defaults to 0 (disabled)."
-        ),
-    )
     use_early_stopping: bool = Field(
-        True, description="Enable early stopping based on success rate threshold."
+        False, description="Enable early stopping based on success rate threshold."
     )
     early_stop_patience: int = Field(
         10, description="Number of samples to check before considering early stopping."
@@ -121,7 +109,6 @@ class EvalOptions(BaseModel):
         0.5,
         description="Minimum success rate threshold for early stopping (0.0 to 1.0).",
     )
-    plot_unsolved: bool = Field(False, description="Whether to plot unsolved samples.")
 
     def get_max_node_size(self, batch_size: int) -> int:
         return self.max_node_size // batch_size * batch_size
@@ -139,9 +126,9 @@ class EvalOptions(BaseModel):
 
         return self.model_copy(
             update={
-                "num_eval": min(20, self.num_eval),
                 "cost_weight": [get_first(self.cost_weight)],
                 "pop_ratio": [get_first(self.pop_ratio)],
+                "batch_size": [get_first(self.batch_size)],
             }
         )
 
@@ -217,7 +204,9 @@ class DistTrainOptions(BaseModel):
     replay_ratio: int = Field(
         1, description="Number of gradient updates per generated dataset. Default is 1."
     )
-    logger: str = Field("aim", description="Logger to use. Can be 'aim', 'tensorboard', or 'none'.")
+    logger: str = Field(
+        "aim", description="Logger to use. Can be 'aim', 'tensorboard', 'wandb', or 'none'."
+    )
     loss: str = Field(
         "mse",
         description=(
@@ -229,19 +218,21 @@ class DistTrainOptions(BaseModel):
         description="Additional keyword arguments for the selected loss (JSON key/value).",
     )
     eval_count: int = Field(5, description="Number of evaluations to perform during training.")
-    mae_eval_count: int = Field(
+    accuracy_eval_count: int = Field(
         25,
         ge=0,
         description=(
-            "Number of lightweight JIT MAE evaluations on the cached eval set during training "
-            "(0 disables)."
+            "Number of periodic JIT accuracy evaluations on the in-memory DistanceEvalSet "
+            "during training (0 disables)."
         ),
     )
     eval_options: EvalOptions = Field(
         EvalOptions(
-            num_eval=100,
-            cost_weight=[0.9, 0.6, 0.3],
+            num_eval=20,
+            cost_weight=[0.6, 0.9, 0.3],
             pop_ratio=[float("inf"), 0.3, 0.1],
+            batch_size=[10000],
+            use_early_stopping=False,
         ),
         description="Options for evaluation during training.",
     )

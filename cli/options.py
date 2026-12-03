@@ -204,9 +204,12 @@ class SearchArgs:
 @dataclass
 class EvalArgs:
     batch_size: Annotated[
-        HumanInt | None,
+        str | None,
         tyro.conf.DisallowNone,
-        tyro.conf.arg(aliases=["-b"], help="Batch size for search."),
+        tyro.conf.arg(
+            aliases=["-b"],
+            help="Batch size(s) for search. Supports human ints and comma-separated sweep values (e.g., '10K' or '10K,20K').",
+        ),
     ] = None
     show_compile_time: Annotated[
         bool | None, tyro.conf.DisallowNone, tyro.conf.arg(help="Show compile time")
@@ -222,9 +225,12 @@ class EvalArgs:
         tyro.conf.arg(aliases=["-m"], help="Maximum number of nodes to search."),
     ] = None
     cost_weight: Annotated[
-        HumanFloat | None,
+        str | None,
         tyro.conf.DisallowNone,
-        tyro.conf.arg(aliases=["-w"], help="Weight for cost in search."),
+        tyro.conf.arg(
+            aliases=["-w"],
+            help="Weight(s) for cost in search. Supports single float or comma-separated sweep values (e.g., '0.6' or '0.6,0.9,0.3').",
+        ),
     ] = None
     pop_ratio: Annotated[
         str | None,
@@ -275,13 +281,6 @@ class EvalArgs:
         str | None,
         tyro.conf.DisallowNone,
         tyro.conf.arg(help="Name of the evaluation preset to use."),
-    ] = None
-    max_expansion_plots: Annotated[
-        HumanInt | None,
-        tyro.conf.DisallowNone,
-        tyro.conf.arg(
-            help="Maximum number of local per-seed expansion plots for the representative run (default: 0, disabled)."
-        ),
     ] = None
 
 
@@ -421,11 +420,11 @@ class TrainArgs:
             aliases=["-ec"], help="Number of evaluations to perform during training (default: 5)."
         ),
     ] = None
-    mae_eval_count: Annotated[
+    accuracy_eval_count: Annotated[
         HumanInt | None,
         tyro.conf.DisallowNone,
         tyro.conf.arg(
-            help="Number of lightweight JIT MAE evaluations during training (default: 25; 0 disables)."
+            help="Number of periodic JIT accuracy evaluations during training (default: 25; 0 disables)."
         ),
     ] = None
     eval_search_metric: Annotated[
@@ -708,12 +707,14 @@ def resolve_benchmark(kwargs: dict) -> dict:
         kwargs.update(
             benchmark=None,
             benchmark_name=None,
+            benchmark_args=None,
             benchmark_bundle=None,
             benchmark_cli_options={},
             puzzle=puzzle_instance,
             puzzle_name=puzzle_name,
             puzzle_bundle=puzzle_bundle,
             puzzle_opts=puzzle_opts,
+            k_max=puzzle_bundle.k_max,
         )
         return kwargs
     benchmark_key = benchmark_key or default_benchmark
@@ -737,14 +738,17 @@ def resolve_benchmark(kwargs: dict) -> dict:
             raise ValueError(
                 "Invalid value in --sample-ids. Expected comma-separated integers."
             ) from exc
+    linked_puzzle_bundle = _puzzle_bundles().get(benchmark_bundle.puzzle_name)
     kwargs["benchmark"] = benchmark_instance
     kwargs["benchmark_name"] = benchmark_key
+    kwargs["benchmark_args"] = benchmark_args
     kwargs["benchmark_bundle"] = benchmark_bundle
     kwargs["benchmark_cli_options"] = {"sample_limit": sample_limit, "sample_ids": sample_ids}
     kwargs["puzzle"] = benchmark_instance.puzzle
     kwargs["puzzle_name"] = benchmark_key
     kwargs["puzzle_bundle"] = benchmark_bundle
     kwargs["puzzle_opts"] = PuzzleOptions(puzzle=benchmark_key)
+    kwargs["k_max"] = linked_puzzle_bundle.k_max if linked_puzzle_bundle is not None else 50
     return kwargs
 
 
@@ -796,31 +800,61 @@ def resolve_eval(kwargs: dict, *, variant: str = "default") -> dict:
             base_eval_options = EvalOptions()
     else:
         base_eval_options = EvalOptions()
+
+    def _parse_sweep_tokens(raw_val: Any, option_name: str, parser) -> Any:
+        raw_str = str(raw_val)
+        parts = [part.strip() for part in raw_str.split(",") if part.strip() != ""]
+        if not parts:
+            raise ValueError(f"Invalid {option_name} value: {raw_val!r}")
+        parsed = [parser(part) for part in parts]
+        return parsed[0] if len(parsed) == 1 else parsed
+
+    def _parse_pop_ratio_token(token: str) -> float:
+        if token.lower() == "inf":
+            return float("inf")
+        try:
+            val = float(token)
+        except ValueError as exc:
+            raise ValueError(f"Invalid pop_ratio value: {token}") from exc
+        if val < 0.0 or val != val:
+            raise ValueError(f"Invalid pop_ratio value: {token} (must be >= 0 or 'inf').")
+        return val
+
+    def _parse_batch_size_token(token: str) -> int:
+        val = parse_human_int(token)
+        if val <= 0:
+            raise ValueError(f"Invalid batch_size value: {token} (must be > 0).")
+        return val
+
+    def _parse_cost_weight_token(token: str) -> float:
+        val = human_format_to_float(token)
+        if val < 0.0 or val != val or val == float("inf"):
+            raise ValueError(f"Invalid cost_weight value: {token} (must be finite and >= 0).")
+        return val
+
     if "pop_ratio" in overrides and overrides["pop_ratio"] is not None:
-        pop_ratio_val = overrides["pop_ratio"]
-        pop_ratio_str = str(pop_ratio_val)
-        if "," in pop_ratio_str:
-            pop_ratios = []
-            for pr_val in pop_ratio_str.split(","):
-                try:
-                    pop_ratios.append(float(pr_val.strip()))
-                except ValueError as e:
-                    if pr_val.strip().lower() == "inf":
-                        pop_ratios.append(float("inf"))
-                    else:
-                        raise ValueError(f"Invalid pop_ratio value: {pr_val}") from e
-            overrides["pop_ratio"] = pop_ratios
-        else:
-            try:
-                overrides["pop_ratio"] = float(pop_ratio_str.strip())
-            except ValueError as e:
-                if pop_ratio_str.strip().lower() == "inf":
-                    overrides["pop_ratio"] = float("inf")
-                else:
-                    raise ValueError(f"Invalid pop_ratio value: {pop_ratio_str}") from e
+        overrides["pop_ratio"] = _parse_sweep_tokens(
+            overrides["pop_ratio"], "--pop-ratio", _parse_pop_ratio_token
+        )
+    if "batch_size" in overrides and overrides["batch_size"] is not None:
+        overrides["batch_size"] = _parse_sweep_tokens(
+            overrides["batch_size"], "--batch-size", _parse_batch_size_token
+        )
+    if "cost_weight" in overrides and overrides["cost_weight"] is not None:
+        overrides["cost_weight"] = _parse_sweep_tokens(
+            overrides["cost_weight"], "--cost-weight", _parse_cost_weight_token
+        )
     eval_opts = base_eval_options.model_copy(update=overrides).resolve_for_eval_setup(
         has_benchmark=kwargs.get("benchmark") is not None
     )
+    batch_sizes = (
+        eval_opts.batch_size if isinstance(eval_opts.batch_size, list) else [eval_opts.batch_size]
+    )
+    for bs in batch_sizes:
+        if bs > eval_opts.max_node_size:
+            raise ValueError(
+                f"batch_size ({bs}) cannot exceed max_node_size ({eval_opts.max_node_size})."
+            )
     kwargs["eval_options"] = eval_opts
     return kwargs
 
@@ -908,13 +942,6 @@ def resolve_train(kwargs: dict, *, preset_category: str) -> dict:
             f"Unknown optimizer '{kwargs['optimizer']}'. Available: {list(OPTIMIZERS)}"
         )
     overrides = map_kwargs_to_pydantic(DistTrainOptions, kwargs)
-    if "eval_options" in overrides:
-        cli_eval = overrides["eval_options"]
-        if hasattr(cli_eval, "num_eval") and cli_eval.num_eval == -1:
-            preset_eval_opts = getattr(preset, "eval_options", None)
-            if preset_eval_opts:
-                cli_eval.num_eval = preset_eval_opts.num_eval
-        overrides["eval_options"] = cli_eval
     for key in list(kwargs.keys()):
         if key in DistTrainOptions.model_fields and kwargs[key] is None:
             kwargs.pop(key)

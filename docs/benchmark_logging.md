@@ -1,95 +1,115 @@
-# Benchmark Results & Logging
+# Benchmark Results, Logging & Metrics
 
-When running benchmarks or evaluations in `JAxtar`, the results are automatically logged to the file system. This document explains the structure of these logs, the file formats, and how to interpret the generated metrics.
+Both `jaxtar benchmark` and `jaxtar distance-train` share one evaluation engine and emit the same 5-file **Eval Unit** (`schema_version=2`) and 3-tier remote logger namespace (`Eval/`). Offline cross-run comparison (`jaxtar benchmark compare`) consumes `schema_version=2` Eval Units and writes a separate 3-file **Comparison Report**.
 
-## Output Directory Structure
+## Output Directory Structures
 
-By default, all run artifacts are stored in the `runs/` directory. You can override this using the `--output-dir` option.
+### Eval Unit (5 files — Single Run or Parameter Sweep)
 
-### Single Run
-
-A standard evaluation run produces a directory named with the pattern `<puzzle>_<algo>_<timestamp>` (e.g., `rubikscube_astar_2023-10-27_10-00-00`):
+Whether a run evaluates a single search configuration (`mode: "single"`) or a Cartesian parameter sweep (`mode: "sweep"`), `EvalReporter` writes a flat 5-file directory without per-configuration subdirectories or per-seed state dumps:
 
 ```text
-runs/rubikscube_astar_2023-10-27_10-00-00/
-├── config.json             # Full configuration and metrics of the run
-├── results.csv             # Detailed per-sample results
-├── console.log             # Capture of the terminal output
-├── nodes_vs_path_cost.png  # Nodes generated (log) vs. path cost
-├── path_cost_comparison.png # Path cost distribution (+ optimal cost gap when available)
-├── search_efficiency.png   # 2-panel generated nodes and search time (log scale)
-├── heuristic_accuracy.png  # Actual vs. estimated distance with MAE/RMSE/Bias/Overest/R²/CCC
-└── error_by_distance.png   # 2-panel MAE and signed bias/overestimation rate by distance
+runs/<run_name_or_timestamp>/           # or <train_run>/evaluation/step_<N>/ and evaluation/final/
+├── config.json       # schema_version=2, mode, puzzle_key, sweep axes, accuracy summary & bins, runtime_provenance
+├── summary.csv       # 1 row per search config (config_id, is_representative, aggregate metrics)
+├── results.csv       # 1 row per (config_id, seed) with primitive scalar columns + space-separated path_actions
+├── console.log       # Captured terminal output (wrapped via tee_console)
+└── eval_summary.png  # Single diagnostic figure (2x2 with accuracy, or 1x2 search-only)
 ```
 
-### Parameter Sweep
+### Comparison Report (3 files — `jaxtar benchmark compare`)
 
-If you provide multiple values for options like `--pop-ratio` or `--cost-weight`, `JAxtar` performs a parameter sweep and writes the same 5 consolidated plots at the sweep root (plus optional local `expansion_plots/` when `--max-expansion-plots N` with `N > 0` is supplied):
+`jaxtar benchmark compare <eval_unit_a> <eval_unit_b> [...] [--output-dir DIR]` loads two or more `schema_version=2` Eval Units non-recursively (rejecting legacy directories and `mode: "compare"` directories) and writes:
 
 ```text
-runs/rubikscube_astar_sweep_<timestamp>/
-├── nodes_vs_path_cost.png
-├── path_cost_comparison.png
-├── search_efficiency.png
-├── heuristic_accuracy.png
-├── error_by_distance.png
-├── pr_Infinity_cw_0.8_bs_10000/ # Sub-run 1
-│   ├── config.json
-│   └── results.csv
-└── pr_Infinity_cw_0.9_bs_10000/ # Sub-run 2
-    ├── config.json
-    └── results.csv
+runs/comparison_<timestamp>/
+├── config.json       # schema_version=2, mode="compare", source_runs (run_id, run_dir, mode, puzzle_key, source_tier), runtime_provenance
+├── summary.csv       # Concatenated summary rows prefixed with run_id + per-run accuracy scalars
+└── eval_summary.png  # 2x2 comparison figure (shared puzzle_key) or 1x2 search-only figure (mismatched puzzle_keys)
 ```
 
 ## Key Output Files
 
 ### `config.json`
 
-Contains the exact parameters used for the run, including puzzle settings, model metadata,
-search options, JAX backend/devices, and the revision plus dirty state of JAxtar, PuXle, and
-Xtructure. A package installed without Git metadata records `N/A` for its revision.
+Serialized as strict RFC-8259 JSON (`allow_nan=False`; `NaN` becomes `null`, `±inf` becomes `"inf"`/`"-inf"`). Contains:
+
+- `schema_version`: `2`.
+- `mode`: `"single"`, `"sweep"`, or `"compare"`.
+- `run_label`: Search algorithm identifier (e.g., `"qstar"`, `"astar_d"`).
+- `puzzle_options` & `eval_options` & `model`: Puzzle setup, sweep axes (`pop_ratio`, `cost_weight`, `batch_size`, `max_node_size`, `num_eval`, `use_early_stopping`), and model metadata.
+- `representative_config` & `configs`: Resolved representative configuration (`is_representative=True`) and full list of sweep configurations.
+- `accuracy`: When Stage 1 runs (`NeuralDistanceBase` models), embeds `model_role`, `estimator_label`, `eval_set_meta` (including `puzzle_key`, `source_tier`, `num_states`, `num_paths`), `metrics`, and pre-binned distance-stratified `bins` (`distance`, `count`, `mae`, `std`, `bias`, `overest_rate`) so `benchmark compare` can render accuracy curves without persisting raw prediction arrays.
+- `runtime_provenance`: JAX version, backend, devices, and Git revision + dirty flags for JAxtar, PuXle, and Xtructure (`N/A` when installed without Git metadata).
+
+### `summary.csv`
+
+One row per search configuration (`config_id = pr_<pr>_cw_<cw>_bs_<bs>`), with `is_representative=True` on the first configuration:
+
+- Always present: `config_id`, `is_representative`, `pop_ratio`, `cost_weight`, `batch_size`, `n_requested`, `n_attempted`, `n_solved`, `early_stopped`, `success_rate`, `nodes_median`, `nodes_mean`, `time_s_median`, `time_s_mean`, `path_cost`.
+- Benchmark datasets with optimal metadata: `n_optimal`, `optimal_rate`, `cost_gap`.
+- Comparison Reports prepend `run_id` and append `source_tier`, `accuracy_mae`, `accuracy_bias`, `accuracy_overest_rate`, `accuracy_overest_p95`, `accuracy_spearman`, `accuracy_consistency_violation`, and `accuracy_q_action_regret`.
 
 ### `results.csv`
 
-This is the raw data file containing one row per evaluated puzzle sample. Key columns include:
+One row per `(config_id, seed)` using a strict primitive-column whitelist (no list/array blobs, no `path_states/`):
 
--   `seed`: The seed or sample ID.
--   `solved`: Boolean indicating if a solution was found.
--   `search_time_s`: Time taken in seconds.
--   `nodes_generated`: Total number of nodes generated/explored.
--   `path_cost`: The cost of the found solution.
--   `path_action_count`: Number of actions in the solution.
--   `benchmark_optimal_path_cost`: (If available) The known optimal cost from the benchmark.
--   `matches_optimal_path`: (If available) Whether the found solution matches the optimal path/cost.
+- `config_id`, `pop_ratio`, `cost_weight`, `batch_size`, `seed`, `solved`, `search_time_s`, `nodes_generated`, `path_cost` (`null`/empty when unsolved), `path_action_count`, `benchmark_optimal_path_cost`, `matches_optimal_path`, `cost_gap`, `is_optimal`, `benchmark_verification_error`, `path_actions` (space-separated integer action IDs).
+- Optional sorted `xtr_*` columns when `--emit-workload-signature` is enabled.
 
-## Visualizations
+## Diagnostic Figure (`eval_summary.png`)
 
-`JAxtar` generates at most 5 core plots per evaluation run or parameter sweep under `Comparison/<name>`:
+Each Eval Unit writes one consolidated figure:
 
--   **`nodes_vs_path_cost`**: Pareto scatter plot of generated nodes (log scale) vs. solution path cost with per-configuration means and confidence ellipses.
--   **`path_cost_comparison`**: Path cost boxplots across configurations, with an integrated cost-gap panel and optimal-rate summary when benchmark optimal costs are available.
--   **`search_efficiency`**: 2-panel comparison of generated nodes (log scale) and search time in seconds (log scale).
--   **`heuristic_accuracy`**: Actual vs. estimated distance distribution annotated with `MAE`, `RMSE`, `Bias`, `Overest%`, `R²`, `CCC`, and source tier (`benchmark_optimal` or `search_harvested`).
--   **`error_by_distance`**: 2-panel distance-stratified diagnostic showing MAE with `near`/`mid`/`far` tertile boundaries on the left and signed bias (`pred - actual`) plus overestimation rate on the right.
+- **Single configuration (`1×2`, accuracy row)**:
+  - Left: Predicted vs. Reference Distance (`y_true` vs. `y_pred` distance boxplots and `y = x` identity line).
+  - Right: Distance-stratified Error on a single Y-axis (`MAE ± 1 SD`, `Signed Bias = pred - true`, and `y = 0` reference).
+- **Parameter sweep with accuracy (`2×2`)**: The two accuracy panels on the top row, plus two search panels on the bottom row:
+  - Bottom-left: Pareto Efficiency — median `nodes_generated` (log X-axis, clamped `>= 1`) vs. `cost_gap` (or `path_cost`) with IQR (`Q25–Q75`) error bars (`ax.errorbar`) per configuration.
+  - Bottom-right: Search Sweep Summary — grouped bars across the primary varying sweep axis (`pop_ratio` → `cost_weight` → `batch_size` → `config_id`) showing `cost_gap` (or `path_cost` when optimal cost is absent) with solve-rate labels for `< 100%` configurations and hatched placeholders for `0%`-solved configurations.
+- **Parameter sweep without accuracy (`1×2`, search-only row)**: Bottom two search panels only (used when evaluating non-neural baselines or when Stage 0 cannot build an eval set such as `TSP`).
 
-Per-seed expansion traces (`expansion_plots/expansion_dist_seed_*.png` and `search_tree_semantic_seed_*.png`) are disabled by default (`--max-expansion-plots 0`). Pass `--max-expansion-plots N` (`N > 0`) to write up to `N` local PNG pairs for the representative first configuration without logging them to remote trackers.
+In Comparison Reports (`mode: "compare"`), compatible runs (matching `puzzle_key` with embedded `accuracy.bins`) render a `2×2` figure (distance-binned `MAE` and `Signed Bias` curves on top; one representative configuration series per `run_id` in the Pareto and bar panels on bottom), while incompatible runs fall back to the `1×2` search-only comparison layout.
 
-## Comparing Runs
+## Remote Logger Namespace (`Eval/`)
 
-You can compare multiple completed runs using the `benchmark compare` command. This generates a report highlighting configuration differences and performance metrics.
+During training (`jaxtar distance-train`), `BaseLogger` (`tensorboard`, `aim`, `wandb`, `none`) emits metrics under one flat 3-tier namespace:
 
-```bash
-# Compare two specific run directories
-uv run benchmark compare runs/run_A runs/run_B
+- **Scalars — `Eval/accuracy/*`**: `mae`, `bias`, `overest_rate`, `overest_p95`, `spearman`, `consistency_violation` (plus `q_action_regret` for Q-functions). Logged on every periodic JIT accuracy step (`--accuracy-eval-count`, starting at step `0`) and reused on overlapping search evaluation steps without double-logging.
+- **Scalars — `Eval/search/*`**: `success_rate`, `nodes_median`, `time_s_median`, `path_cost` (plus `optimal_rate` and `cost_gap` when benchmark optimal metadata is present) from the representative search configuration (`is_representative=True`).
+- **Tables — `Eval/tables/summary`**: Full multi-configuration `summary.csv` table logged at each search evaluation step.
+- **Figures — `Eval/plots/summary`**: The `eval_summary.png` figure logged at each search evaluation step.
 
-# Compare all sub-runs within a sweep directory
-uv run benchmark compare runs/my_sweep_dir
-```
+`WandbLogger` coalesces all payloads emitted at the same training step into a single atomic `wandb.log(..., step=step)` call and normalizes mixed/infinite table columns (such as `pop_ratio`) for W&B Table compatibility.
 
 ## Metrics Glossary
 
--   **Success Rate**: The percentage of puzzles solved within the resource limits (node limit, batch size).
--   **Optimal Rate**: The percentage of solved puzzles where the found solution cost matches the known optimal cost (requires benchmark data).
--   **Avg Nodes Generated**: The average search effort required. Lower is better.
--   **Avg Time**: The average wall-clock time to solve.
--   **Cost Gap**: The average difference between the found path cost and the optimal path cost.
+All rates are stored in `[0.0, 1.0]` in JSON/CSV and remote loggers, and formatted as percentages in terminal tables.
+
+### Stage 0 Reference Distance (`source_tier`)
+
+The eval-set builder uses a strict 2-tier acyclic fallback with no disk cache:
+
+- **`benchmark_optimal`**: Exact shortest-path distances and deduplicated states harvested directly from a benchmark dataset's optimal solutions (using `Benchmark.get_sample(..., include_path=False)` to avoid redundant replay).
+- **`trajectory_upper_bound`**: Used when no exact benchmark solutions exist. Generates deterministic, fixed-seed reverse-scramble trajectories via PuXle's `PuzzleTrajectory` (`k_eval = min(k_max, 50)`, `include_solved_states=False`, `non_backtracking_steps=1`) and deduplicates states to their minimum observed distance upper bound.
+
+### Stage 1 Model Accuracy (`Eval/accuracy/*`)
+
+For heuristics, the distance estimate is `h(s)`. For Q-functions, the distance estimate is `V(s) = min_{a in valid(s)} Q(s, a)` where invalid actions (infinite transition cost in `puzzle.get_neighbours`) are masked out before taking `min`/`argmin`.
+
+- **`mae`**: Mean absolute error `mean(|y_pred - y_true|)`.
+- **`bias`**: Signed bias `mean(y_pred - y_true)` (positive = overestimation).
+- **`overest_rate`**: Fraction of states with `y_pred - y_true > 1e-3`.
+- **`overest_p95`**: 95th percentile of `max(y_pred - y_true, 0)`.
+- **`spearman`**: Spearman rank correlation between `y_true` and `y_pred`.
+- **`consistency_violation`**: Mean positive Bellman/triangle-inequality violation `mean(max(V(s) - (c(s, a) + V(s')), 0))` over canonical eval-set edges (including direct goal transitions `V(goal) = 0`).
+- **`q_action_regret`** (Q-functions on `benchmark_optimal` only): Mean excess Q-value `mean(max(Q(s, a*) - min_{a in valid(s)} Q(s, a), 0))` on the known optimal forward action `a*` (zero whenever `a*` is tied for minimum Q-value). Omitted on `trajectory_upper_bound` because random-walk inverse steps are not guaranteed optimal forward actions.
+
+### Stage 2 Search Performance (`Eval/search/*` & `summary.csv`)
+
+- **`success_rate`**: `n_solved / n_attempted` (`[0.0, 1.0]`).
+- **`optimal_rate`**: `n_optimal / n_attempted` (`[0.0, 1.0]`, using `n_attempted` as denominator to avoid survivor bias as solve rate rises). A solved sample counts as optimal when `benchmark_verification_error is None`, `matches_optimal_path is not False`, and either `matches_optimal_path is True` or `path_cost <= benchmark_optimal_path_cost + 1e-6`.
+- **`nodes_median` / `nodes_mean`**: Median and mean `nodes_generated` over solved samples (`NaN` in `summary.csv` and omitted from remote scalars when `n_solved == 0`).
+- **`time_s_median` / `time_s_mean`**: Median and mean `search_time_s` over solved samples (`NaN` when `n_solved == 0`).
+- **`path_cost`**: Mean solution path cost over solved samples (`NaN` when `n_solved == 0`).
+- **`cost_gap`**: Mean `path_cost - benchmark_optimal_path_cost` over solved samples with known optimal cost (`NaN` when `n_solved == 0`).

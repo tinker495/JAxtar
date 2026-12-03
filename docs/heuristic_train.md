@@ -89,9 +89,9 @@ uv run distance_train heuristic -p rubikscube --checkpoint runs/.../heuristic_fi
     -   Type: `Choice`
 -   `--loss-args`: JSON object of additional keyword arguments for the selected loss.
     -   Type: `String`
--   `-ec, --eval-count`: Number of evaluations during training (default: `5`).
+-   `-ec, --eval-count`: Number of search + accuracy evaluations during training (default: `5`).
     -   Type: `Integer`
--   `--mae-eval-count`: Number of lightweight JIT MAE evaluations on the cached eval set during training (default: `25`; `0` disables).
+-   `--accuracy-eval-count`: Number of periodic JIT accuracy evaluations during training, starting at step `0` (default: `25`; `0` disables).
     -   Type: `Integer`
 -   `--eval-search-metric`: Search algorithm used for training-time evaluation (`astar`, `astar_d`, `bi_astar`, `bi_astar_d`, `beam`).
     -   Type: `Choice`
@@ -99,6 +99,14 @@ uv run distance_train heuristic -p rubikscube --checkpoint runs/.../heuristic_fi
     -   Type: `Integer`
 -   `--logger`: Logger backend (`aim`, `tensorboard`, `wandb`, `none`).
     -   Type: `Choice`
+
+## Training-Time Evaluation & Logging
+
+Training uses the same 4-stage evaluation engine as `jaxtar benchmark`:
+
+-   **Eval set (Stage 0)**: Built in memory once at training startup via `benchmark_optimal` (when the puzzle has a registered exact benchmark with solutions) or fixed-seed `trajectory_upper_bound` fallback (`PuzzleTrajectory`, `k_eval = min(k_max, 50)`). No disk cache is written.
+-   **Periodic accuracy (Stage 1)**: Evaluates `h(s)` on the eval set at step `0` and every `steps // accuracy_eval_count` steps, logging `Eval/accuracy/*` (`mae`, `bias`, `overest_rate`, `overest_p95`, `spearman`, `consistency_violation`).
+-   **Search evaluation (Stages 2–3)**: Mid-training evaluations (`evaluation/step_<N>/`) run a light single-config search (`num_eval=20`, `cost_weight=0.6`, `pop_ratio=inf`, `batch_size=10000`, `use_early_stopping=False`). The final evaluation (`evaluation/final/`) runs the default sweep (`cost_weight=[0.6, 0.9, 0.3]`, `pop_ratio=[inf, 0.3, 0.1]`, `batch_size=[10000]`). Each evaluation writes a 5-file Eval Unit and logs `Eval/search/*`, `Eval/tables/summary`, and `Eval/plots/summary`. See [Benchmark Logging & Metrics](./benchmark_logging.md) for the complete schema.
 
 ### Model Options
 

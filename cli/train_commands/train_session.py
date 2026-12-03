@@ -1,19 +1,26 @@
 """Shared session plumbing for the distance-training commands."""
 
+from __future__ import annotations
+
 import os
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
 import jax
-import jax.numpy as jnp
 import numpy as np
 from puxle import Puzzle
+from rich.console import Console
 
-from cli.evaluation_runner import run_evaluation_sweep
+from cli.config_utils import enrich_config
+from cli.evaluation_runner import SearchSweepEvaluator, build_eval_config_payload
 from config import benchmark_bundles, resolve_algorithm_for_component
-from config.pydantic_models import DistTrainOptions, PuzzleOptions
-from helpers.eval_set import DistanceEvalSet
-from helpers.metrics import compute_distance_accuracy_metrics
+from config.pydantic_models import DistTrainOptions, EvalOptions, PuzzleOptions
+from helpers.capture import tee_console
+from helpers.config_printer import print_config
+from helpers.eval_accuracy import ModelAccuracyEvaluator
+from helpers.eval_reporter import EvalReporter
+from helpers.metrics import AccuracyReport
 from train_util.optimizer import setup_optimizer
 from train_util.train_state import TrainStateExtended
 
@@ -22,8 +29,8 @@ def resolve_eval_context(
     puzzle: Puzzle,
     puzzle_name: str,
     puzzle_opts: PuzzleOptions,
-    puzzle_bundle,
-):
+    puzzle_bundle: Any,
+) -> tuple[Puzzle, str, PuzzleOptions, dict[str, Any]]:
     eval_benchmark = getattr(puzzle_bundle, "eval_benchmark", None) if puzzle_bundle else None
     if not eval_benchmark:
         return puzzle, puzzle_name, puzzle_opts, {}
@@ -37,10 +44,10 @@ def resolve_eval_context(
     benchmark_args = dict(benchmark_bundle.benchmark_args or {})
     benchmark_instance = benchmark_bundle.benchmark(**benchmark_args)
 
-    eval_kwargs = {
+    eval_kwargs: dict[str, Any] = {
         "benchmark": benchmark_instance,
         "benchmark_name": eval_benchmark,
-        "benchmark_bundle": benchmark_bundle,
+        "benchmark_args": benchmark_args,
         "benchmark_cli_options": {
             "sample_limit": None,
             "sample_ids": None,
@@ -58,7 +65,7 @@ def resolve_eval_search_entry(
     *,
     train_options: DistTrainOptions,
     search_model_name: str,
-) -> tuple[str, Callable, dict]:
+) -> tuple[str, Callable, dict[str, Any]]:
     metric = (train_options.eval_search_metric or "").strip()
     if search_model_name == "heuristic":
         metric = metric or "astar_d"
@@ -88,7 +95,7 @@ def init_train_key(train_options: DistTrainOptions) -> jax.Array:
 
 
 def setup_train_state(
-    search_model,
+    search_model: Any,
     train_options: DistTrainOptions,
     *,
     n_devices: int,
@@ -120,140 +127,122 @@ def setup_train_state(
     return model, optimizer, state
 
 
-def build_lightweight_mae_evaluator(
-    search_model: Any,
-    eval_set: DistanceEvalSet,
-    *,
-    batch_size: int,
-) -> Callable[[dict[str, Any]], dict[str, float] | None]:
-    """Pre-encode a frozen eval snapshot and return a JIT-compiled accuracy evaluator.
+@dataclass(frozen=True)
+class TrainingEvalContext:
+    """Shared evaluation session state passed across intermediate and final training evals."""
 
-    Pads the trailing chunk by repeating the last valid input so norm layers never see
-    degenerate all-zero rows, then slices predictions back to ``n_valid`` before metrics.
-    """
-    n_valid = int(eval_set.distances.shape[0])
-    if n_valid == 0:
-        raise ValueError("DistanceEvalSet must contain at least one state.")
-
-    chunk_size = max(1, min(int(batch_size), 8192, n_valid))
-    num_chunks = (n_valid + chunk_size - 1) // chunk_size
-    padded_total = num_chunks * chunk_size
-    pad_count = padded_total - n_valid
-
-    x_eval = jax.jit(jax.vmap(search_model.pre_process))(eval_set.solve_configs, eval_set.states)
-    if pad_count > 0:
-        pad_rows = jnp.repeat(x_eval[-1:], pad_count, axis=0)
-        x_eval = jnp.concatenate([x_eval, pad_rows], axis=0)
-    x_chunks = x_eval.reshape((num_chunks, chunk_size, *x_eval.shape[1:]))
-
-    model = search_model.model
-    is_qfunction = search_model.role == "qfunction"
-
-    @jax.jit
-    def _predict(eval_params: dict[str, Any]) -> jax.Array:
-        def _chunk_forward(_carry: None, x_chunk: jax.Array) -> tuple[None, jax.Array]:
-            raw = model.apply(
-                eval_params,
-                x_chunk,
-                training=False,
-                rngs={"params": jax.random.PRNGKey(0)},
-            )
-            values = search_model.post_process(raw)
-            if is_qfunction:
-                values = jnp.min(values, axis=-1)
-            return None, jnp.asarray(values, dtype=jnp.float32).reshape((-1,))
-
-        _, chunk_preds = jax.lax.scan(_chunk_forward, None, x_chunks)
-        return chunk_preds.reshape((-1,))
-
-    def _evaluate(eval_params: dict[str, Any]) -> dict[str, float] | None:
-        preds = np.asarray(jax.device_get(_predict(eval_params)), dtype=np.float64)[:n_valid]
-        return compute_distance_accuracy_metrics(
-            eval_set.distances,
-            preds,
-            bucket_edges=eval_set.bucket_edges,
-        )
-
-    return _evaluate
+    train_options: DistTrainOptions
+    search_model: Any
+    search_model_name: str
+    eval_puzzle: Puzzle
+    eval_puzzle_name: str
+    eval_puzzle_opts: PuzzleOptions
+    eval_kwargs: dict[str, Any]
+    reporter: EvalReporter
+    accuracy_evaluator: ModelAccuracyEvaluator | None
+    pbar: Any
 
 
 def run_training_eval(
     *,
+    ctx: TrainingEvalContext,
     step: int,
-    eval_options,
+    eval_options: EvalOptions,
     output_dir: Path,
-    train_options: DistTrainOptions,
-    search_model,
-    search_model_name: str,
-    eval_puzzle: Puzzle,
-    eval_puzzle_name: str,
-    eval_puzzle_opts: PuzzleOptions,
-    eval_kwargs: dict,
-    logger,
-    pbar,
-    **kwargs,
-):
+    precomputed_accuracy: AccuracyReport | None = None,
+) -> None:
+    """Compose Stage 1 + pure Stage 2 + Stage 3 for one intermediate or final training eval."""
     run_label, search_builder_fn, eval_builder_kwargs = resolve_eval_search_entry(
-        train_options=train_options, search_model_name=search_model_name
+        train_options=ctx.train_options, search_model_name=ctx.search_model_name
     )
-    with pbar.pause():
-        run_evaluation_sweep(
-            puzzle=eval_puzzle,
-            puzzle_name=eval_puzzle_name,
-            search_model=search_model,
-            search_model_name=search_model_name,
-            run_label=run_label,
-            search_builder_fn=search_builder_fn,
-            eval_options=eval_options,
-            puzzle_opts=eval_puzzle_opts,
-            output_dir=output_dir,
-            logger=logger,
-            step=step,
-            **eval_builder_kwargs,
-            **eval_kwargs,
-            **kwargs,
-        )
+    output_dir.mkdir(parents=True, exist_ok=True)
+    console = Console()
+
+    with ctx.pbar.pause():
+        with tee_console(output_dir / "console.log"):
+            evaluator = SearchSweepEvaluator(
+                puzzle=ctx.eval_puzzle,
+                puzzle_name=ctx.eval_puzzle_name,
+                search_model=ctx.search_model,
+                search_model_name=ctx.search_model_name,
+                search_builder_fn=search_builder_fn,
+                eval_options=eval_options,
+                puzzle_opts=ctx.eval_puzzle_opts,
+                node_metric_label=eval_builder_kwargs.get("node_metric_label"),
+                run_label=run_label,
+                uses_pop_ratio=bool(eval_builder_kwargs.get("uses_pop_ratio", True)),
+                benchmark=ctx.eval_kwargs.get("benchmark"),
+                benchmark_name=ctx.eval_kwargs.get("benchmark_name"),
+                benchmark_cli_options=ctx.eval_kwargs.get("benchmark_cli_options"),
+                console=console,
+            )
+
+            config_title = f"{run_label.replace('_', ' ').title()} Evaluation Configuration"
+            preview_payload = build_eval_config_payload(
+                puzzle_opts=ctx.eval_puzzle_opts,
+                search_model=ctx.search_model,
+                search_model_name=ctx.search_model_name,
+                run_label=run_label,
+                eval_options=eval_options,
+                benchmark_name=ctx.eval_kwargs.get("benchmark_name"),
+                benchmark_args=ctx.eval_kwargs.get("benchmark_args"),
+            )
+            print_config(config_title, enrich_config(preview_payload))
+
+            accuracy_report = precomputed_accuracy
+            if accuracy_report is None and ctx.accuracy_evaluator is not None:
+                accuracy_report = ctx.accuracy_evaluator.evaluate(ctx.search_model.params)
+
+            search_report = evaluator.run()
+
+            config_payload = build_eval_config_payload(
+                puzzle_opts=ctx.eval_puzzle_opts,
+                search_model=ctx.search_model,
+                search_model_name=ctx.search_model_name,
+                run_label=run_label,
+                eval_options=eval_options,
+                benchmark_name=ctx.eval_kwargs.get("benchmark_name"),
+                benchmark_args=ctx.eval_kwargs.get("benchmark_args"),
+                benchmark_meta=evaluator.benchmark_meta,
+            )
+            ctx.reporter.report_evaluation(
+                output_dir=output_dir,
+                config_payload=config_payload,
+                accuracy_report=accuracy_report,
+                search_report=search_report,
+                step=step,
+                emit_accuracy_scalars=ctx.train_options.accuracy_eval_count > 0,
+                console=console,
+                title_prefix=f"{ctx.eval_puzzle_name} | {run_label} (step {step})",
+            )
 
 
 def finalize_training(
     *,
+    ctx: TrainingEvalContext,
     state: TrainStateExtended,
     save_prefix: str,
     steps: int,
-    eval_options,
-    train_options: DistTrainOptions,
-    search_model,
-    search_model_name: str,
-    eval_puzzle: Puzzle,
-    eval_puzzle_name: str,
-    eval_puzzle_opts: PuzzleOptions,
-    eval_kwargs: dict,
-    logger,
-    pbar,
-    **kwargs,
-):
-    """Save the final checkpoint, run the closing evaluation sweep and close the logger."""
-    search_model.params = state.get_full_eval_params()
+    eval_options: EvalOptions,
+    logger: Any,
+) -> None:
+    """Save final checkpoint, run closing eval in ``evaluation/final/``, and close logger."""
+    ctx.search_model.params = state.get_full_eval_params()
     backup_path = os.path.join(logger.log_dir, f"{save_prefix}_final.pkl")
-    search_model.save_model(path=backup_path)
+    ctx.search_model.save_model(path=backup_path)
     print(f"Saved final checkpoint to: {backup_path}")
     logger.log_artifact(backup_path, f"{save_prefix}_final", "model")
 
-    if train_options.eval_count > 0 and eval_options.num_eval > 0:
+    ran_final_search_eval = ctx.train_options.eval_count > 0 and eval_options.num_eval != 0
+    if ran_final_search_eval:
         run_training_eval(
+            ctx=ctx,
             step=steps,
             eval_options=eval_options,
-            output_dir=Path(logger.log_dir) / "evaluation",
-            train_options=train_options,
-            search_model=search_model,
-            search_model_name=search_model_name,
-            eval_puzzle=eval_puzzle,
-            eval_puzzle_name=eval_puzzle_name,
-            eval_puzzle_opts=eval_puzzle_opts,
-            eval_kwargs=eval_kwargs,
-            logger=logger,
-            pbar=pbar,
-            **kwargs,
+            output_dir=Path(logger.log_dir) / "evaluation" / "final",
         )
+    elif ctx.accuracy_evaluator is not None and ctx.train_options.accuracy_eval_count > 0:
+        final_accuracy = ctx.accuracy_evaluator.evaluate(ctx.search_model.params)
+        ctx.reporter.log_accuracy_only(final_accuracy, step=steps)
 
     logger.close()

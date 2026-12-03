@@ -1,81 +1,101 @@
 import json
-from collections.abc import MutableMapping
+import math
+import subprocess
+from functools import lru_cache
+from pathlib import Path
 from typing import Any, Dict, Type, TypeVar
 
+import numpy as np
 from pydantic import BaseModel
 
 T = TypeVar("T", bound=BaseModel)
 
 
+def _git_provenance(repo: Path) -> dict[str, Any]:
+    try:
+        output = subprocess.check_output(
+            ["git", "-C", str(repo), "rev-parse", "--show-toplevel", "HEAD"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=5,
+        ).splitlines()
+        if len(output) != 2 or Path(output[0]).resolve() != repo.resolve():
+            return {"revision": "N/A", "dirty": None}
+        dirty = bool(
+            subprocess.check_output(
+                ["git", "-C", str(repo), "status", "--porcelain"],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=5,
+            ).strip()
+        )
+        return {"revision": output[1], "dirty": dirty}
+    except (subprocess.CalledProcessError, FileNotFoundError, subprocess.TimeoutExpired):
+        return {"revision": "N/A", "dirty": None}
+
+
+@lru_cache(maxsize=1)
+def runtime_provenance() -> dict[str, Any]:
+    """Collect JAX runtime and git revision metadata once per process."""
+    import jax
+    import puxle
+    import xtructure
+
+    repo_roots = {
+        "jaxtar": Path(__file__).resolve().parents[1],
+        "puxle": Path(puxle.__file__).resolve().parents[1],
+        "xtructure": Path(xtructure.__file__).resolve().parents[1],
+    }
+    return {
+        "jax_version": jax.__version__,
+        "jax_backend": jax.default_backend(),
+        "jax_devices": [f"{device.platform}:{device.device_kind}" for device in jax.devices()],
+        "git": {name: _git_provenance(root) for name, root in repo_roots.items()},
+    }
+
+
 def convert_to_serializable_dict(obj: Any) -> Any:
+    """Recursively normalize objects for strict RFC-8259 JSON (``allow_nan=False``)."""
+    if obj is None or isinstance(obj, str):
+        return obj
+    if isinstance(obj, (bool, np.bool_)):
+        return bool(obj)
+    if isinstance(obj, (int, np.integer)):
+        return int(obj)
+    if isinstance(obj, (float, np.floating)):
+        fval = float(obj)
+        if math.isnan(fval):
+            return None
+        if math.isinf(fval):
+            return "inf" if fval > 0 else "-inf"
+        return fval
     if isinstance(obj, BaseModel):
-        # Recursively process the dict representation
         return convert_to_serializable_dict(obj.model_dump())
+    if isinstance(obj, Path):
+        return str(obj)
     if isinstance(obj, dict):
         return {str(k): convert_to_serializable_dict(v) for k, v in obj.items()}
     if isinstance(obj, (list, tuple, set)):
         return [convert_to_serializable_dict(i) for i in obj]
+    if isinstance(obj, np.ndarray):
+        return convert_to_serializable_dict(obj.tolist())
     if isinstance(obj, type):
         return obj.__name__
     if callable(obj):
         return str(obj)
     try:
-        json.dumps(obj)
+        json.dumps(obj, allow_nan=False)
         return obj
     except (TypeError, ValueError):
         return str(obj)
 
 
-def flatten_dict(d: MutableMapping, parent_key: str = "", sep: str = "."):
-    items = []
-    for k, v in d.items():
-        new_key = parent_key + sep + k if parent_key else k
-        if isinstance(v, MutableMapping):
-            items.extend(flatten_dict(v, new_key, sep=sep).items())
-        else:
-            items.append((new_key, v))
-    return dict(items)
-
-
-def make_hashable(val):
-    if isinstance(val, list):
-        return tuple(val)
-    if isinstance(val, dict):
-        return json.dumps(val, sort_keys=True)
-    return val
-
-
-def display_value(val):
-    # Convert tuples back to lists for display, and pretty-print JSON strings
-    if isinstance(val, tuple):
-        return str(list(val))
-    try:
-        if isinstance(val, str):
-            loaded = json.loads(val)
-            if isinstance(loaded, dict) or isinstance(loaded, list):
-                return json.dumps(loaded, indent=2)
-    except json.JSONDecodeError:
-        pass  # Not a JSON string; fall through to default str(val) representation
-    return str(val)
-
-
 def map_kwargs_to_pydantic(
     model_class: Type[T], kwargs: Dict[str, Any], pop: bool = True
 ) -> Dict[str, Any]:
-    """
-    Extracts keys from kwargs that match the fields of a Pydantic model.
-
-    Args:
-        model_class: The Pydantic model class.
-        kwargs: The dictionary of arguments (e.g., from Click).
-        pop: If True, removes the matched keys from kwargs.
-
-    Returns:
-        A dictionary of arguments suitable for initializing the model.
-    """
+    """Extract keys from ``kwargs`` matching ``model_class`` fields."""
     model_fields = model_class.model_fields.keys()
     result = {}
-    # Iterate over a copy of keys since we might pop
     for k in list(kwargs.keys()):
         if k in model_fields and kwargs[k] is not None:
             if pop:

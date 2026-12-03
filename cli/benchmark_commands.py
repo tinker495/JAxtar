@@ -1,16 +1,29 @@
 """Tyro benchmark commands for exact datasets and generated workloads."""
 
+from __future__ import annotations
+
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
+from typing import Annotated
 
 import tyro
 from rich.console import Console
+from rich.markup import escape
 
 from config.algorithm_registry import SEARCH_ALGORITHM_CATALOG, SearchAlgorithmEntry
+from helpers.capture import tee_console
+from helpers.config_printer import print_config
+from helpers.eval_accuracy import ModelAccuracyEvaluator
+from helpers.eval_reporter import EvalReporter, compare_eval_units
+from neural_util.neural_distance_base import NeuralDistanceBase
 
-from .comparison_generator import ComparisonGenerator
-from .evaluation_runner import run_evaluation_sweep
+from .config_utils import enrich_config
+from .evaluation_runner import (
+    SearchSweepEvaluator,
+    build_eval_config_payload,
+    build_stage0_eval_set,
+)
 from .options import (
     HeuristicBenchmarkArgs,
     QFunctionBenchmarkArgs,
@@ -32,22 +45,93 @@ def _build_benchmark_command(entry: SearchAlgorithmEntry):
         kwargs = resolve_benchmark(asdict(options))
         kwargs = resolve_eval(kwargs, variant="beam" if entry.is_beam else "default")
         kwargs = resolve_search_model(kwargs, entry.component_kind, is_benchmark=True)
-        run_evaluation_sweep(
-            puzzle=kwargs["puzzle"],
-            puzzle_name=kwargs["puzzle_name"],
-            search_model=kwargs[entry.component_kind],
-            search_model_name=entry.component_kind,
-            run_label=entry.python_id,
-            search_builder_fn=entry.builder_fn,
-            eval_options=kwargs["eval_options"],
-            puzzle_opts=kwargs["puzzle_opts"],
-            benchmark=kwargs.get("benchmark"),
-            benchmark_name=kwargs.get("benchmark_name"),
-            benchmark_bundle=kwargs.get("benchmark_bundle"),
-            benchmark_cli_options=kwargs.get("benchmark_cli_options", {}),
-            output_dir=kwargs["output_dir"],
-            node_metric_label=entry.node_metric_label,
+
+        puzzle = kwargs["puzzle"]
+        puzzle_name = kwargs["puzzle_name"]
+        puzzle_opts = kwargs["puzzle_opts"]
+        eval_options = kwargs["eval_options"]
+        search_model = kwargs[entry.component_kind]
+        benchmark = kwargs.get("benchmark")
+        benchmark_name = kwargs.get("benchmark_name")
+        benchmark_args = kwargs.get("benchmark_args")
+        k_max = int(kwargs.get("k_max", 50))
+
+        timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        base_name = eval_options.run_name or f"{puzzle_name}_{entry.python_id}_{timestamp}"
+        output_dir = (
+            Path(kwargs["output_dir"]) if kwargs.get("output_dir") else Path("runs") / base_name
         )
+        output_dir.mkdir(parents=True, exist_ok=True)
+        console = Console()
+
+        with tee_console(output_dir / "console.log"):
+            evaluator = SearchSweepEvaluator(
+                puzzle=puzzle,
+                puzzle_name=puzzle_name,
+                search_model=search_model,
+                search_model_name=entry.component_kind,
+                search_builder_fn=entry.builder_fn,
+                eval_options=eval_options,
+                puzzle_opts=puzzle_opts,
+                node_metric_label=entry.node_metric_label,
+                run_label=entry.python_id,
+                uses_pop_ratio=entry.uses_pop_ratio,
+                benchmark=benchmark,
+                benchmark_name=benchmark_name,
+                benchmark_cli_options=kwargs.get("benchmark_cli_options"),
+                console=console,
+            )
+
+            config_title = f"{entry.python_id.replace('_', ' ').title()} Evaluation Configuration"
+            preview_payload = build_eval_config_payload(
+                puzzle_opts=puzzle_opts,
+                search_model=search_model,
+                search_model_name=entry.component_kind,
+                run_label=entry.python_id,
+                eval_options=eval_options,
+                benchmark_name=benchmark_name,
+                benchmark_args=benchmark_args,
+            )
+            print_config(config_title, enrich_config(preview_payload))
+
+            # Stage 0 -> Stage 1 (once per sweep, strictly after to_inference in resolve_search_model)
+            eval_set = build_stage0_eval_set(
+                puzzle,
+                benchmark=benchmark,
+                benchmark_name=benchmark_name,
+                benchmark_args=benchmark_args,
+                k_max=k_max,
+            )
+            accuracy_report = (
+                ModelAccuracyEvaluator(search_model, eval_set).evaluate()
+                if eval_set is not None and isinstance(search_model, NeuralDistanceBase)
+                else None
+            )
+
+            # Stage 2: pure search sweep
+            search_report = evaluator.run()
+
+            # Stage 3: unified 5-file Eval Unit (console.log written by tee_console above)
+            config_payload = build_eval_config_payload(
+                puzzle_opts=puzzle_opts,
+                search_model=search_model,
+                search_model_name=entry.component_kind,
+                run_label=entry.python_id,
+                eval_options=eval_options,
+                benchmark_name=benchmark_name,
+                benchmark_args=benchmark_args,
+                benchmark_meta=evaluator.benchmark_meta,
+            )
+            EvalReporter().report_evaluation(
+                output_dir=output_dir,
+                config_payload=config_payload,
+                accuracy_report=accuracy_report,
+                search_report=search_report,
+                step=0,
+                console=console,
+                title_prefix=f"{puzzle_name} | {entry.python_id}",
+            )
+            console.print(f"Evaluation artifacts saved in [bold]{escape(str(output_dir))}[/bold]")
 
     run.__annotations__ = {"options": schema}
     run.__name__ = entry.python_id
@@ -61,53 +145,22 @@ for _entry in SEARCH_ALGORITHM_CATALOG:
 
 @benchmark_app.command(name="compare")
 def benchmark_compare(
-    run_dirs: tyro.conf.Positional[tuple[Path, ...]], scatter_max_points: int = 2000
-):
-    """Compare multiple benchmark runs."""
-    if not run_dirs:
-        raise ValueError("At least one run directory is required.")
-    for directory in run_dirs:
-        if not directory.is_dir():
-            raise ValueError(f"Run directory does not exist: {directory}")
+    run_dirs: tyro.conf.Positional[tuple[Path, ...]],
+    output_dir: Annotated[
+        Path | None,
+        tyro.conf.DisallowNone,
+        tyro.conf.arg(help="Output directory for the 3-file Comparison Report."),
+    ] = None,
+) -> None:
+    """Compare 2+ schema_version=2 Eval Unit directories."""
     console = Console()
-    actual_run_dirs = []
-    for run_dir_str in run_dirs:
-        run_dir = Path(run_dir_str)
-        if (run_dir / "results.csv").exists():
-            actual_run_dirs.append(str(run_dir_str))
-            continue
-        sub_dirs_found = [
-            str(sub_dir)
-            for sub_dir in run_dir.iterdir()
-            if sub_dir.is_dir() and (sub_dir / "results.csv").exists()
-        ]
-        if sub_dirs_found:
-            console.print(f"Found {len(sub_dirs_found)} sub-runs in [bold]{run_dir}[/bold]")
-            actual_run_dirs.extend(sub_dirs_found)
-        else:
-            console.print(
-                f"[yellow]Warning: Directory {run_dir} is not a valid run and contains no sub-runs."
-                f"Skipping.[/yellow]"
-            )
-
-    if not actual_run_dirs:
-        console.print("[bold red]Error: No valid run directories found to compare.[/bold red]")
-        return
-
-    if len(run_dirs) == 1 and Path(run_dirs[0]).is_dir():
-        output_dir = Path(run_dirs[0])
-    else:
-        timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-        output_dir = Path("runs") / f"comparison_{timestamp}"
-
-    output_dir.mkdir(parents=True, exist_ok=True)
-    comparison_generator = ComparisonGenerator(
-        run_dirs=sorted(set(actual_run_dirs)),
-        output_dir=output_dir,
-        scatter_max_points=scatter_max_points,
+    target_dir = (
+        output_dir
+        if output_dir is not None
+        else Path("runs") / f"comparison_{datetime.now().strftime('%Y%m%d-%H%M%S')}"
     )
-    comparison_generator.generate_report()
-    console.print(f"Comparison report saved in [bold]{output_dir}[/bold]")
+    compare_eval_units(run_dirs, output_dir=target_dir, console=console)
+    console.print(f"Comparison report saved in [bold]{escape(str(target_dir))}[/bold]")
 
 
 def benchmark(args=None):
