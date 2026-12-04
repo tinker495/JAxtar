@@ -188,13 +188,8 @@ def _heuristic_beam_loop_builder(
         selected_dists = flat_dist[selected_idx]
         selected_actions = (selected_idx // sr_beam_width).astype(ACTION_DTYPE)
         selected_parents = flat_parents[selected_idx]
+        # Top-k selects distinct slots from children already deduplicated before evaluation.
         selected_valid = jnp.logical_and(keep_mask, flat_valid[selected_idx])
-        unique_valid = xnp.unique_mask(
-            selected_states,
-            key=selected_scores,
-            filled=selected_valid,
-        )
-        selected_valid = jnp.logical_and(selected_valid, unique_valid)
 
         selected_costs = jnp.where(selected_valid, selected_costs, jnp.inf)
         selected_dists = jnp.where(selected_valid, selected_dists, jnp.inf)
