@@ -265,16 +265,19 @@ def _bi_astar_d_loop_builder(
                         forward_solve_config, sel_states, sel_valid
                     )
 
-                    def _scan_backup(carry, inputs):
+                    def _scan_backup(best, inputs):
                         succ_slice, cost_slice = inputs
                         h_succ = variable_heuristic_batch_switcher(
                             heuristic_params, succ_slice, sel_valid
                         ).astype(KEY_DTYPE)
                         q_est = h_succ + cost_slice.astype(KEY_DTYPE)
-                        return carry, q_est
+                        return jnp.minimum(best, q_est), None
 
-                    _, q_chunks = jax.lax.scan(_scan_backup, None, (succ_states, succ_costs))
-                    v_sel = jnp.min(q_chunks, axis=0).astype(KEY_DTYPE)
+                    v_sel, _ = jax.lax.scan(
+                        _scan_backup,
+                        jnp.full(sel_valid.shape, jnp.inf, dtype=KEY_DTYPE),
+                        (succ_states, succ_costs),
+                    )
 
                     heur_flat = heuristic_vals.flatten()
                     updated = jnp.where(sel_valid, v_sel, heur_flat[sel_idx])
