@@ -52,34 +52,27 @@ class TSPHeuristic(Heuristic):
 
             def _compute_mst(_):
                 first_idx = jnp.argmin(jnp.where(remaining_mask, 0, n + 1))
-                visited = jnp.zeros(n, dtype=jnp.bool_).at[first_idx].set(True)
+                pending = remaining_mask.at[first_idx].set(False)
+                # Each entry is the cheapest edge from any tree vertex to that city.
+                # Adding a vertex can only improve it via the new vertex's row.
+                cheapest = dist_matrix[first_idx]
                 weight0 = jnp.float32(0.0)
 
-                def body(carry, _):
-                    visited_inner, w_inner = carry
-                    mask_cols = remaining_mask & (~visited_inner)
+                def body(_, carry):
+                    pending, cheapest, weight = carry
 
-                    def _add_edge(carry_in):
-                        v_in, w_in = carry_in
-                        mask_rows = v_in
-                        edge_mask = mask_rows[:, None] & mask_cols[None, :]
-                        candidate = jnp.where(edge_mask, dist_matrix, jnp.inf)
-                        min_costs = jnp.min(candidate, axis=0)
-                        idx = jnp.argmin(min_costs)
+                    def add_edge():
+                        candidates = jnp.where(pending, cheapest, jnp.inf)
+                        idx = jnp.argmin(candidates)
+                        return (
+                            pending.at[idx].set(False),
+                            jnp.minimum(cheapest, dist_matrix[idx]),
+                            weight + candidates[idx],
+                        )
 
-                        w_in = w_in + min_costs[idx]
-                        v_in = v_in.at[idx].set(True)
-                        return v_in, w_in
+                    return jax.lax.cond(jnp.any(pending), add_edge, lambda: carry)
 
-                    visited_inner, w_inner = jax.lax.cond(
-                        jnp.any(mask_cols), _add_edge, lambda c: c, (visited_inner, w_inner)
-                    )
-
-                    return (visited_inner, w_inner), None
-
-                (visited_final, total_weight), _ = jax.lax.scan(
-                    body, (visited, weight0), xs=jnp.arange(n)
-                )
+                _, _, total_weight = jax.lax.fori_loop(0, n, body, (pending, cheapest, weight0))
                 return total_weight
 
             return jax.lax.cond(num_remaining <= 1, _return_zero, _compute_mst, None)
