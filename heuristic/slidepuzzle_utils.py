@@ -4,7 +4,32 @@ import jax
 import jax.numpy as jnp
 from puxle import SlidePuzzle
 
-from JAxtar.slidepuzzle_coordinates import target_positions
+
+def _target_positions(tiles: jax.Array, goal: jax.Array, size: int) -> jax.Array:
+    """Return each tile's first goal coordinate, or (0, 0) for missing tiles.
+
+    Kept local to the analytic SlidePuzzle helper to preserve Search Core
+    puzzle-agnosticism and avoid coupling analytic heuristics with ``neural_util``.
+    """
+    if (
+        tiles.dtype == goal.dtype == jnp.uint8
+        and tiles.ndim == goal.ndim == 1
+        and tiles.size
+        and goal.size
+    ):
+        # Batched evaluators share the goal. Use min to preserve the first
+        # matching position even for goals containing duplicate tiles.
+        count = goal.size
+        first = jnp.full((256,), count, dtype=jnp.int32)
+        first = first.at[goal].min(jnp.arange(count, dtype=jnp.int32))
+        index = jnp.where(first == count, 0, first)[tiles]
+        return jnp.stack((index // size, index % size), axis=-1).astype(jnp.int8)
+
+    def position(tile):
+        index = jnp.argmax(goal == tile)
+        return index // size, index % size
+
+    return jnp.array([position(tile) for tile in tiles], dtype=jnp.int8)
 
 
 def diff_pos(
@@ -26,7 +51,7 @@ def diff_pos(
         holds the target positions for each tile in the current board.
     """
 
-    tpos = target_positions(current.board_unpacked, target.board_unpacked, puzzle_size)
+    tpos = _target_positions(current.board_unpacked, target.board_unpacked, puzzle_size)
     diff = base_xy - tpos
     return (diff, tpos)
 

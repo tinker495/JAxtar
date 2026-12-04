@@ -52,6 +52,46 @@ UNAPPROVED_PACKAGE_CHILDREN: dict[str, frozenset[str]] = {
     "puxle": frozenset({"core", "puzzles", "render", "utils", "cli", "world_model"}),
 }
 
+JAXTAR_FORBIDDEN_CORE_IMPORTERS: frozenset[str] = frozenset(
+    {"heuristic", "qfunction", "neural_util", "train_util"}
+)
+
+JAXTAR_CONFIG_CORE_IMPORTER_FILES: frozenset[str] = frozenset({"config/algorithm_registry.py"})
+
+JAXTAR_CORE_ALLOWED_INTRA_TARGETS: frozenset[str] = frozenset(
+    {
+        "heuristic.heuristic_base",
+        "qfunction.q_base",
+        "helpers.jax_compile",
+    }
+)
+
+_AGNOSTIC_INFRA_PUXLE_EXPORTS: dict[str, frozenset[str]] = {
+    "puxle": frozenset({"Puzzle", "PuzzleMetadata"}),
+    "puxle.benchmark": frozenset({"Benchmark", "BenchmarkSample"}),
+}
+
+JAXTAR_PUZZLE_AGNOSTIC_PUXLE_EXPORTS: dict[str, dict[str, frozenset[str]]] = {
+    "JAxtar": {
+        "puxle": frozenset({"Puzzle"}),
+    },
+    "qfunction": _AGNOSTIC_INFRA_PUXLE_EXPORTS,
+    "train_util": _AGNOSTIC_INFRA_PUXLE_EXPORTS,
+    "helpers": _AGNOSTIC_INFRA_PUXLE_EXPORTS,
+    "cli": _AGNOSTIC_INFRA_PUXLE_EXPORTS,
+}
+
+JAXTAR_PUZZLE_AGNOSTIC_PUXLE_WHOLE_MODULES: dict[str, frozenset[str]] = {
+    "JAxtar": frozenset(),
+    "qfunction": frozenset({"puxle.core.trajectory"}),
+    "train_util": frozenset({"puxle.core.trajectory"}),
+    "helpers": frozenset({"puxle.core.trajectory"}),
+    "cli": frozenset({"puxle.core.trajectory"}),
+}
+
+# `helpers/util.py::runtime_provenance` bare-imports `puxle` solely to read `puxle.__file__`.
+JAXTAR_BARE_PUXLE_IMPORT_PACKAGES: frozenset[str] = frozenset({"helpers"})
+
 EXCLUDED_PARTS = {
     "__pycache__",
     ".pytest_cache",
@@ -119,12 +159,281 @@ def _display_path(root: Path, path: Path) -> str:
         return str(path)
 
 
+def _jaxtar_package_relpath(root: Path, path: Path, source_top: str) -> str:
+    resolved = path.resolve()
+    try:
+        return resolved.relative_to(root.resolve()).as_posix()
+    except ValueError:
+        pass
+    parts = resolved.parts
+    for idx, part in enumerate(parts):
+        if part == source_top:
+            return "/".join(parts[idx:])
+    return path.name
+
+
+def _infer_source_top(root: Path, path: Path) -> str:
+    resolved = path.resolve()
+    try:
+        rel = resolved.relative_to(root.resolve())
+        if rel.parts and rel.parts[0] in SOURCE_ROOTS:
+            return rel.parts[0]
+    except ValueError:
+        for part in reversed(resolved.parts[:-1]):
+            if part in SOURCE_ROOTS:
+                return part
+    return "JAxtar"
+
+
+def _check_jaxtar_intra_import(
+    source_top: str,
+    pkg_relpath: str,
+    top: str,
+    target_name: str,
+    asname: str | None,
+    lineno: int,
+    rel_path: str,
+    raw: str,
+) -> SeamViolation | None:
+    if top == "JAxtar":
+        if source_top in JAXTAR_FORBIDDEN_CORE_IMPORTERS:
+            return SeamViolation(
+                path=rel_path,
+                lineno=lineno,
+                kind="reverse-package-dependency",
+                raw_import=raw,
+                reason=(
+                    f"`{source_top}` must not import Search Core `JAxtar` (`{target_name}`); "
+                    "keep puzzle-specific or evaluator helpers outside `JAxtar/`."
+                ),
+            )
+        if source_top == "config" and pkg_relpath not in JAXTAR_CONFIG_CORE_IMPORTER_FILES:
+            return SeamViolation(
+                path=rel_path,
+                lineno=lineno,
+                kind="reverse-package-dependency",
+                raw_import=raw,
+                reason=(
+                    f"`{pkg_relpath}` must not import Search Core `JAxtar` (`{target_name}`); "
+                    f"only {', '.join(sorted(JAXTAR_CONFIG_CORE_IMPORTER_FILES))} may wire Search Core."
+                ),
+            )
+    if source_top == "JAxtar":
+        if target_name not in JAXTAR_CORE_ALLOWED_INTRA_TARGETS:
+            return SeamViolation(
+                path=rel_path,
+                lineno=lineno,
+                kind="disallowed-core-dependency",
+                raw_import=raw,
+                reason=(
+                    f"Search Core `JAxtar` cannot import `{target_name}`; allowed intra-repo targets are "
+                    f"{', '.join(sorted(JAXTAR_CORE_ALLOWED_INTRA_TARGETS))}."
+                ),
+            )
+        # Unaliased dotted imports bind the parent package (`heuristic`, `qfunction`, `helpers`),
+        # exposing sibling concrete modules via lazy package exports.
+        if asname is None and "." in target_name:
+            return SeamViolation(
+                path=rel_path,
+                lineno=lineno,
+                kind="disallowed-core-dependency",
+                raw_import=raw,
+                reason=(
+                    f"Search Core `JAxtar` must use `from {target_name} import ...` or an explicit alias "
+                    f"instead of bare `import {target_name}` (which binds `{top}`)."
+                ),
+            )
+    return None
+
+
+def _check_jaxtar_intra_import_from(
+    source_top: str,
+    pkg_relpath: str,
+    top: str,
+    mod: str,
+    aliases: list[ast.alias],
+    lineno: int,
+    rel_path: str,
+    raw: str,
+) -> list[SeamViolation]:
+    if top == "JAxtar":
+        violation = _check_jaxtar_intra_import(
+            source_top, pkg_relpath, top, mod, None, lineno, rel_path, raw
+        )
+        return [] if violation is None else [violation]
+    if source_top != "JAxtar" or mod in JAXTAR_CORE_ALLOWED_INTRA_TARGETS:
+        return []
+    invalid_targets: list[str] = []
+    for alias in aliases:
+        if alias.name == "*":
+            if mod not in invalid_targets:
+                invalid_targets.append(mod)
+            continue
+        candidate = f"{mod}.{alias.name}"
+        if candidate not in JAXTAR_CORE_ALLOWED_INTRA_TARGETS and candidate not in invalid_targets:
+            invalid_targets.append(candidate)
+    return [
+        SeamViolation(
+            path=rel_path,
+            lineno=lineno,
+            kind="disallowed-core-dependency",
+            raw_import=raw,
+            reason=(
+                f"Search Core `JAxtar` cannot import `{target}`; allowed intra-repo targets are "
+                f"{', '.join(sorted(JAXTAR_CORE_ALLOWED_INTRA_TARGETS))}."
+            ),
+        )
+        for target in invalid_targets
+    ]
+
+
+def _check_jaxtar_agnostic_puxle_import(
+    source_top: str,
+    alias: ast.alias,
+    lineno: int,
+    rel_path: str,
+    raw: str,
+    bare_puxle_aliases: set[str],
+) -> SeamViolation | None:
+    if source_top not in JAXTAR_PUZZLE_AGNOSTIC_PUXLE_EXPORTS:
+        return None
+    if alias.name in JAXTAR_PUZZLE_AGNOSTIC_PUXLE_WHOLE_MODULES[source_top]:
+        if alias.asname is None:
+            # Unaliased `import puxle.core.trajectory` binds `puxle`; track it so
+            # `puxle.<ConcretePuzzle>` accesses are still rejected.
+            bare_puxle_aliases.add("puxle")
+        return None
+    if alias.name == "puxle" and source_top in JAXTAR_BARE_PUXLE_IMPORT_PACKAGES:
+        bare_puxle_aliases.add(alias.asname or "puxle")
+        return None
+    return SeamViolation(
+        path=rel_path,
+        lineno=lineno,
+        kind="concrete-puzzle-in-agnostic-package",
+        raw_import=raw,
+        reason=(
+            f"Puzzle-agnostic package `{source_top}` cannot bare-import `{alias.name}`; "
+            "import only abstract contracts explicitly."
+        ),
+    )
+
+
+def _check_jaxtar_agnostic_puxle_import_from(
+    source_top: str,
+    mod: str,
+    aliases: list[ast.alias],
+    lineno: int,
+    rel_path: str,
+    raw: str,
+) -> list[SeamViolation]:
+    if source_top not in JAXTAR_PUZZLE_AGNOSTIC_PUXLE_EXPORTS:
+        return []
+    whole_modules = JAXTAR_PUZZLE_AGNOSTIC_PUXLE_WHOLE_MODULES[source_top]
+    if mod in whole_modules:
+        return []
+    allowed_by_mod = JAXTAR_PUZZLE_AGNOSTIC_PUXLE_EXPORTS[source_top]
+    violations: list[SeamViolation] = []
+    if mod not in allowed_by_mod:
+        for alias in aliases:
+            if alias.name != "*" and f"{mod}.{alias.name}" in whole_modules:
+                continue
+            violations.append(
+                SeamViolation(
+                    path=rel_path,
+                    lineno=lineno,
+                    kind="concrete-puzzle-in-agnostic-package",
+                    raw_import=raw,
+                    reason=(
+                        f"Puzzle-agnostic package `{source_top}` cannot import `{mod}.{alias.name}`; "
+                        "keep concrete puzzle dependencies in `config`, `heuristic`, or `neural_util`."
+                    ),
+                )
+            )
+        return violations
+    allowed_names = allowed_by_mod[mod]
+    for alias in aliases:
+        if alias.name == "*" or alias.name not in allowed_names:
+            violations.append(
+                SeamViolation(
+                    path=rel_path,
+                    lineno=lineno,
+                    kind="concrete-puzzle-in-agnostic-package",
+                    raw_import=raw,
+                    reason=(
+                        f"Puzzle-agnostic package `{source_top}` cannot import `{mod}.{alias.name}`; "
+                        f"allowed exports from `{mod}` are {', '.join(sorted(allowed_names))}."
+                    ),
+                )
+            )
+    return violations
+
+
+def _check_bare_puxle_attribute_access(
+    tree: ast.AST,
+    source_top: str,
+    rel_path: str,
+    bare_puxle_aliases: set[str],
+) -> list[SeamViolation]:
+    if not bare_puxle_aliases:
+        return []
+    allowed_exports = JAXTAR_PUZZLE_AGNOSTIC_PUXLE_EXPORTS[source_top]["puxle"]
+    whole_modules = JAXTAR_PUZZLE_AGNOSTIC_PUXLE_WHOLE_MODULES[source_top]
+    parent_by_id: dict[int, ast.AST] = {}
+    for parent in ast.walk(tree):
+        for child in ast.iter_child_nodes(parent):
+            parent_by_id[id(child)] = parent
+
+    violations: list[SeamViolation] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Attribute):
+            continue
+        # Only inspect the outermost Attribute of a dotted chain (`puxle.core.trajectory.X`).
+        if id(node) in parent_by_id:
+            parent = parent_by_id[id(node)]
+            if isinstance(parent, ast.Attribute) and parent.value is node:
+                continue
+        attrs: list[str] = []
+        cur: ast.AST = node
+        while isinstance(cur, ast.Attribute):
+            attrs.append(cur.attr)
+            cur = cur.value
+        if not isinstance(cur, ast.Name) or cur.id not in bare_puxle_aliases:
+            continue
+        attrs.reverse()
+        first_attr = attrs[0]
+        if (first_attr.startswith("__") and first_attr.endswith("__")) or (
+            first_attr in allowed_exports
+        ):
+            continue
+        dotted_canonical = ".".join(("puxle", *attrs))
+        if any(
+            dotted_canonical == whole or dotted_canonical.startswith(f"{whole}.")
+            for whole in whole_modules
+        ):
+            continue
+        violations.append(
+            SeamViolation(
+                path=rel_path,
+                lineno=node.lineno,
+                kind="concrete-puzzle-in-agnostic-package",
+                raw_import=".".join((cur.id, *attrs)),
+                reason=(
+                    f"Puzzle-agnostic package `{source_top}` cannot access `{dotted_canonical}`; "
+                    f"allowed attributes are dunder metadata or {', '.join(sorted(allowed_exports))}."
+                ),
+            )
+        )
+    return violations
+
+
 def check_file_for_leaks(root: Path, path: Path, source_top: str) -> list[SeamViolation]:
     source = path.read_text(encoding="utf-8")
     tree = ast.parse(source, filename=str(path))
     rel_path = _display_path(root, path)
+    pkg_relpath = _jaxtar_package_relpath(root, path, source_top)
     violations: list[SeamViolation] = []
     intra_pkgs = frozenset(SOURCE_ROOTS)
+    bare_puxle_aliases: set[str] = set()
 
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -159,19 +468,39 @@ def check_file_for_leaks(root: Path, path: Path, source_top: str) -> list[SeamVi
                                 ),
                             )
                         )
-                elif top in intra_pkgs and top != source_top and _has_private_segment(alias.name):
-                    violations.append(
-                        SeamViolation(
-                            path=rel_path,
-                            lineno=node.lineno,
-                            kind="private-cross-package-import",
-                            raw_import=raw,
-                            reason=(
-                                f"Private cross-package import `{alias.name}` from `{top}`; "
-                                "promote the helper or keep it behind a public seam."
-                            ),
+                    elif top == "puxle":
+                        agnostic_violation = _check_jaxtar_agnostic_puxle_import(
+                            source_top, alias, node.lineno, rel_path, raw, bare_puxle_aliases
                         )
-                    )
+                        if agnostic_violation is not None:
+                            violations.append(agnostic_violation)
+                elif top in intra_pkgs and top != source_top:
+                    if _has_private_segment(alias.name):
+                        violations.append(
+                            SeamViolation(
+                                path=rel_path,
+                                lineno=node.lineno,
+                                kind="private-cross-package-import",
+                                raw_import=raw,
+                                reason=(
+                                    f"Private cross-package import `{alias.name}` from `{top}`; "
+                                    "promote the helper or keep it behind a public seam."
+                                ),
+                            )
+                        )
+                    else:
+                        layer_violation = _check_jaxtar_intra_import(
+                            source_top,
+                            pkg_relpath,
+                            top,
+                            alias.name,
+                            alias.asname,
+                            node.lineno,
+                            rel_path,
+                            raw,
+                        )
+                        if layer_violation is not None:
+                            violations.append(layer_violation)
         elif isinstance(node, ast.ImportFrom):
             if node.level or not node.module:
                 continue
@@ -198,20 +527,39 @@ def check_file_for_leaks(root: Path, path: Path, source_top: str) -> list[SeamVi
                         )
                     )
                     continue
-                imports_internal_child = mod == top and any(
-                    alias.name in UNAPPROVED_PACKAGE_CHILDREN[top] for alias in node.names
-                )
-                if mod not in SANCTIONED_SEAMS[top] or imports_internal_child:
-                    violations.append(
-                        SeamViolation(
-                            path=rel_path,
-                            lineno=node.lineno,
-                            kind="internal-cross-repo-seam",
-                            raw_import=raw,
-                            reason=(
-                                f"Unsanctioned internal seam `{mod}` imported from "
-                                f"`{target_repo}`; use a sanctioned seam or update CONTEXT.md."
-                            ),
+                invalid_seams: list[str] = []
+                for alias in node.names:
+                    if alias.name == "*":
+                        if mod not in SANCTIONED_SEAMS[top] and mod not in invalid_seams:
+                            invalid_seams.append(mod)
+                        continue
+                    candidate = f"{mod}.{alias.name}"
+                    if mod == top and alias.name in UNAPPROVED_PACKAGE_CHILDREN[top]:
+                        if candidate not in invalid_seams:
+                            invalid_seams.append(candidate)
+                        continue
+                    if candidate in SANCTIONED_SEAMS[top]:
+                        continue
+                    if mod not in SANCTIONED_SEAMS[top] and mod not in invalid_seams:
+                        invalid_seams.append(mod)
+                if invalid_seams:
+                    for invalid_seam in invalid_seams:
+                        violations.append(
+                            SeamViolation(
+                                path=rel_path,
+                                lineno=node.lineno,
+                                kind="internal-cross-repo-seam",
+                                raw_import=raw,
+                                reason=(
+                                    f"Unsanctioned internal seam `{invalid_seam}` imported from "
+                                    f"`{target_repo}`; use a sanctioned seam or update CONTEXT.md."
+                                ),
+                            )
+                        )
+                elif top == "puxle":
+                    violations.extend(
+                        _check_jaxtar_agnostic_puxle_import_from(
+                            source_top, mod, node.names, node.lineno, rel_path, raw
                         )
                     )
             elif top in intra_pkgs and top != source_top:
@@ -228,6 +576,22 @@ def check_file_for_leaks(root: Path, path: Path, source_top: str) -> list[SeamVi
                             ),
                         )
                     )
+                else:
+                    violations.extend(
+                        _check_jaxtar_intra_import_from(
+                            source_top,
+                            pkg_relpath,
+                            top,
+                            mod,
+                            node.names,
+                            node.lineno,
+                            rel_path,
+                            raw,
+                        )
+                    )
+    violations.extend(
+        _check_bare_puxle_attribute_access(tree, source_top, rel_path, bare_puxle_aliases)
+    )
     return violations
 
 
@@ -247,7 +611,8 @@ def main() -> int:
     violations: list[SeamViolation] = []
     if args.check_file is not None:
         files_checked = 1
-        violations.extend(check_file_for_leaks(root, args.check_file.resolve(), "JAxtar"))
+        target = args.check_file.resolve()
+        violations.extend(check_file_for_leaks(root, target, _infer_source_top(root, target)))
     else:
         files = iter_source_files(root)
         files_checked = len(files)
