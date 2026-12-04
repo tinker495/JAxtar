@@ -9,6 +9,7 @@ import chex
 import jax
 import jax.numpy as jnp
 
+from JAxtar.slidepuzzle_coordinates import target_positions
 from neural_util.dtypes import DTYPE
 
 
@@ -225,13 +226,5 @@ def slidepuzzle_diff_pos(
         Array of shape [size*size, 2] with coordinate differences.
     """
 
-    def to_xy(index):
-        return index // puzzle_size, index % puzzle_size
-
-    def pos(num, board):
-        return to_xy(jnp.argmax(board == num))
-
-    tpos = jnp.array(
-        [pos(i, target_board_unpacked) for i in current_board_unpacked], dtype=jnp.int8
-    )  # [size*size, 2]
+    tpos = target_positions(current_board_unpacked, target_board_unpacked, puzzle_size)
     return base_xy - tpos

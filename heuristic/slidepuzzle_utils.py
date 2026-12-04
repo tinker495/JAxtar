@@ -4,6 +4,8 @@ import jax
 import jax.numpy as jnp
 from puxle import SlidePuzzle
 
+from JAxtar.slidepuzzle_coordinates import target_positions
+
 
 def diff_pos(
     current: SlidePuzzle.State,
@@ -24,15 +26,7 @@ def diff_pos(
         holds the target positions for each tile in the current board.
     """
 
-    def to_xy(index):
-        return index // puzzle_size, index % puzzle_size
-
-    def pos(num, board):
-        return to_xy(jnp.argmax(board == num))
-
-    tpos = jnp.array(
-        [pos(i, target.board_unpacked) for i in current.board_unpacked], dtype=jnp.int8
-    )
+    tpos = target_positions(current.board_unpacked, target.board_unpacked, puzzle_size)
     diff = base_xy - tpos
     return (diff, tpos)
 
