@@ -5,7 +5,7 @@ Search Base for Iterative Deepening Algorithms (IDA* / ID-Q*)
 import time
 from dataclasses import replace
 from functools import partial
-from typing import Annotated, Any, Callable
+from typing import Annotated, Any, Callable, Protocol, cast
 
 import chex
 import jax
@@ -29,6 +29,17 @@ from JAxtar.solution_trace import (
     action_pad_int,
 )
 from JAxtar.utils.array_ops import batched_state_equal, stable_partition_three
+
+
+class _ExpansionRows(Protocol):
+    """Fields of the state-specific record returned by build_id_node_batch."""
+
+    state: Xtructurable
+    cost: jax.Array
+    depth: jax.Array
+    trail: Xtructurable
+    parent_trace: jax.Array
+    action: jax.Array
 
 
 def _bounded_scatter_leaf(stack_arr, update_arr, start, n_write):
@@ -593,7 +604,7 @@ class IDSearchResult:
         # Sort eligible children first, then worst to best for LIFO. A separate
         # eligibility key keeps even a valid -inf score ahead of discarded rows.
         perm = jnp.lexsort((-fs, ~keep_mask))
-        ordered = xnp.take(node_batch, perm, axis=0)
+        ordered = cast(_ExpansionRows, xnp.take(node_batch, perm, axis=0))
         n_push = jnp.sum(keep_mask)
 
         # Optionally update next_bound from pruned nodes
