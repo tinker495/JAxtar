@@ -1,50 +1,61 @@
-# Offline Evidence Rubric, Denominators, and Execution Mechanisms
+# Offline Evidence Rubric, Kernel-Chain Ownership, and Execution Mechanisms
 
-Disclosed reference for `jaxtar-gpu-performance`. Consult when assigning Tier 1–4 labels, separating performance denominators, inspecting offline XLA/PTX compiler outputs, or screening hypotheses against hardware failure mechanisms.
+Disclosed reference for `jaxtar-gpu-performance`. Consult when tracing a compiled solver hotspot to its owning repository (`PuXle`, `Xtructure`, `JAxtar`), assigning Tier 1–4 labels, separating denominators, inspecting offline XLA/PTX compiler artifacts, or screening against hardware failure mechanisms.
 
-## 1. Tier 1–4 Evidence Rubric
+## 1. Kernel-Chain Ownership Map (`PuXle → Xtructure → JAxtar`)
+
+A compiled `JAxtar` search executable (`jit_astar`, `jit_astar_d`, `jit_qstar`, `jit_bi_*`, `jit_id_*`, `jit_beam`) fuses JAX kernels across all three repositories. Always trace a hot XLA op or memory allocation back to its **source owner** and open the PR in that repository (cross-check `CONTEXT.md` and `CODING_STANDARDS.md#cross-repository-ownership`):
+
+| Kernel-Chain Stage | Owning Repo | Representative Modules & Operations | Patch Target Rule |
+|---|---|---|---|
+| **Puzzle transitions & logical schemas** | **`PuXle`** (`tinker495/PuXle`) | `puxle/puzzles/*.py`, `puxle/core/*` (`_apply`, `_get_neighbours`, `batched_get_neighbours`, `get_inverse_neighbours`, `is_solved`, logical `State`/`SolveConfig` schemas, `WorldModelPuzzle`, `trajectory`) | Patch `PuXle` directly when transition math, goal checks, or inverse moves dominate HLO/CUPTI. If the cost is bitpack/unpack codec or sparse packed-field access, patch `Xtructure` instead of hand-rolling raw packed-byte math inside `PuXle`. |
+| **Batched data structures, bitpacking, hashing & masked array ops** | **`Xtructure`** (`tinker495/Xtructure`) | `xtructure/bgpq/*`, `xtructure/hashtable/*`, `xtructure/stack/*`, `xtructure/queue/*`, `xtructure/numpy/*` (`unique_mask`, `update_on_condition`, `take`, `where`), `xtructure/core/{hash,packing,bitpack_accessors}.py`, `xtructure/core/layout/bitpack.py` (`from_unpacked`, `set_unpacked`, `*_unpacked`) | Patch `Xtructure` directly when heap insert/delete, hash probing/insertion, deduplication, conditional scatter, lane hashing, packed row storage, or bitpack/unpack codec ops are the bottleneck. Never reimplement provider invariants downstream. |
+| **Search orchestration & evaluators** | **`JAxtar`** (`tinker495/JAxtar`) | `JAxtar/{stars,bi_stars,id_stars,beamsearch,utils}/*`, `heuristic/*`, `qfunction/*`, `neural_util/*` | Patch `JAxtar` when candidate selection, chunked masked eval, search loop control flow, trace recovery, analytic heuristics, or neural encoders/models own the bottleneck. |
+
+## 2. Tier 1–4 Evidence Rubric
 
 Keep **structural resource claims** (guaranteed work/byte reduction at a named shape) separate from **elapsed GPU latency hypotheses**.
 
 | Tier | Valid claim scope | Required evidence |
 |---|---|---|
-| **Tier 1** | Scoped, guaranteed structural resource reduction (allocated temporary bytes, eliminated full-capacity broadcast/scatter, eliminated host-device transfer) at a named shape and caller. Reserve latency claims for hardware measurement. | Caller-level HLO/thunk/allocation proof + equivalence check. Label elapsed GPU latency `unmeasured` until run on hardware. |
-| **Tier 2** | Strong latency hypothesis reaching a verified hot caller, backed by targeted measurements or prior paired hardware evidence on the same bottleneck. | Caller-verified reach, clean HLO/thunk delta without CUDA-Graph hazards, and the specific hardware question remaining. |
+| **Tier 1** | Scoped, guaranteed structural resource reduction (allocated temporary/output bytes, eliminated full-capacity broadcast/scatter, eliminated host-device transfer) at a named shape and downstream caller. Reserve latency claims for hardware measurement. | Caller-level HLO/thunk/`memory_analysis()` proof + equivalence check. Label elapsed GPU latency `unmeasured` until run on hardware. |
+| **Tier 2** | Strong latency hypothesis reaching a verified hot caller across the kernel chain, backed by targeted measurements or prior paired hardware evidence on the same bottleneck. | Caller-verified reach, clean HLO/thunk delta without CUDA-Graph hazards, and the specific hardware question remaining. |
 | **Tier 3** | Conditional latency hypothesis whose net gain depends on occupancy, sparsity, graph mode, call frequency, precision, or an added op (`lax.cond`, extra gather/scatter). | Explicit compensating cost and the paired experiment distinguishing a win from a regression. |
 | **Tier 4** | Weak common-path relevance, neutral/adverse prior history on the same subsystem, or speculative cleanup lacking discriminating hardware signal. | State what changed in the baseline or lock before reopening a mechanism previously rejected in PR history. |
 
-## 2. Denominator Discipline
+## 3. Denominator Discipline
 
 Always tag cited percentages with their exact denominator so Amdahl's law is never obscured:
 
 | Metric / Denominator | What it measures | Interpretation rule |
 |---|---|---|
-| **All GPU kernel time** (`CB_OFF` CUPTI) | Every device kernel including neural evaluator inference. | On FP32 neural workloads, neural inference dominates total kernel time; apply Amdahl's law when projecting non-neural cuts onto wall time. |
-| **Non-neural GPU time** | Search data-structure kernels (OPEN queue, hash table, frontier ops) excluding neural inference. | Distinguish non-neural share from total GPU share. Use `int8` or analytic evaluators during hardware triage to unmask non-neural changes. |
+| **All GPU kernel time** (`CB_OFF` CUPTI) | Every device kernel including neural evaluator inference, `PuXle` transitions, and `Xtructure` data structures. | On FP32 neural workloads, neural inference dominates total kernel time; apply Amdahl's law when projecting non-neural cuts onto wall time. |
+| **Non-neural GPU time** | Search data-structure (`Xtructure`), transition (`PuXle`), and frontier (`JAxtar`) kernels excluding neural inference. | Distinguish non-neural share from total GPU share. Use `int8` or analytic evaluators during hardware triage to unmask non-neural changes. |
 | **Whole-solve wall time vs `ms/step`** | Whole-solve includes post-search host trace recovery (`to_solution_trace`); `ms/step` isolates the search loop. | Report search-loop step time, trace-recovery time, and JIT compile time separately. |
 | **Graph-on (`CB_ON`) vs Graph-off (`CB_OFF`)** | `CB_ON` (`kCommandBuffer=1`) replays device graphs and amortizes launch overhead; `CB_OFF` exposes per-stage CUPTI kernel counts and durations. | Validate wall-clock latency under `CB_ON`; use `CB_OFF` CUPTI strictly for causal attribution. |
 
-## 3. Offline GPU Compiler Inspection Checklist
+## 4. Offline GPU Compiler Inspection Checklist
 
-Compile the **actual public solver step** (not an isolated micro-kernel) for the target SM with production `helpers/jax_compile.py::SEARCH_COMPILER_OPTIONS`:
+Compile the **actual downstream public `JAxtar` solver step** (not an isolated micro-kernel) for the target SM with production `helpers/jax_compile.py::SEARCH_COMPILER_OPTIONS` and `--xla_dump_to=<dir>`:
 
-| Artifact | What to check | What it leaves unmeasured |
-|---|---|---|
-| **Optimized HLO** | Elimination of full-capacity broadcasts/scatters (e.g., table-sized sentinel patterns), extra `sort`/`cumsum` ops, redundant gathers. | Runtime fusion efficiency and dynamic latency. |
-| **Allocated temporary bytes** | Static peak buffer footprint per compiled executable. | Dynamic allocator behavior and VRAM pressure with checkpoints loaded. |
-| **Final thunk schedule** | Counts of `kCommandBuffer`, `kConditional`, `kWhile`, `kCopy`, `kCustomKernel`, `kCublasLtMatmul`. Flag any growth in `kConditional` or `kCopy`. | Actual elapsed GPU time and dynamic conditional branch frequency. |
-| **PTX** | Predicated guards on atomic updates/writes, memory coalescing, register/spill indicators. | Real occupancy, L2 cache behavior, and command-buffer replay overhead. |
+| Artifact | Exact Source | What to check | What it leaves unmeasured |
+|---|---|---|---|
+| **Optimized HLO** | `*.after_optimizations.txt` | Elimination of full-capacity broadcasts/scatters, extra `sort`/`cumsum`/`while` ops, redundant gathers, or `Xtructure` unpack-repack / `PuXle` transition chains. | Runtime fusion efficiency and dynamic latency. |
+| **Static memory bytes** | `compiled.memory_analysis()` (`temp_size_in_bytes`, `output_size_in_bytes`) | Static peak temporary and output buffer footprint per compiled executable. | Dynamic allocator behavior and VRAM pressure with checkpoints loaded. |
+| **Final thunk sequence** | `*.thunk_sequence.txt` | Counts of `kCommandBuffer`, `kConditional`, `kWhile`, `kCopy`, `kCustomKernel`, `kCublasLtMatmul`. Flag any growth in `kConditional` or `kCopy`. | Actual elapsed GPU time and dynamic conditional branch frequency. |
+| **PTX** | Dumped `.ptx` modules | Predicated guards on atomic updates/writes, memory coalescing, register/spill indicators. | Real occupancy, L2 cache behavior, and command-buffer replay overhead. |
 
-## 4. Abstract Hardware Failure Mechanisms
+## 5. Abstract Hardware Failure Mechanisms
 
-Screen every hypothesis against these structural failure modes (and verify subsystem-specific precedents via Step 1 live history recon):
+Screen every hypothesis against these structural failure modes (and verify subsystem-specific precedents via Step 1 live 3-repo history recon):
 
 | Mechanism | Why offline intuition fails on physical CUDA GPUs | Screening action |
 |---|---|---|
-| **`jax.lax.cond` inside CUDA Graph** | Under `kCommandBuffer=1`, adding branches grows `kConditional` and custom-kernel overhead, often regressing total latency even when skipped work looks large. | Flag any new `lax.cond` inside search loops as a CUDA-Graph hazard (`Tier 3` max pre-hardware) requiring paired `CB_ON` measurement. |
-| **Fewer kernels at higher memory/gather cost** | Command buffers already amortize small launches; replacing cheap kernels with wider gathers, full-bucket comparisons, or extra copies trades launch count for memory traffic and VRAM. | Compare total bytes read/written and allocated temporary bytes, not kernel count alone. |
-| **Loop-carry or copy growth** | Carrying extra state tensors across `while_loop` iterations or re-indexing wide payloads adds `kCopy`/`kCustomKernel` overhead and Peak VRAM. | Inspect `while` carry width and `kCopy` count in the compiled solver step. |
+| **Downstream workaround for an upstream bottleneck** | Micro-patching `JAxtar` around an expensive `PuXle` transition or `Xtructure` bitpack/unpack/hash/dedup/packing op misses the root cost and often adds compensating gathers or masks. | Trace the fused HLO/CUPTI hotspot to its owning module first; patch `PuXle` or `Xtructure` directly when the root cost lives upstream. |
+| **`jax.lax.cond` inside CUDA Graph** | Under `kCommandBuffer=1`, adding branches grows `kConditional` and `kCopy` overhead, often regressing total latency even when skipped work looks large. | Flag any new `lax.cond` inside search loops as a CUDA-Graph hazard (`Tier 3` max pre-hardware) requiring paired `CB_ON` measurement. |
+| **Fewer kernels at higher memory/gather cost** | Command buffers already amortize small launches; replacing cheap kernels with wider gathers, extra `cumsum`/multi-key `lexsort`, or extra copies trades launch count for memory traffic and VRAM. | Compare total bytes read/written, `kCopy` count, and allocated temporary bytes, not kernel count alone. |
+| **Loop-carry or copy growth** | Carrying extra state tensors across `while_loop`/`scan` iterations or re-indexing wide payloads adds `kCopy`/`kCustomKernel` overhead and Peak VRAM. | Inspect `while` carry width and `kCopy` count in `*.thunk_sequence.txt`. |
 | **Tail serial dependency** | Reusing a sequential scan tail (`prefix[-1]`) instead of an independent reduction serializes downstream work. | Check whether an apparent op reduction introduces a data dependency on the critical path. |
-| **Mode-gated or uncalled path** | Shared helpers may be bypassed by specific solver modes (e.g., eager vs deferred look-ahead, analytic vs neural). | Confirm actual caller reach in `config/algorithm_registry.py::SEARCH_ALGORITHM_CATALOG` before estimating impact. |
-| **Subsumed or conflicting co-candidate** | A standalone gain can drop to zero or regress when stacked with a stronger root-cause patch touching the same stage. | Specify stack/LOO comparison arms against active co-candidates discovered in Step 1 history recon. |
+| **Mode-gated or uncalled path** | Shared helpers may be bypassed by specific solver modes (e.g., eager vs deferred look-ahead, analytic vs neural, puzzle size/metric). | Confirm actual caller reach in `config/algorithm_registry.py::SEARCH_ALGORITHM_CATALOG` before estimating impact. |
+| **Subsumed or conflicting co-candidate** | A standalone gain can drop to zero or regress when stacked with a stronger root-cause patch across `PuXle`, `Xtructure`, or `JAxtar`. | Specify stack/LOO comparison arms against active co-candidates discovered in Step 1 3-repo history recon. |
 | **Neutral diff with complexity/VRAM tax** | Changes that add multi-file masks, branching paths, or VRAM without a statistically clear speedup or resource win fail the performance bar. | Separate pure code simplifications from performance PRs rather than bundling them as latency wins. |
