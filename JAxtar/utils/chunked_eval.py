@@ -46,6 +46,7 @@ def chunked_masked_eval(value_fn, flat_states, flat_valid, action_size, batch_si
 
     chunk_states = xnp.reshape(sorted_states, (action_size, batch_size))
     chunk_mask = sorted_mask.reshape((action_size, batch_size))
+    chunk_rows = sorted_idx.reshape((action_size, batch_size))
 
     n_valid = jnp.sum(sorted_mask, dtype=jnp.int32)
     n_chunks = (n_valid + batch_size - 1) // batch_size
@@ -61,11 +62,9 @@ def chunked_masked_eval(value_fn, flat_states, flat_valid, action_size, batch_si
         v = value_fn(states_j, mask_j).astype(KEY_DTYPE)
         v = jnp.maximum(0.0, v)  # Ensure non-negative value
         v = jnp.where(mask_j, v, jnp.inf)
-        return j + 1, vals.at[j].set(v)
+        # Partition rows are distinct, so each chunk can write its final locations.
+        return j + 1, vals.at[chunk_rows[j]].set(v, unique_indices=True)
 
-    init_vals = jnp.full((action_size, batch_size), jnp.inf, dtype=KEY_DTYPE)
-    _, chunk_vals = jax.lax.while_loop(_cond, _body, (jnp.array(0, dtype=jnp.int32), init_vals))
-    sorted_vals = chunk_vals.reshape((flat_size,))
-    flat_vals = jnp.full((flat_size,), jnp.inf, dtype=KEY_DTYPE)
-    flat_vals = flat_vals.at[sorted_idx].set(sorted_vals)
+    init_vals = jnp.full((flat_size,), jnp.inf, dtype=KEY_DTYPE)
+    _, flat_vals = jax.lax.while_loop(_cond, _body, (jnp.array(0, dtype=jnp.int32), init_vals))
     return flat_vals
