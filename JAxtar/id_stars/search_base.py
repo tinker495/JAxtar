@@ -259,15 +259,16 @@ class IDSearchResult:
         frontier_size = frontier.valid_mask.shape[0]
         block = jnp.arange(frontier_size, dtype=jnp.int32)[:, None] * mpl
         step = jnp.arange(mpl, dtype=jnp.int32)[None, :]
-        rows = (block + step).reshape(-1)
 
         # Row k of a block points at row k-1; row 0 is a chain root.
         in_chain = jnp.logical_and(step > 0, step < frontier.depths[:, None])
         parents = jnp.where(in_chain, (block + step - 1).astype(TRACE_INDEX_DTYPE), TRACE_INVALID)
 
-        trace_parent = self.trace_parent.at[rows].set(parents.reshape(-1), mode="drop")
-        trace_action = self.trace_action.at[rows].set(
-            frontier.action_history.reshape(-1), mode="drop"
+        # Frontier blocks occupy consecutive arena rows starting at zero.
+        prefix_size = min(frontier_size * mpl, self.trace_capacity)
+        trace_parent = self.trace_parent.at[:prefix_size].set(parents.reshape(-1)[:prefix_size])
+        trace_action = self.trace_action.at[:prefix_size].set(
+            frontier.action_history.reshape(-1)[:prefix_size]
         )
         return replace(self, trace_parent=trace_parent, trace_action=trace_action)
 
