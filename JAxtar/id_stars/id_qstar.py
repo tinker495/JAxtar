@@ -24,6 +24,7 @@ from JAxtar.id_stars.id_frontier import (
     validate_non_backtracking_steps,
 )
 from JAxtar.id_stars.search_base import (
+    FRONTIER_MAX_STEPS,
     IDLoopState,
     IDSearchResult,
     apply_non_backtracking,
@@ -262,6 +263,7 @@ def _id_qstar_loop_builder(
             non_backtracking_steps=non_backtracking_steps,
             max_path_len=max_path_len,
             frontier_size=batch_size,
+            frontier_max_steps=FRONTIER_MAX_STEPS,
         )
 
         q_parameters = q_fn.prepare_q_parameters(solve_config, **kwargs)

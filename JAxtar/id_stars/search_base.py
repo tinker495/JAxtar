@@ -81,7 +81,10 @@ def apply_non_backtracking(
     return jnp.logical_and(valid_mask, jnp.logical_not(blocked))
 
 
-def build_frontier_cond(batch_size: int, max_steps: int = 100):
+FRONTIER_MAX_STEPS = 100
+
+
+def build_frontier_cond(batch_size: int, max_steps: int = FRONTIER_MAX_STEPS):
     def cond_bounded(val: tuple["IDFrontier", jax.Array]):
         frontier, i = val
         num_valid = jnp.sum(frontier.valid_mask)
@@ -125,7 +128,14 @@ class IDLoopState:
 
 
 @base_dataclass(
-    static_fields=("capacity", "action_size", "ItemCls", "max_path_len", "trace_prefix")
+    static_fields=(
+        "capacity",
+        "action_size",
+        "ItemCls",
+        "max_path_len",
+        "trace_prefix",
+        "frontier_trace_steps",
+    )
 )
 class IDSearchResult:
     """
@@ -166,9 +176,10 @@ class IDSearchResult:
     generated_count: jax.Array  # Scalar - count of generated nodes
     solution_actions_arr: jax.Array  # [max_path_len]
     solved_trace_index: jax.Array  # Scalar - arena row of the solution node
+    frontier_trace_steps: int | None = None
 
     @staticmethod
-    @partial(jax.jit, static_argnums=(0, 1, 2, 3, 4, 5, 6))
+    @partial(jax.jit, static_argnums=(0, 1, 2, 3, 4, 5, 6, 7))
     def build(
         statecls: Puzzle.State,
         capacity: int,
@@ -177,6 +188,7 @@ class IDSearchResult:
         max_path_len: int = 256,
         frontier_size: int = 1,
         seed: int = 42,
+        frontier_max_steps: int | None = None,
     ) -> "IDSearchResult":
         """
         Initialize the IDSearchResult with an empty stack and an empty trace arena.
@@ -203,10 +215,11 @@ class IDSearchResult:
 
         stack = Stack.build(capacity, IDStackItem)
 
-        # Each frontier node owns a block of `max_path_len` rows so its chain can be
-        # spliced in once and re-used by every threshold. At 5 B/row this prefix is
-        # negligible next to the dynamic region.
-        trace_prefix = int(frontier_size) * int(max_path_len)
+        # One immutable chain per frontier lane. The bounded BFS adds one link per step.
+        frontier_steps = (
+            max_path_len if frontier_max_steps is None else min(max_path_len, frontier_max_steps)
+        )
+        trace_prefix = int(frontier_size) * int(frontier_steps)
         trace_capacity = trace_prefix + int(capacity)
         trace_parent = jnp.full((trace_capacity,), TRACE_INVALID, dtype=TRACE_INDEX_DTYPE)
         trace_action = jnp.full((trace_capacity,), ACTION_PAD, dtype=ACTION_DTYPE)
@@ -223,6 +236,7 @@ class IDSearchResult:
             ItemCls=IDStackItem,
             max_path_len=int(max_path_len),
             trace_prefix=trace_prefix,
+            frontier_trace_steps=frontier_steps,
             bound=bound,
             next_bound=next_bound,
             solved=solved,
@@ -248,14 +262,18 @@ class IDSearchResult:
     def trace_capacity(self) -> int:
         return self.trace_parent.shape[0]
 
+    @property
+    def _frontier_stride(self) -> int:
+        return self.max_path_len if self.frontier_trace_steps is None else self.frontier_trace_steps
+
     def splice_frontier_trace(self, frontier: IDFrontier) -> "IDSearchResult":
         """Write each frontier node's action history into its reserved arena block.
 
-        Node ``i`` occupies rows ``[i * max_path_len, i * max_path_len + depth_i)``; the
+        Node ``i`` occupies rows ``[i * stride, i * stride + depth_i)``; the
         node's own trace index is the last row of its block. Called once per search --
         the block is immutable, so every threshold re-seeds the same indices.
         """
-        mpl = self.max_path_len
+        mpl = self._frontier_stride
         frontier_size = frontier.valid_mask.shape[0]
         block = jnp.arange(frontier_size, dtype=jnp.int32)[:, None] * mpl
         step = jnp.arange(mpl, dtype=jnp.int32)[None, :]
@@ -267,14 +285,14 @@ class IDSearchResult:
 
         trace_parent = self.trace_parent.at[rows].set(parents.reshape(-1), mode="drop")
         trace_action = self.trace_action.at[rows].set(
-            frontier.action_history.reshape(-1), mode="drop"
+            frontier.action_history[:, :mpl].reshape(-1), mode="drop"
         )
         return replace(self, trace_parent=trace_parent, trace_action=trace_action)
 
     def frontier_trace_indices(self, frontier: IDFrontier) -> jax.Array:
         """Arena row of each frontier node: the last row of its block, or INVALID at depth 0."""
         frontier_size = frontier.valid_mask.shape[0]
-        block = jnp.arange(frontier_size, dtype=jnp.int32) * self.max_path_len
+        block = jnp.arange(frontier_size, dtype=jnp.int32) * self._frontier_stride
         last = (block + frontier.depths.astype(jnp.int32) - 1).astype(TRACE_INDEX_DTYPE)
         return jnp.where(frontier.depths > 0, last, TRACE_INVALID)
 

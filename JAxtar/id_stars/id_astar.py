@@ -21,6 +21,7 @@ from JAxtar.id_stars.id_frontier import (
     validate_non_backtracking_steps,
 )
 from JAxtar.id_stars.search_base import (
+    FRONTIER_MAX_STEPS,
     IDLoopState,
     IDSearchResult,
     apply_non_backtracking,
@@ -284,6 +285,7 @@ def _id_astar_loop_builder(
             non_backtracking_steps,
             max_path_len,
             batch_size,
+            frontier_max_steps=FRONTIER_MAX_STEPS,
         )
         heuristic_parameters = heuristic.prepare_heuristic_parameters(solve_config, **kwargs)
 
