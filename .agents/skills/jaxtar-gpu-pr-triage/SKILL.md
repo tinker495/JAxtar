@@ -32,7 +32,7 @@ Adjudicate candidate optimization PRs across the full **`PuXle → Xtructure →
 1. Run baseline vs candidate (and the combined cross-repo stack) under `--xla_gpu_autotune_level=0` across affected solver modes.
 2. Assert **100% bit-identical** `actions`, `steps`, `generated_nodes`, `hashtable_size`, `ht_inserted`, `pq_delete_calls`, `pq_requeued_items`, `solved_cost`, and trace digests against `base`, plus independent CPU solution replay asserting legal transitions and goal reach (`bad_verify == 0`; in weighted search, parent reopening can yield replayed cumulative cost `<=` reported `solved_cost`, so compare `solved_cost` bit-identically against `base`).
 3. Use `--xla_gpu_autotune_level=0` (and `jax_default_matmul_precision="highest"`) to separate benign GEMM tie-breaking drift (disappears at level 0) from semantic defects (persists at level 0 → immediate **CLOSE** unless an approved search-policy change).
-4. Run a local edge oracle in `runs/<study>/` for states unreachable in normal search (e.g., `PuXle` bitpack/unpack or inverse-transition edges, `Xtructure` saturated-heap eviction or collision edges, or `JAxtar` fallback threshold crossings).
+4. Run a local edge oracle in `runs/<study>/` for states unreachable in normal search (e.g., `PuXle` illegal-action or inverse-transition edges, `Xtructure` bitpack/unpack round-trip, saturated-heap eviction, or collision edges, or `JAxtar` fallback threshold crossings).
 
 **Done when:** Every arm entering speed runs passes Gate 0 with zero mismatches and `bad_verify == 0` (semantic failures immediately classified CLOSE).
 
