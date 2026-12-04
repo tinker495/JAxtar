@@ -157,10 +157,15 @@ class BeamSearchResult:
             return None
 
         start_node = self.active_trace[solved_idx]
-        path_idx, length = _reconstruct_trace_indices(
-            self.trace_parent, start_node, max_steps=self.trace_parent.shape[0]
-        )
+        capacity = self.trace_parent.shape[0]
+        # One row per depth plus one extra row to distinguish a malformed chain
+        # from a complete path at max_depth without another device synchronization.
+        depth_budget = min(self.max_depth + 2, capacity)
+        path_idx, length = _reconstruct_trace_indices(self.trace_parent, start_node, depth_budget)
         length = int(jax.device_get(length))
+        if length == depth_budget and depth_budget < capacity:
+            path_idx, length = _reconstruct_trace_indices(self.trace_parent, start_node, capacity)
+            length = int(jax.device_get(length))
         if length == 0:
             return None
         return path_idx[:length][::-1]
