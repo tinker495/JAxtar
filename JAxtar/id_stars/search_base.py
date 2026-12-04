@@ -23,7 +23,7 @@ from JAxtar.annotate import (
     TRACE_INVALID,
 )
 from JAxtar.expansion_trace import ExpansionTrace
-from JAxtar.id_stars.id_frontier import ACTION_PAD, IDFrontier, compact_by_valid
+from JAxtar.id_stars.id_frontier import ACTION_PAD, IDFrontier
 from JAxtar.solution_trace import (
     SolutionTrace,
     action_pad_int,
@@ -590,16 +590,11 @@ class IDSearchResult:
         active_bound = self.bound
         keep_mask = jnp.logical_and(valid, fs <= active_bound + 1e-6)
 
-        # Compact valid nodes
-        packed_batch, packed_valid, _, packed_idx = compact_by_valid(node_batch, keep_mask)
-        packed_fs = jnp.where(packed_valid, fs[packed_idx], jnp.inf)
-
-        # Sort by f-value descending (worst -> best) for LIFO stack order
-        f_key = jnp.where(packed_valid, -packed_fs, jnp.inf)
-        perm = jnp.argsort(f_key)
-        ordered = xnp.take(packed_batch, perm, axis=0)
-
-        n_push = jnp.sum(packed_valid)
+        # Sort eligible children first, then worst to best for LIFO. A separate
+        # eligibility key keeps even a valid -inf score ahead of discarded rows.
+        perm = jnp.lexsort((-fs, ~keep_mask))
+        ordered = xnp.take(node_batch, perm, axis=0)
+        n_push = jnp.sum(keep_mask)
 
         # Optionally update next_bound from pruned nodes
         sr = self
