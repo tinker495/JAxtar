@@ -10,8 +10,8 @@ def chunked_masked_eval(value_fn, flat_states, flat_valid, action_size, batch_si
     """Evaluate ``value_fn`` only on the masked states, chunk by chunk.
 
     The valid states are partitioned to the front, reshaped into
-    ``(action_size, batch_size)`` chunks, evaluated with a ``jax.lax.scan`` so
-    only one batch is resident at a time, and scattered back to their original
+    ``(action_size, batch_size)`` chunks, evaluated with a bounded while loop so
+    only one batch is resident at a time, and gathered back into their original
     positions. This keeps the peak memory footprint at a single chunk while
     still producing a fully populated ``(action_size * batch_size,)`` result.
 
@@ -36,8 +36,7 @@ def chunked_masked_eval(value_fn, flat_states, flat_valid, action_size, batch_si
           ``lax.cond`` inside a scan pays one host predicate sync for every
           chunk; the while pays one per *executed* chunk plus one.)
         - ``max(0.0, v)`` non-negativity clamp on every computed value.
-        - Scatter uses the ``stable_partition_three`` inverse permutation (a full
-          permutation of all indices), so results land at their original indices.
+        - A valid lane's score is at its zero-based rank among the valid lanes.
     """
     flat_size = action_size * batch_size
     sorted_idx = stable_partition_three(flat_valid, jnp.zeros_like(flat_valid, dtype=jnp.bool_))
@@ -66,6 +65,6 @@ def chunked_masked_eval(value_fn, flat_states, flat_valid, action_size, batch_si
     init_vals = jnp.full((action_size, batch_size), jnp.inf, dtype=KEY_DTYPE)
     _, chunk_vals = jax.lax.while_loop(_cond, _body, (jnp.array(0, dtype=jnp.int32), init_vals))
     sorted_vals = chunk_vals.reshape((flat_size,))
-    flat_vals = jnp.full((flat_size,), jnp.inf, dtype=KEY_DTYPE)
-    flat_vals = flat_vals.at[sorted_idx].set(sorted_vals)
-    return flat_vals
+    # The stable partition already computes this prefix to place valid lanes.
+    valid_rank = jnp.cumsum(flat_valid) - 1
+    return jnp.where(flat_valid, jnp.take(sorted_vals, valid_rank, mode="clip"), jnp.inf)
