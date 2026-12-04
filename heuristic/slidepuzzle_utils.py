@@ -77,6 +77,19 @@ def linear_conflict(
     not_empty = not_empty[:, jnp.newaxis]
     inrows = jnp.reshape(not_empty * (diff == 0), (puzzle_size, puzzle_size, 2))
 
+    if puzzle_size == 3:
+        # With three tiles, one greedy removal covers every edge unless the
+        # conflict graph is a triangle. In that case it needs two removals.
+        def count_lines(pos, active):
+            left = active[:, 0] & active[:, 1] & (pos[:, 0] > pos[:, 1])
+            outer = active[:, 0] & active[:, 2] & (pos[:, 0] > pos[:, 2])
+            right = active[:, 1] & active[:, 2] & (pos[:, 1] > pos[:, 2])
+            return jnp.sum(left | outer | right) + jnp.sum(left & outer & right)
+
+        cols = count_lines(tpos[:, :, 0].T, inrows[:, :, 1].T)
+        rows = count_lines(tpos[:, :, 1], inrows[:, :, 0])
+        return 2 * (cols + rows)
+
     def _cond(val):
         _, _, conflict, _ = val
         return jnp.max(conflict) != 0
