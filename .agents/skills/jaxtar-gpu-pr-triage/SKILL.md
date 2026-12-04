@@ -6,26 +6,29 @@ disable-model-invocation: true
 
 # Triage and Classify GPU Optimization PRs
 
-Adjudicate candidate optimization PRs across the full **`PuXle → Xtructure → JAxtar` JAX kernel chain** on physical CUDA hardware using **isolated 3-repo overlays**, a **bit-identical gate**, **clean telemetry**, and **marginal utility** on top of co-selected winners. Follow each repository's `AGENTS.md` (keep harnesses/overlays/reports in `runs/<study>/`, write GitHub comments and local reports in Korean, preserve protected tests) and `CODING_STANDARDS.md` (package boundaries and cross-repository ownership).
+Adjudicate candidate optimization PRs across the shared **`PuXle → Xtructure → JAxtar` JAX kernel chain** on physical CUDA hardware using a **Phase 1 generality gate**, **isolated 3-repo overlays**, a **bit-identical gate**, **clean telemetry**, and **marginal utility** on top of co-selected winners. Follow each repository's `AGENTS.md` (keep harnesses/overlays/reports in `runs/<study>/`, write GitHub comments and local reports in Korean, preserve protected tests) and `CODING_STANDARDS.md` (package boundaries and cross-repository ownership).
 
-- **Reference:** Read [`references/classification-and-harness.md`](references/classification-and-harness.md) for the KEEP/HOLD/CLOSE matrix, 3-repo isolated overlay & import-hygiene recipe, autotuner/clock/VRAM/compile-cache controls, subsystem-to-track routing guide, and SHA-pinned GitHub checklist.
+- **Reference:** Read [`references/classification-and-harness.md`](references/classification-and-harness.md) for the KEEP/HOLD/CLOSE matrix, 3-repo isolated overlay & import-hygiene recipe, autotuner/clock/VRAM/compile-cache controls, subsystem-to-track routing guide, and SHA-pinned GitHub checklist, and [`../jaxtar-gpu-performance/references/evidence-and-mechanisms.md`](../jaxtar-gpu-performance/references/evidence-and-mechanisms.md) §1 for the authoritative **Target Scope & Kernel-Chain Ownership Map**.
 - **Follow-up:** Load `jaxtar-gpu-performance` to investigate newly exposed bottlenecks across `PuXle`, `Xtructure`, and `JAxtar` or rebaseline open drafts after triage merges.
 
-## 1. Scope Cohort, Recon 3-Repo History, and Build Isolated Overlays
+## 1. Scope Cohort, Generality Gate, Recon History, and Build Overlays
 
-1. **Scope strictly to target optimization PRs across `JAxtar`, `PuXle`, and `Xtructure`:** leave unrelated open PRs (docs, CI, non-perf refactors/features) untouched. For a post-merge before/after check, build only `before_main` and `after_main` overlays and stop after Phase 4 (skip GitHub mutations).
-2. **Pin revisions and recon touched history:** record `base` SHAs (`JAxtar`, `PuXle`, `Xtructure`), the active runtime JAX version, and each candidate PR's `repo`, `head.sha`, `base.ref`, and parent branch (compare stacked PRs against their parent branch, never `main`). Inspect recent merged/closed PRs and commits touching the candidate paths across all three repositories:
+1. **Scope cohort and enforce the Phase 1 Generality Gate (before building overlays or running GPU benchmarks):**
+   - Select target optimization PRs across `JAxtar`, `PuXle`, and `Xtructure`; leave unrelated open PRs (docs, CI, non-perf refactors/features) untouched. For a post-merge before/after check, build only `before_main` and `after_main` overlays and stop after Phase 4 (skip GitHub mutations).
+   - Inspect every candidate PR's changed file paths (`gh pr view <num> --repo <owner/repo> --json files` or `git diff --name-only`) against the **Target Scope & Kernel-Chain Ownership Map** in [`../jaxtar-gpu-performance/references/evidence-and-mechanisms.md`](../jaxtar-gpu-performance/references/evidence-and-mechanisms.md) §1.
+   - If a perf PR is confined to **Opt-in only (Leaf)** paths (`heuristic/*`, `puxle/puzzles/*`, single-puzzle preprocessing, or a single-size/metric branch) and the user did **not** explicitly opt into that puzzle, **fail fast in Phase 1** — classify **CLOSE (unrequested niche specialization)** without spending overlay or GPU budget (or confirm with the user if scope intent is ambiguous).
+2. **Pin revisions and recon touched history:** record `base` SHAs (`JAxtar`, `PuXle`, `Xtructure`), the active runtime JAX version, and each surviving PR's `repo`, `head.sha`, `base.ref`, and parent branch (compare stacked PRs against their parent branch, never `main`). Inspect recent merged/closed PRs and commits touching the candidate paths across all three repositories:
    ```bash
    git log -n 20 --oneline -- <touched_paths>
-   gh pr list --repo tinker495/JAxtar --state all --search "<subsystem_or_file>" --limit 20 --json number,state,title,updatedAt
-   gh pr list --repo tinker495/PuXle --state all --search "<subsystem_or_file>" --limit 20 --json number,state,title,updatedAt
-   gh pr list --repo tinker495/Xtructure --state all --search "<subsystem_or_file>" --limit 20 --json number,state,title,updatedAt
+   for repo in JAxtar PuXle Xtructure; do
+     gh pr list --repo "tinker495/$repo" --state all --search "<subsystem_or_file>" --limit 20 --json number,state,title,updatedAt
+   done
    ```
    Use these findings to detect previously falsified mechanisms, recently merged patches that subsume a candidate, cross-repo pairings, and overlapping file edits needing merge-order rebase notes.
 3. **Build isolated 3-repo overlays:** keep tracked workspace repositories (`JAxtar/`, `PuXle/`, `Xtructure/`) clean and untouched. Build per-arm overlays under `runs/<study>/overlays/<arm>` extracting all three package trees via `git archive` + temporary local `git init`/`add`/`git apply --3way --index` and `sys.meta_path` import isolation per [`references/classification-and-harness.md`](references/classification-and-harness.md).
 4. **Route each PR to its live downstream call graph:** inspect `config/algorithm_registry.py::SEARCH_ALGORITHM_CATALOG` and assign each `PuXle`, `Xtructure`, or `JAxtar` PR to its affected tracks, non-neural unmaskers (`int8` or analytic evaluators), negative controls, and boundary/fallback tracks. If a pre-existing baseline bug breaks a full solver builder, isolate and time the exact changed GPU-resident path (or use a static-param wrapper that executes the identical compiled builder) and state the coverage limit explicitly.
 
-**Done when:** Unrelated PRs are excluded, 3-repo history is reviewed, overlays pass SHA-256 parity and `check_seam_leaks.py` with clean tracked repos, and every PR has caller-verified tracks.
+**Done when:** Unrelated PRs are excluded, unrequested single-puzzle/size niche PRs are filtered in Phase 1 before benchmarking, 3-repo history is reviewed, overlays pass SHA-256 parity and `check_seam_leaks.py` with clean tracked repos, and every surviving PR has caller-verified tracks.
 
 ## 2. Pass Gate 0 (Bit-Identical Equivalence)
 

@@ -1,13 +1,13 @@
 ---
 name: jaxtar-gpu-performance
-description: Use when profiling JAxtar/PuXle/Xtructure GPU search kernel chains, drafting optimization PRs in the owning repository, or rebaselining drafts after merges or measurements.
+description: Use when profiling shared JAxtar/PuXle/Xtructure GPU search kernel chains, drafting general optimization PRs in the owning repository, or rebaselining drafts after merges or measurements.
 ---
 
 # Investigate and Draft GPU Search Optimizations
 
-Produce **caller-verified**, **owner-placed**, **honest-evidence**, **triage-ready** optimization drafts across the full **`PuXle → Xtructure → JAxtar` JAX kernel chain** executed inside compiled search solvers. Follow each repository's `AGENTS.md` (locked `uv`, protected tests, Korean PR bodies, local `runs/` artifacts) and `CODING_STANDARDS.md` (package layer boundaries and cross-repository ownership), plus workspace `CONTEXT.md` for shared seams.
+Produce **general**, **caller-verified**, **owner-placed**, **honest-evidence**, **triage-ready** optimization drafts across the shared **`PuXle → Xtructure → JAxtar` JAX kernel chain** executed inside compiled search solvers. Target optimizations that generalize across puzzles or across a solver/runtime family; enter puzzle-aware leaf modules (`heuristic/*`, `puxle/puzzles/*`, single-puzzle preprocessing, or single-size branches) only when the user explicitly requests optimizing that specific puzzle. Follow each repository's `AGENTS.md` (locked `uv`, protected tests, Korean PR bodies, local `runs/` artifacts) and `CODING_STANDARDS.md` (package layer boundaries and cross-repository ownership), plus workspace `CONTEXT.md` for shared seams.
 
-- **Reference:** Read [`references/evidence-and-mechanisms.md`](references/evidence-and-mechanisms.md) for the kernel-chain ownership map (`PuXle` / `Xtructure` / `JAxtar`), Tier 1–4 evidence rubric, denominator discipline, offline XLA/PTX inspection artifacts, and CUDA-Graph failure mechanisms.
+- **Reference:** Read [`references/evidence-and-mechanisms.md`](references/evidence-and-mechanisms.md) for the authoritative **Target Scope & Kernel-Chain Ownership Map**, Tier 1–4 evidence rubric, denominator discipline, offline XLA/PTX inspection artifacts, and hardware/scope failure mechanisms.
 - **Handoff:** Format every draft PR with a **Triage Handoff Spec** for manual physical-GPU adjudication via `/jaxtar-gpu-pr-triage`.
 
 ## 1. Pin Baseline, Recon 3-Repo History, and Trace the Kernel Chain
@@ -19,16 +19,16 @@ Produce **caller-verified**, **owner-placed**, **honest-evidence**, **triage-rea
      git log -n 20 --oneline -- <target_paths>
      git log -n 20 --oneline --grep='perf\|revert'
      ```
-   - **GitHub PR & issue history (when `gh` / network is available):** query open and closed PRs across `tinker495/JAxtar`, `tinker495/PuXle`, and `tinker495/Xtructure`, then inspect hardware verdict comments (`gh pr view <num> --repo <owner/repo> --comments`) on relevant closed or merged PRs:
+   - **GitHub PR & issue history (when `gh` / network is available):** query open and closed PRs across `JAxtar`, `PuXle`, and `Xtructure`, then inspect hardware verdict comments (`gh pr view <num> --repo <owner/repo> --comments`) on relevant closed or merged PRs:
      ```bash
-     gh pr list --repo tinker495/JAxtar --state all --search "<subsystem_or_file>" --limit 20 --json number,state,title,updatedAt
-     gh pr list --repo tinker495/PuXle --state all --search "<subsystem_or_file>" --limit 20 --json number,state,title,updatedAt
-     gh pr list --repo tinker495/Xtructure --state all --search "<subsystem_or_file>" --limit 20 --json number,state,title,updatedAt
+     for repo in JAxtar PuXle Xtructure; do
+       gh pr list --repo "tinker495/$repo" --state all --search "<subsystem_or_file>" --limit 20 --json number,state,title,updatedAt
+     done
      gh issue list --repo tinker495/JAxtar --state all --search "perf" --limit 10 --json number,state,title
      ```
      Tag every cited prior figure with its exact denominator per [`references/evidence-and-mechanisms.md`](references/evidence-and-mechanisms.md).
    - **Offline / shallow fallback:** when GitHub history is unreachable, record `GitHub closed-PR history: unavailable (offline)` in the handoff spec so hardware triage checks for prior rejections before benchmarking.
-3. **Trace the full JAX kernel chain and audit live registered solvers:** Read `config/algorithm_registry.py::SEARCH_ALGORITHM_CATALOG` directly. Inspect compiled solver HLO/PTX or CUPTI hotspots end-to-end and map each candidate bottleneck back to its **owning Python module** across `PuXle` (transitions, inverse transitions, `is_solved`, logical state schemas, trajectory/world-model ops), `Xtructure` (`BGPQ`, `HashTable`, `Stack`/`Queue`, `xnp`, `core/hash.py`, `core/packing.py`, `core/layout/bitpack.py` bitpack/unpack), and `JAxtar` (search core, evaluators, neural preprocessing). Label every registered solver **affected**, **mode-gated** (`look_ahead_pruning`, `pop_ratio < inf`, reverse search, analytic vs neural, specific puzzle family), or **unaffected** (negative control).
+3. **Trace the shared JAX kernel chain and verify generality scope:** Read `config/algorithm_registry.py::SEARCH_ALGORITHM_CATALOG` directly. Inspect compiled solver HLO/PTX or CUPTI hotspots end-to-end and map each candidate bottleneck back to its **owning Python module** using the Target Scope & Kernel-Chain Ownership Map in [`references/evidence-and-mechanisms.md`](references/evidence-and-mechanisms.md). Confirm the hotspot lives in a **shared, puzzle-agnostic layer** (`puxle/core/*`, `xtructure/*`, `JAxtar/*`, `qfunction/*`, or shared neural runtime) unless the user explicitly requested a specific puzzle. Label every registered solver **affected**, **mode-gated** (`look_ahead_pruning`, `pop_ratio < inf`, reverse search, analytic vs neural), or **unaffected** (negative control).
 4. **Run the locked CPU smoke and wire editable upstream sources when needed:**
    ```bash
    uv sync --locked --group dev
@@ -37,11 +37,11 @@ Produce **caller-verified**, **owner-placed**, **honest-evidence**, **triage-rea
    ```
    When tracing or patching an upstream bottleneck in `PuXle` or `Xtructure`, use the workspace editable sibling checkout (`../PuXle`, `../Xtructure`) — or shallow-clone the owning repo's `main` locally and wire it editable into the validation environment — so downstream `JAxtar` callers compile and run the candidate directly.
 
-**Done when:** All three repo SHAs, scoped 3-repo history findings (or explicit offline note), denominator-tagged prior figures, kernel-chain hotspot provenance (`PuXle`/`Xtructure`/`JAxtar`), and a complete `SEARCH_ALGORITHM_CATALOG` reach matrix are recorded.
+**Done when:** All three repo SHAs, scoped 3-repo history findings (or explicit offline note), denominator-tagged prior figures, kernel-chain hotspot provenance (`PuXle`/`Xtructure`/`JAxtar`), generality scope confirmation, and a complete `SEARCH_ALGORITHM_CATALOG` reach matrix are recorded.
 
-## 2. Falsify One Hypothesis in the Owning Repository
+## 2. Falsify One General Hypothesis in the Owning Repository
 
-1. Scope one PR to **one independently stackable patch in its owning repository** (`tinker495/PuXle`, `tinker495/Xtructure`, or `tinker495/JAxtar`). When a hotspot in a compiled `JAxtar` solver originates in `PuXle` or `Xtructure`, patch that upstream repository directly instead of working around it downstream in `JAxtar`.
+1. Scope one PR to **one independently stackable, general optimization in its owning repository** (`tinker495/PuXle`, `tinker495/Xtructure`, or `tinker495/JAxtar`). Prefer root fixes in shared `PuXle` core, `Xtructure`, or `JAxtar` search core over downstream workarounds or single-puzzle/single-size specializations.
 2. Verify package layer boundaries (`JAxtar/AGENTS.md`) and cross-repository invariant ownership (`CODING_STANDARDS.md#cross-repository-ownership`, `CONTEXT.md`), then run `python .github/scripts/check_seam_leaks.py` in the affected repository (plus workspace `.venv/bin/python tools/seam_leak_guard.py` when sibling checkouts are present).
 3. Quantify removed work versus compensating cost at named shapes. Evaluate CUDA-Graph hazards under `helpers/jax_compile.py::SEARCH_COMPILER_OPTIONS` (`kCommandBuffer=1` with `CONDITIONAL,WHILE`) using the failure mechanisms in [`references/evidence-and-mechanisms.md`](references/evidence-and-mechanisms.md).
 4. Verify edge invariants across the chain: transition legality, illegal-action preservation, and inverse-transition parity (`PuXle`), bitpack/unpack round-trip, padding-isolated hashing/dedup/slot allocation, and saturated-heap eviction (`Xtructure`), and active masks, first-winner/tie order, overflow/refill, empty/full batches, and trace fallback boundaries (`JAxtar`). Keep internal upstream optimizations contract-preserving so they land without downstream edits; if a public seam change is required, split into chained PRs (upstream PR first, followed by downstream `@main` lock refresh + caller PR). Request separate approval for any search-policy or solution-quality tradeoff.
@@ -60,7 +60,7 @@ Produce **caller-verified**, **owner-placed**, **honest-evidence**, **triage-rea
 
 1. Assign `[TierN]` per [`references/evidence-and-mechanisms.md`](references/evidence-and-mechanisms.md): use `[Tier2]`–`[Tier4]` for pre-hardware latency hypotheses; reserve `Tier 1` for guaranteed structural resource reductions at a named shape while stating GPU latency separately as `unmeasured`.
 2. Open one **Draft** PR per patch in its **owning repository** (`tinker495/PuXle`, `tinker495/Xtructure`, or `tinker495/JAxtar`, naming its parent branch if stacked). Write the Korean PR body containing a **Triage Handoff Spec**:
-   - Tier metric, evidence class, owning repository, base/parent SHAs across `JAxtar`/`PuXle`/`Xtructure`, `uv.lock` SHA, and ownership verdict
+   - Tier metric, evidence class, generality scope (shared layer vs user-requested target puzzle), owning repository, base/parent SHAs across `JAxtar`/`PuXle`/`Xtructure`, `uv.lock` SHA, and ownership verdict
    - Live 3-repo history recon findings (related merged/closed PRs reviewed, or `GitHub closed-PR history: unavailable (offline)`)
    - Kernel-chain hotspot provenance (`puxle.*` / `xtructure.*` / `JAxtar.*`), affected downstream callers, negative-control callers, and boundary/fallback tracks
    - Expected HLO/thunk/CUPTI signature, compensating cost, and CUDA-Graph risks
