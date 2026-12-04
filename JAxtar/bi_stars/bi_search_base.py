@@ -391,29 +391,15 @@ def update_meeting_point(
     else:
         new_fwd_cost, new_bwd_cost = opposite_best, this_best
 
-    def _update_meeting(_):
-        return MeetingPoint(
-            fwd_hashidx=best_hashidx,
-            bwd_hashidx=best_hashidx,
-            fwd_cost=new_fwd_cost,
-            bwd_cost=new_bwd_cost,
-            total_cost=best_new_cost.astype(KEY_DTYPE),
-            found=jnp.array(True),
-        )
-
-    def _keep_meeting(_):
-        # `record` already covers the first-meeting case, so when we keep, `found` is
-        # unchanged: either no meeting was found, or one was already recorded.
-        return MeetingPoint(
-            fwd_hashidx=meeting.fwd_hashidx,
-            bwd_hashidx=meeting.bwd_hashidx,
-            fwd_cost=meeting.fwd_cost,
-            bwd_cost=meeting.bwd_cost,
-            total_cost=meeting.total_cost,
-            found=meeting.found,
-        )
-
-    return jax.lax.cond(record, _update_meeting, _keep_meeting, None)
+    candidate = MeetingPoint(
+        fwd_hashidx=best_hashidx,
+        bwd_hashidx=best_hashidx,
+        fwd_cost=new_fwd_cost,
+        bwd_cost=new_bwd_cost,
+        total_cost=best_new_cost.astype(KEY_DTYPE),
+        found=jnp.array(True),
+    )
+    return xnp.where(record, candidate, meeting)
 
 
 def stamp_bi_solved_from_meeting(
