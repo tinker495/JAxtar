@@ -215,32 +215,30 @@ def _reconstruct_path_arrays(
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
     parent_indices = parent_indices.astype(jnp.int32)
     path_idx = jnp.full((max_steps,), -1, dtype=jnp.int32)
-    path_costs = jnp.full((max_steps,), jnp.nan, dtype=costs.dtype)
-    path_dists = jnp.full((max_steps,), jnp.nan, dtype=dists.dtype)
 
     def _cond(carry):
         idx, step, *_ = carry
         return jnp.logical_and(idx >= 0, step < max_steps)
 
     def _body(carry):
-        idx, step, path_idx, path_costs, path_dists = carry
+        idx, step, path_idx = carry
         path_idx = path_idx.at[step].set(idx)
-        path_costs = path_costs.at[step].set(costs[idx])
-        path_dists = path_dists.at[step].set(dists[idx])
         next_idx = parent_indices[idx]
-        return next_idx, step + 1, path_idx, path_costs, path_dists
+        return next_idx, step + 1, path_idx
 
     init = (
         solved_index.astype(jnp.int32),
         jnp.array(0, dtype=jnp.int32),
         path_idx,
-        path_costs,
-        path_dists,
     )
-    _, length, path_idx, path_costs, path_dists = jax.lax.while_loop(_cond, _body, init)
+    _, length, path_idx = jax.lax.while_loop(_cond, _body, init)
+    # Only parent links are sequential. Read diagnostic values after all path
+    # indices are available, preserving NaN padding beyond the walk.
+    valid_mask = jnp.arange(max_steps) < length
+    path_costs = jnp.where(valid_mask, costs[path_idx], jnp.nan)
+    path_dists = jnp.where(valid_mask, dists[path_idx], jnp.nan)
 
     def _detect_loop():
-        valid_mask = jnp.arange(max_steps) < length
         sentinel_base = jnp.iinfo(jnp.int32).max
         sentinel = sentinel_base - jnp.arange(max_steps, dtype=jnp.int32)
         safe_used = jnp.where(valid_mask, path_idx, sentinel)
@@ -248,7 +246,6 @@ def _reconstruct_path_arrays(
         return jnp.any(sorted_used[1:] == sorted_used[:-1])
 
     def _detect_corruption():
-        valid_mask = jnp.arange(max_steps) < length
         pair_valid = jnp.logical_and(valid_mask[1:], valid_mask[:-1])
         next_costs = path_costs[1:]
         prev_costs = path_costs[:-1]
