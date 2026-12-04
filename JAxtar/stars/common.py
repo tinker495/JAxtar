@@ -239,13 +239,20 @@ def _reconstruct_path_arrays(
     )
     _, length, path_idx, path_costs, path_dists = jax.lax.while_loop(_cond, _body, init)
 
-    def _detect_loop():
-        valid_mask = jnp.arange(max_steps) < length
-        sentinel_base = jnp.iinfo(jnp.int32).max
-        sentinel = sentinel_base - jnp.arange(max_steps, dtype=jnp.int32)
-        safe_used = jnp.where(valid_mask, path_idx, sentinel)
-        sorted_used = jnp.sort(safe_used)
-        return jnp.any(sorted_used[1:] == sorted_used[:-1])
+    # Once a deterministic parent chain revisits a node, every subsequent
+    # visit repeats an earlier node. Only the last visit needs comparing.
+    positions = jnp.arange(max_steps, dtype=jnp.int32)
+    previous_visit = (positions < length - 1) & (path_idx == path_idx[jnp.maximum(length - 1, 0)])
+
+    # The original diagnostic also flags a corrupt index that collides with
+    # any unused padding sentinel INT_MAX - position (length <= position < max_steps).
+    sentinel_base = jnp.iinfo(jnp.int32).max
+    padding_collision = (
+        (positions < length)
+        & (path_idx >= sentinel_base - (max_steps - 1))
+        & (path_idx <= sentinel_base - length)
+    )
+    loop_detected = (length > 1) & jnp.any(previous_visit | padding_collision)
 
     def _detect_corruption():
         valid_mask = jnp.arange(max_steps) < length
@@ -254,7 +261,6 @@ def _reconstruct_path_arrays(
         prev_costs = path_costs[:-1]
         return jnp.any(jnp.logical_and(next_costs > prev_costs, pair_valid))
 
-    loop_detected = jax.lax.cond(length > 1, _detect_loop, lambda: jnp.array(False))
     corruption_detected = jax.lax.cond(length > 1, _detect_corruption, lambda: jnp.array(False))
     return path_idx, path_costs, path_dists, length, loop_detected, corruption_detected
 
