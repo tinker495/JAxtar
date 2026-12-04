@@ -1,77 +1,84 @@
 # Hardware Classification Criteria and Isolated Benchmark Harness Reference
 
-Disclosed reference for `jaxtar-gpu-pr-triage`. Consult when applying the KEEP/HOLD/CLOSE matrix, building isolated overlays, controlling XLA GEMM autotuner and WSL2 clock noise, routing PRs to tracks, or running SHA-pinned GitHub actions.
+Disclosed reference for `jaxtar-gpu-pr-triage`. Consult when applying the KEEP/HOLD/CLOSE matrix, building 3-repo isolated overlays (`PuXle` + `Xtructure` + `JAxtar`), controlling XLA/WSL2/VRAM/cache variance, routing PRs to tracks, or running SHA-pinned GitHub actions.
 
 ## 1. KEEP / HOLD / CLOSE Classification Matrix
 
 | Verdict | Criteria | GitHub Action |
 |---|---|---|
-| **KEEP** | **ALL required:** (1) Gate 0 100% bit-identical (`autotune_level=0`) + CPU replay `bad_verify == 0` (plus edge oracle when applicable); (2) clean telemetry (`thermal_events == 0`, `clock_cv <= 1.0%` or locked `clock_mae < 2.5%`, idle host); (3) reproducible latency win (`95% CI lower > 1.000` on an affected workload with no sign-flip across identical reruns), **OR** verified significant Peak VRAM / JIT compile-time reduction with zero latency regression; (4) positive marginal utility on the winning stack (survives LOO / add-on); (5) zero statistically significant regressions (`CI upper < 1.000`) or uncompensated VRAM bloat across guardrails/fallbacks; (6) clean package-layer and cross-repo ownership (`CODING_STANDARDS.md`, `check_seam_leaks.py`); (7) `head.sha == benchmarked_sha`. | Post Korean evidence comment; mark Ready for Review (`markPullRequestReadyForReview`) when requested and `isDraft == true`. Note merge-order rebase instructions when two KEEP PRs edit the same file. |
-| **HOLD (Draft)** | Any measurement invalidated before disposition: `head.sha` changed after benchmarking, host GPU contention (`GPU-Util > 5%` or `DEC > 0%`), clock instability (`clock_cv > 1.0%`), or an untested actual caller / parent branch. | Keep Draft; leave state unchanged until re-verified cleanly on current HEAD. |
+| **KEEP** | **ALL required:** (1) Gate 0 100% bit-identical (`autotune_level=0`) + legal/goal-reaching CPU replay `bad_verify == 0` (plus edge oracle when applicable); (2) clean telemetry (`thermal_events == 0`, `max_dec_pct == 0`, `clock_cv <= 1.0%` or locked `clock_mae < 2.5%`, idle host); (3) reproducible latency win (`95% CI lower > 1.000` on an affected workload with no sign-flip across identical reruns), **OR** verified significant spin-free Peak VRAM / cold JIT compile-time reduction with zero latency regression; (4) positive marginal utility on the winning stack (survives LOO / add-on); (5) zero statistically significant regressions (`CI upper < 1.000`) or uncompensated VRAM bloat across guardrails/fallbacks; (6) clean package-layer and cross-repo ownership (`CODING_STANDARDS.md`, `check_seam_leaks.py`); (7) `head.sha == benchmarked_sha`. | Post Korean evidence comment; mark Ready for Review (`markPullRequestReadyForReview`) when requested and `isDraft == true`. Note merge-order rebase instructions for overlapping KEEP files and chained `@main` `uv.lock` refresh order for cross-repo `PuXle`/`Xtructure` → `JAxtar` PRs. |
+| **HOLD (Draft)** | Any measurement invalidated before disposition: `head.sha` changed after benchmarking, host GPU contention (`gpu_util_pct > 5%`, `mem_util_pct > 5%`, or `dec_util_pct > 0%`), clock instability (`clock_cv > 1.0%`), or an untested actual caller / parent branch. | Keep Draft; leave state unchanged until re-verified cleanly on current HEAD. |
 | **CLOSE** | **ANY disqualifier:** (1) Gate 0 semantic mismatch or `bad_verify > 0`; (2) statistically significant regression (`CI upper < 1.000`) on an affected or guardrail/fallback track; (3) latency-neutral (`CI` spans `1.000` on affected tracks) **without** a verified significant Peak VRAM or JIT compile-time reduction, or sign-flip across identical reruns; (4) zero/negative marginal utility on top of co-selected winners (subsumed or cancels a stronger winner); (5) uncompensated Peak VRAM growth or multi-file complexity tax with negligible gain. | Post Korean rejection comment with measured table and exact disqualifier; set `state = "closed"`. For pure simplifying neutral diffs, note they may reopen separately as non-perf cleanup. |
 | **OUT OF SCOPE** | Open PRs outside the optimization cohort (docs, CI fixes, unrelated feature/refactor PRs). | Leave untouched (zero comments or state changes). |
 
-## 2. Isolated Overlay & Import-Hygiene Recipe
+## 2. Isolated 3-Repo Overlay & Import-Hygiene Recipe
 
-Keep tracked workspace repositories (`JAxtar/`, `Xtructure/`, `PuXle/`) untouched throughout benchmarking.
+Keep tracked workspace repositories (`JAxtar/`, `Xtructure/`, `PuXle/`) untouched throughout benchmarking. Both single-repo PRs (`PuXle`, `Xtructure`, or `JAxtar`) and cross-repo stacks compose identically inside one overlay directory.
 
 1. **Build self-contained overlays in `runs/<study>/overlays/<arm>/`:**
    ```bash
-   # 1) Extract base package trees for each repo into a fresh overlay directory
+   # 1) Extract base package trees from all three repositories into a fresh overlay directory
    mkdir -p "<overlay_dir>"
-   git -C "<repo>" archive --format=tar "<base_sha>" <pkg_paths...> | tar -xf - -C "<overlay_dir>"
+   git -C JAxtar archive --format=tar "<jaxtar_base_sha>" \
+     JAxtar helpers heuristic neural_util qfunction config cli train_util _lazy_imports.py .github/scripts/check_seam_leaks.py \
+     | tar -xf - -C "<overlay_dir>"
+   git -C Xtructure archive --format=tar "<xtructure_base_sha>" xtructure | tar -xf - -C "<overlay_dir>"
+   git -C PuXle archive --format=tar "<puxle_base_sha>" puxle | tar -xf - -C "<overlay_dir>"
 
    # 2) Initialize a temporary local git index inside <overlay_dir> so `git apply --3way`
    #    has base blob objects and cannot walk up to an enclosing workspace repository
    git -C "<overlay_dir>" init -q
    git -C "<overlay_dir>" add -A
 
-   # 3) Apply each PR diff (scoped to <pkg_paths...>; assert non-empty diff) via 3-way merge
-   git -C "<repo>" diff --binary "<base_sha>" "<pr_head_sha>" -- <pkg_paths...> \
+   # 3) Apply each PR diff from its owning repo (<repo> in JAxtar|Xtructure|PuXle, scoped to its package paths;
+   #    assert non-empty diff) via 3-way merge
+   git -C "<repo>" diff --binary "<repo_base_sha>" "<pr_head_sha>" -- <pkg_paths...> \
      | git -C "<overlay_dir>" apply --3way --index -
 
    # 4) Verify zero conflict markers (`<<<<<<<`) across patched files, then remove temporary .git
    rm -rf "<overlay_dir>/.git"
    ```
-   Verify exact file parity for single-PR arms against `git -C "<repo>" show "<pr_head_sha>:<relpath>"` (SHA-256 match) and record every overlay's file SHA-256 hashes in `runs/<study>/manifest.json`.
-2. **Isolate worker imports from `.venv` editable installs:**
-   - Remove loaded target packages (`JAxtar`, `xtructure`, `puxle`, `heuristic`, `qfunction`, `neural_util`, `helpers`, `config`, `cli`) from `sys.modules`.
+   Verify exact file parity for single-PR arms against `git -C "<repo>" show "<pr_head_sha>:<relpath>"` (SHA-256 match), run `check_seam_leaks.py` against `<overlay_dir>`, and record every overlay's file SHA-256 hashes in `runs/<study>/manifest.json`.
+2. **Isolate worker imports from `.venv` editable installs and workspace-root directories:**
+   - Remove loaded target packages (`JAxtar`, `xtructure`, `puxle`, `heuristic`, `qfunction`, `neural_util`, `helpers`, `config`, `cli`, `train_util`, `_lazy_imports`) from `sys.modules`.
    - Strip editable-install finders referencing `jaxtar`, `xtructure`, or `puxle` from `sys.meta_path` (editable `.pth` finders otherwise shadow `sys.path[0]`).
-   - Insert `str(overlay_dir)` at `sys.path[0]`.
-   - Import every modified module and assert `Path(mod.__file__).resolve().is_relative_to(overlay_dir)` plus expected SHA-256 before running any benchmark.
+   - Insert `str(overlay_dir)` at `sys.path[0]` (this also prevents workspace-root checkpoint directories `heuristic/` and `qfunction/` from shadowing `JAxtar` packages; for ad-hoc commands outside the overlay worker, pass `PYTHONPATH=JAxtar`).
+   - Import every modified module across `puxle`, `xtructure`, and `JAxtar` and assert `Path(mod.__file__).resolve().is_relative_to(overlay_dir)` plus expected SHA-256 before running any benchmark.
 
 ## 3. Noise Control & Statistical Protocol
 
 | Failure Mode | Observed Symptom | Required Control |
 |---|---|---|
-| **XLA GEMM autotuner drift** | Non-zero `xla_gpu_autotune_gemm_rtol` with separate caches selects different `kCublasLtMatmul` kernels across arms, causing bimodal phantom speedups and tie-breaking node-count drift. | (a) Run Gate 0 with `--xla_gpu_autotune_level=0`. (b) For speed runs, either symlink one shared `xla_gpu_per_fusion_autotune_cache_dir` across all arms (asserting identical `kCublasLtMatmul` thunk counts) OR confirm with `--xla_gpu_autotune_level=0` across both `default` and `highest` matmul precision. |
-| **WSL2 idle boost-clock ramp** | Idle GPU drops to a low base-clock floor; the first timed instance spikes and idle cooldown pauses re-trigger the drop. | Run a `1.5s` GPU compute warmup immediately before timed passes (skip cooldown pauses). Sample NVML at 10 Hz (`clock_mhz`, `temperature_c`, `power_mw`). Require `thermal_events == 0` and `clock_cv <= 1.0%` (or locked-clock `clock_mae < 2.5%`). |
-| **Host desktop GPU contention** | External compositor, video decode (`DEC > 0%`), or background GPU load slows baseline passes and corrupts autotuner kernel selection. | Check `nvidia-smi` before and after each block (`DEC = 0%`, zero external GPU load). Abort and discard any contaminated pass and its autotune cache. |
-| **Run-order & compile bias** | First arm warms caches or drifts thermally; a single pass hides low-percent variance. | Compile and warmup outside timing; call `jax.block_until_ready` inside timing. Alternate pass order (`AB/BA` 2-pass screen, `ABBA/BAAB` 4-pass confirm). Compute within-ID median, then paired `Base/Arm` median ratio and 95% bootstrap CI resampling input IDs jointly across arms. |
+| **XLA GEMM autotuner drift** | Non-zero `xla_gpu_autotune_gemm_rtol` with separate caches selects different `kCublasLtMatmul` kernels across arms, causing bimodal phantom speedups and tie-breaking node-count drift. | (a) Run Gate 0 with `--xla_gpu_autotune_level=0` and `jax_default_matmul_precision="highest"`. (b) For speed runs, either symlink one shared `xla_gpu_per_fusion_autotune_cache_dir` across all arms (asserting identical `kCublasLtMatmul` counts in `*.thunk_sequence.txt`) OR confirm with `--xla_gpu_autotune_level=0` across both `default` and `highest` matmul precision. |
+| **WSL2 idle boost-clock ramp** | Idle GPU drops to a low base-clock floor; the first timed instance spikes and idle cooldown pauses re-trigger the drop. | Run a `1.5s` GPU compute warmup immediately before timed passes (skip cooldown pauses). Sample NVML at 10 Hz (`clock_mhz`, `temperature_c`, `power_mw`, `dec_util_pct`, `thermal_throttle`). Require `thermal_events == 0`, `max_dec_pct == 0`, and `clock_cv <= 1.0%` (or locked-clock `clock_mae < 2.5%`). |
+| **Warmup Peak VRAM masking** | A large FP32 spin matrix (e.g. `2048×2048`, `48 MiB`) sets a high `peak_bytes_in_use` floor that hides smaller real Peak VRAM reductions during search or trace recovery. | Measure Peak VRAM in a dedicated spin-free (or `<1 MiB` spin) pass alongside `compiled.memory_analysis()` (`temp_size_in_bytes`, `output_size_in_bytes`). |
+| **Host desktop GPU contention** | External compositor, video decode, or desktop GPU load slows baseline passes (`+5–15%`) and corrupts timing; on WSL2 `nvidia-smi` sits at `/usr/lib/wsl/lib/nvidia-smi` (often off `$PATH`). | Gate pre- and post-block via `pynvml`: require `gpu_util_pct <= 5%`, `mem_util_pct <= 5%`, `dec_util_pct == 0%`, and `compute_procs == 0`. Abort and discard any contaminated pass and its autotune cache. |
+| **Compile-cache skew & XLA dump names** | Running `smoke` into the same `JAX_COMPILATION_CACHE_DIR` as `p0` turns `base` into a cached load while candidates pay cold compile; wrong dump globs miss thunk counts. | Isolate `smoke` cache from timed-track caches (or measure cold compile with `JAX_ENABLE_COMPILATION_CACHE=false`). Parse `*.thunk_sequence.txt` and `*after_optimizations.txt` from `--xla_dump_to`. |
+| **Run-order & compile bias** | First arm warms caches or drifts thermally; a single pass hides low-percent variance. | Compile and warmup outside timing; call `jax.block_until_ready` inside timing. Alternate pass order (`AB/BA` 2-pass screen, `ABBA` 4-pass confirm). Compute within-ID median, then paired `Base/Arm` median ratio and 95% bootstrap CI resampling input IDs jointly across arms. |
 
 ## 4. Subsystem-to-Track Routing Guide
 
-Match each PR to the live tracks in `config/algorithm_registry.py::SEARCH_ALGORITHM_CATALOG` that actually execute its modified code:
+Match each `PuXle`, `Xtructure`, or `JAxtar` PR to the live downstream tracks in `config/algorithm_registry.py::SEARCH_ALGORITHM_CATALOG` that actually execute its modified code:
 
-| Modified Subsystem | Primary Target Tracks | High-Sensitivity / Unmasking & Guardrail Tracks | Negative Control / Edge Oracle |
+| Owning Repo & Subsystem | Primary Target Tracks | High-Sensitivity / Unmasking & Guardrail Tracks | Negative Control / Edge Oracle |
 |---|---|---|---|
-| **Stars OPEN (`bgpq`) / Hash (`hashtable`)** | `astar`, `astar_d`, `qstar` across representative puzzles | `int8` / analytic evaluators (unmasks non-neural gains hidden by FP32 neural time), low `pop_ratio` (refill stress), large batch sizes, heavier puzzles | Saturated-heap eviction oracle (`is_full=True`) when normal search never fills heap |
-| **Chunked masked evaluation** | Mode-gated callers invoking chunked evaluation (e.g., `astar_d` with look-ahead pruning, `bi_astar_d`, `id_astar`) | Large batch sizes and heavy puzzles | Modes that bypass chunked evaluation (e.g., eager `astar` or look-ahead disabled) |
-| **Deferred Stars (`search_base_deferred`, `deferred_hash`)** | `astar_d` (look-ahead on & off), `qstar` | `int8` `astar_d`, low `pop_ratio`, `bi_astar_d`, large batch sizes | Eager `astar` |
-| **Bidirectional Stars (`bi_stars`)** | `bi_astar`, `bi_astar_d`, `bi_qstar` | `int8` bidirectional tracks, large batch sizes, Peak VRAM check | Unidirectional `astar` |
-| **Iterative Deepening (`id_stars`, `id_frontier`)** | `id_astar`, `id_qstar` across short and deep path bounds | Large batch sizes, wide-payload puzzles, Peak VRAM check | Stars (`astar`) |
-| **Solution Trace (`to_solution_trace`)** | Unidirectional Stars, bidirectional Stars, GPU-resident beam trace recovery | Long-path instances crossing fast/fallback path thresholds to verify zero fallback regression | Isolated GPU-resident trace harness when a pre-existing baseline bug blocks a full builder |
-| **Evaluators (`heuristic`, `neural_util`)** | Analytic and neural solvers registered for the affected puzzle | JIT compile time + steady-state solve time across batch sizes | Unrelated puzzle family |
+| **`PuXle` transitions & state layout (`puxle/puzzles/*`, `puxle/core/*`)** | Affected puzzle family across `astar`, `astar_d`, `qstar`, `bi_*`, `id_*`, `beam` (plus `WorldModelPuzzle` / `trajectory` when touched) | Analytic / `int8` evaluators (unmasks transition & unpack/bitpack time), small and large batch sizes, deep/hard instances | Unrelated puzzle family; exhaustive bitpack/unpack, illegal-action mask, and inverse-transition round-trip oracle |
+| **`Xtructure` OPEN (`bgpq`) & Hash (`hashtable`)** | `astar`, `astar_d`, `qstar` across representative puzzles | `int8` / analytic evaluators, low `pop_ratio` (refill stress), large batch sizes, heavier puzzles | Saturated-heap eviction oracle (`is_full=True`) and hash-collision/full-bucket oracle |
+| **`Xtructure` core & array ops (`xnp`, `Stack`/`Queue`, `core/hash.py`, `core/packing.py`)** | Callers hitting the changed op: `beam`/`stars` (`unique_mask`), `bi_stars` (`update_on_condition`), `id_stars` (`Stack`, `packing.py`), all hash-backed solvers (`core/hash.py`) | Analytic / `int8` evaluators, wide-payload puzzles (large `non_backtracking_steps`), large batch sizes, spin-free Peak VRAM | Edge oracle for tie/first-writer priority, empty/full masks, padding isolation, and bit-exact packed round-trip |
+| **`JAxtar` Chunked masked evaluation** | Mode-gated callers invoking chunked evaluation (`astar_d` look-ahead on, `bi_astar_d`, `id_astar`) | Default (`B=1000`) and large batch sizes, heavy puzzles, analytic + `int8` + FP32 | Modes bypassing chunked eval (eager `astar`, look-ahead off); exhaustive boolean-mask oracle |
+| **`JAxtar` Deferred / Bidirectional / ID / Beam core** | Matching family builders (`astar_d`/`qstar`, `bi_*`, `id_*`, `beam`/`qbeam`) | Analytic + `int8` unmaskers, finite `pop_ratio`, wide payload (`lookback=1/3`), `terminate_on_first_solution=False`, spin-free Peak VRAM | Other solver families; static-param closure wrapper when a baseline static-field bug blocks default `beam_builder` |
+| **`JAxtar` Solution Trace (`to_solution_trace`)** | Unidirectional Stars, bidirectional Stars, GPU-resident beam trace recovery | Short-path vs long-path (`>=64` fallback, e.g. Slide24), exact `max_depth`, spin-free Peak VRAM (`W=1k/4k/8k`) | Malformed/cyclic fallback oracle; isolated GPU-resident trace harness when a baseline builder bug blocks full search |
+| **`JAxtar` Evaluators (`heuristic`, `neural_util`)** | Analytic and neural solvers registered for the affected puzzle (verify the modified helper is actually invoked at trace time) | Analytic / `int8` unmasker, cold JIT compile time, steady-state solve time across batch sizes, spin-free Peak VRAM | Unrelated puzzle family or metric/size branch (`size=4` for `size=3` rules, UQTM/even cubes for center-drop rules) |
 
 ## 5. SHA-Pinned GitHub Disposition & Comment Checklist
 
 Run disposition in two strict phases:
 
 1. **Phase A (Pre-mutation verification — abort on any mismatch):**
-   - For every target `(repo, pr_number, expected_sha, verdict)`: fetch PR metadata via GitHub API, assert `pr["state"] == "open"` and `pr["head"]["sha"] == expected_sha`, and verify the local Korean comment draft exists and contains zero `runs/` paths.
+   - For every target `(repo, pr_number, expected_sha, verdict)` across `tinker495/JAxtar`, `tinker495/PuXle`, and `tinker495/Xtructure`: fetch PR metadata via GitHub API, assert `pr["state"] == "open"` and `pr["head"]["sha"] == expected_sha`, and verify the local Korean comment draft exists and contains zero `runs/` paths.
    - On any `head.sha` mismatch, remove that PR from the mutation list and record **HOLD (Draft)** for re-verification.
 2. **Phase B (Apply and verify):**
-   - Post the **Korean** comment containing: verdict (`KEEP (Ready for Review)` or `CLOSE`), GPU/precision/autotune/pass settings, markdown results table (`Track`, `Base → Arm`, `Δ%`, `Base/Arm 95% CI`, `VRAM`, `Clock CV/MAE`, plus compile time when applicable), Gate 0 equivalence status, HLO/CUPTI causal attribution, marginal/stack finding, and merge-order rebase notes if two KEEP PRs edit the same file.
+   - Post the **Korean** comment containing: verdict (`KEEP (Ready for Review)` or `CLOSE`), GPU/JAX version/precision/autotune/pass settings, markdown results table (`Track`, `Base → Arm`, `Δ%`, `Base/Arm 95% CI`, spin-free `VRAM`, `Clock CV/MAE`, plus cold compile time when applicable), Gate 0 equivalence status, `CB_ON` HLO/thunk + `CB_OFF` CUPTI causal attribution, marginal/stack finding, and merge-order rebase or chained `@main` `uv.lock` refresh notes for overlapping or cross-repo KEEP PRs.
    - For **KEEP**: call `markPullRequestReadyForReview` when `isDraft == true` and Ready transition was requested.
    - For **CLOSE**: `PATCH` PR state to `"closed"`.
    - Re-query every modified PR to verify final `state` and `draft` flags, confirm `git status --short` is clean in `JAxtar/`, `Xtructure/`, and `PuXle/`, and write the local verification record to `runs/<study>/REPORT.md`.
