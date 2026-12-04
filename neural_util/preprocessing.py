@@ -84,12 +84,10 @@ def remove_face_centers(flatten_face: chex.Array, n: int) -> chex.Array:
 
     num_faces = total_len // face_area
     centre_index = (n // 2) * n + (n // 2)
-    indices_before = jnp.arange(centre_index, dtype=jnp.int32)
-    indices_after = jnp.arange(centre_index + 1, face_area, dtype=jnp.int32)
-    gather_indices = jnp.concatenate([indices_before, indices_after], axis=0)
-
     faces = flatten_face.reshape((num_faces, face_area))
-    faces_without_centre = jnp.take(faces, gather_indices, axis=1)
+    faces_without_centre = jnp.concatenate(
+        (faces[:, :centre_index], faces[:, centre_index + 1 :]), axis=1
+    )
     return faces_without_centre.reshape(num_faces * (face_area - 1))
 
 
