@@ -12,8 +12,35 @@ Review findings are subject to the test ownership rules below.
 Before changing a call across repositories, including a helper built from existing
 public calls, identify the owner of the invariant and inspect its public API.
 Run `python .github/scripts/check_seam_leaks.py` in the affected checkout before
-benchmarking or submitting the change. Before sign-off, apply the
-[ownership review](CODING_STANDARDS.md#cross-repository-ownership) to the final diff.
+benchmarking or submitting the change. Before sign-off, apply both the
+[intra-repository package boundary rules](CODING_STANDARDS.md#intra-repository-package-boundaries)
+and the [ownership review](CODING_STANDARDS.md#cross-repository-ownership) to the final diff.
+
+## Package Architecture and Boundaries
+
+JAxtar separates its puzzle-agnostic **Search core** from **Puzzle-agnostic layer**
+infrastructure and the **Puzzle-aware layer** across eight top-level packages
+(enforced by `.github/scripts/check_seam_leaks.py`):
+
+| Package | Layer | Concrete `puxle` puzzles | Intra-repo dependency contract |
+| --- | --- | --- | --- |
+| `JAxtar` | Search core | Forbidden (`Puzzle` only) | Outbound intra-repo imports limited to `heuristic.heuristic_base`, `qfunction.q_base`, and `helpers.jax_compile` (no bare dotted `import` binding parent packages) |
+| `qfunction` | Puzzle-agnostic layer | Forbidden (abstract `puxle` contracts only) | Must not import `JAxtar` |
+| `train_util` | Puzzle-agnostic layer | Forbidden (abstract `puxle` contracts only) | Must not import `JAxtar` |
+| `helpers` | Puzzle-agnostic layer | Forbidden (abstract `puxle` contracts only; `helpers/util.py` may read `puxle.__file__`) | May import `JAxtar` search traces/annotations (`helpers/path_steps.py`) |
+| `cli` | Puzzle-agnostic layer | Forbidden (abstract `puxle` contracts only) | May import `JAxtar` search specs/results |
+| `heuristic` | Puzzle-aware layer | Allowed (via sanctioned top-level `puxle`) | Must not import `JAxtar` |
+| `neural_util` | Puzzle-aware layer | Allowed (via sanctioned top-level `puxle`) | Must not import `JAxtar` |
+| `config` | Puzzle-aware layer | Allowed (via sanctioned `puxle` / `puxle.benchmark`) | Only `config/algorithm_registry.py` may import `JAxtar` |
+
+Abstract `puxle` contracts allowed in the Puzzle-agnostic layer (`qfunction`, `train_util`,
+`helpers`, `cli`) are `puxle.Puzzle`, `puxle.PuzzleMetadata`, `puxle.benchmark.Benchmark`,
+`puxle.benchmark.BenchmarkSample`, and `puxle.core.trajectory`.
+
+Never place puzzle-specific helpers under `JAxtar/` to share code between
+`heuristic` and `neural_util`. Prefer small local helpers in the owning
+puzzle-aware modules over violating layer direction or introducing cross-layer
+cycles.
 
 ## Test Ownership and Change Permissions
 

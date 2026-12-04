@@ -40,3 +40,9 @@ repos:
         language: system
         pass_filenames: false
         files: ^(pyproject\.toml|uv\.lock)$
+      - id: check-seam-leaks
+        name: Check seam and package-layer boundaries
+        entry: python3 .github/scripts/check_seam_leaks.py
+        language: system
+        pass_filenames: false
+        files: \.py$

@@ -18,6 +18,22 @@ CI owns formatting and linting (`black`, `ruff`, `check_seam_leaks.py`, `check_t
 
 Use sanctioned public imports across packages and repositories. Run `.github/scripts/check_seam_leaks.py` for mechanical import violations.
 
+## Intra-repository package boundaries
+
+Keep `JAxtar/` strictly puzzle-agnostic as the **Search core**. Concrete puzzle
+knowledge belongs only in `heuristic/`, `neural_util/`, and `config/` (see the
+package contract table in [AGENTS.md](AGENTS.md#package-architecture-and-boundaries)).
+
+- Do not move puzzle-specific helpers or coordinate/feature math into `JAxtar/`
+  to share code between `heuristic/` and `neural_util/`, including during
+  performance or research refactors.
+- Evaluator and training packages (`heuristic`, `qfunction`, `neural_util`,
+  `train_util`) must not import `JAxtar`; within `config/`, only
+  `config/algorithm_registry.py` may wire `JAxtar` search builders.
+- In every review and completion summary — including performance PRs — verify
+  that newly added files and shared helpers sit in the owning package layer and
+  do not leak concrete puzzle types into puzzle-agnostic packages.
+
 ## Cross-repository ownership
 
 Trace each changed boundary operation from its caller to the documented public API, including helpers assembled entirely from public calls. Ask which repository must change if the provider changes its representation while preserving the public contract. A caller that must change with the representation has taken ownership of a provider invariant.
