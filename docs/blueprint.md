@@ -40,7 +40,7 @@ When a child preset or dotlist override changes a component's `kind`, that compo
 
 ## Training (`-bp`, `-bo`, `--checkpoint`)
 
-Fresh training builds `float32` weights from `-bp` (preset name or YAML path), falling back to the puzzle's `default_blueprint` in `config/puzzle_registry.py` when `-bp` is omitted. For a fixed-goal 3×3 Rubik's Cube, `token-gmlp` has about 12.8M parameters (`d_e: 16`, `dim: 1000`, `ff_dim: 1000`), and `token-gmlp-4m` has about 5.4M parameters (`d_e: 16`, `dim: 640`, `ff_dim: 640`).
+Fresh training builds `float32` weights from `-bp` (preset name or YAML path), falling back to the puzzle's `default_blueprint` in `config/puzzle_registry.py` when `-bp` is omitted. For a fixed-goal 3×3 Rubik's Cube, `token-gmlp` has about 12.8M parameters (`d_e: 16`, `dim: 1000`, `ff_dim: 1000`), and `token-gmlp-4m` has about 4.0M parameters (`d_e: 16`, `dim: 576`, `ff_dim: 512`).
 
 ```bash
 uv run jaxtar distance-train heuristic -p rubikscube -bp rubikscube/token-gmlp -bo backbone.num_blocks=6
