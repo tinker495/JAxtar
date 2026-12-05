@@ -343,20 +343,18 @@ def select_beam(
     chex.assert_rank(scores, 1)
     safe_scores = jnp.where(jnp.isfinite(scores), scores, jnp.inf)
     neg_scores = -safe_scores
-    _, topk_idx = jax.lax.top_k(neg_scores, beam_width)
-    selected_scores = safe_scores[topk_idx]
+    top_values, topk_idx = jax.lax.top_k(neg_scores, beam_width)
+    selected_scores = -top_values
     selected_valid = jnp.isfinite(selected_scores)
 
     best_score = selected_scores[0]
     best_valid = selected_valid[0]
     threshold = jnp.where(best_valid, best_score * pop_ratio + 1e-6, jnp.inf)
-    within_ratio = jnp.logical_and(selected_valid, jnp.less_equal(selected_scores, threshold))
+    within_ratio = jnp.less_equal(selected_scores, threshold)
 
-    valid_count = jnp.sum(selected_valid)
-    forced_keep = jnp.arange(beam_width) < jnp.minimum(min_keep, valid_count)
-
-    keep_mask = jnp.logical_or(within_ratio, forced_keep)
-    keep_mask = jnp.logical_and(keep_mask, selected_valid)
+    # Finite scores precede every padded infinity in the sorted beam.
+    forced_keep = jnp.arange(beam_width) < min_keep
+    keep_mask = jnp.logical_and(selected_valid, jnp.logical_or(within_ratio, forced_keep))
 
     return selected_scores, topk_idx, keep_mask
 
