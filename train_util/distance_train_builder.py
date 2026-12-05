@@ -11,23 +11,17 @@ import jax.numpy as jnp
 import optax
 
 from neural_util.basemodel import DistanceModel
-from train_util.optimizer import get_eval_params
+from train_util.optimizer import get_eval_params, get_skipped_nonfinite_steps
 from train_util.sampling import minibatch_datasets
 from train_util.train_state import TrainStateExtended
 from train_util.util import build_distance_train_loss
-
 
 _METRIC_EPSILON = 1e-12
 
 
 def _tree_rms(tree) -> chex.Array:
-    leaves = jax.tree_util.tree_leaves(tree)
-    square_sum = sum(
-        (jnp.sum(jnp.square(jnp.asarray(leaf, dtype=jnp.float32))) for leaf in leaves),
-        start=jnp.array(0.0, dtype=jnp.float32),
-    )
-    element_count = sum(leaf.size for leaf in leaves)
-    return jnp.sqrt(square_sum / max(element_count, 1))
+    element_count = max(optax.tree.size(tree), 1)
+    return optax.tree.norm(optax.tree.cast(tree, jnp.float32)) / math.sqrt(element_count)
 
 
 def _tree_leaf_rms(tree) -> chex.Array:
@@ -47,10 +41,7 @@ def _tree_nonfinite_count(tree) -> chex.Array:
 
 
 def _relative_tree_gap(tree, reference_tree) -> chex.Array:
-    difference = jax.tree_util.tree_map(
-        lambda value, reference: value - reference, tree, reference_tree
-    )
-    return _tree_rms(difference) / (_tree_rms(tree) + _METRIC_EPSILON)
+    return _tree_rms(optax.tree.sub(tree, reference_tree)) / (_tree_rms(tree) + _METRIC_EPSILON)
 
 
 def target_online_gap(state: TrainStateExtended) -> chex.Array:
@@ -170,6 +161,7 @@ def distance_train_builder(
                 "Optimizer/Update RMS": jnp.mean(metrics["update_rms"]),
                 "Optimizer/Update to Parameter Ratio": jnp.mean(metrics["relative_update"]),
                 "Health/Nonfinite Count": jnp.max(metrics["nonfinite_count"]),
+                "Health/Skipped Nonfinite Steps": get_skipped_nonfinite_steps(new_state.opt_state),
                 "Metrics/TD Target Online Gap Before Update": target_online_gap(new_state),
             },
             "histograms": {
