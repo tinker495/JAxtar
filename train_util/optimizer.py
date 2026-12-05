@@ -112,7 +112,7 @@ def setup_optimizer(
             is_no_wd_param = (
                 path
                 and isinstance(path[-1], jax.tree_util.DictKey)
-                and path[-1].key in ("bias", "scale", "beta")
+                and path[-1].key in ("bias", "scale", "beta", "b_tok")
             )
             return not (is_batch_stat or is_no_wd_param)
 
