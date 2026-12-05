@@ -6,11 +6,13 @@ from JAxtar.annotate import KEY_DTYPE
 from JAxtar.utils.array_ops import stable_partition_three
 
 
-def chunked_masked_eval(value_fn, flat_states, flat_valid, action_size, batch_size):
+def chunked_masked_eval(
+    value_fn, flat_states, flat_valid, action_size, batch_size, *, clamp_negative=True
+):
     """Evaluate ``value_fn`` only on the masked states, chunk by chunk.
 
     The valid states are partitioned to the front, reshaped into
-    ``(action_size, batch_size)`` chunks, evaluated with a ``jax.lax.scan`` so
+    ``(action_size, batch_size)`` chunks, evaluated in a bounded loop so
     only one batch is resident at a time, and scattered back to their original
     positions. This keeps the peak memory footprint at a single chunk while
     still producing a fully populated ``(action_size * batch_size,)`` result.
@@ -20,13 +22,14 @@ def chunked_masked_eval(value_fn, flat_states, flat_valid, action_size, batch_si
             per-state parameters must be closed over by the caller.
         flat_states: Flattened states of leading size ``action_size * batch_size``.
         flat_valid: Boolean mask over ``flat_states`` selecting states to evaluate.
-        action_size: Number of chunks (rows) to scan over.
+        action_size: Number of chunks (rows).
         batch_size: Number of states per chunk.
+        clamp_negative: Stars uses non-negative lookahead values. Beam ranks raw distances.
 
     Returns:
         ``flat_vals`` of shape ``(action_size * batch_size,)`` where
-        ``flat_vals[i] == max(0.0, value_fn(states[i]))`` when ``flat_valid[i]``
-        and ``jnp.inf`` otherwise.
+        valid rows hold the evaluated score (clamped if requested), and masked
+        rows hold ``jnp.inf``.
 
     Invariants:
         - Chunk skip: valid rows are partitioned to the front, so chunk ``j``
@@ -35,7 +38,6 @@ def chunked_masked_eval(value_fn, flat_states, flat_valid, action_size, batch_si
           chunks stay ``inf`` without calling ``value_fn``. (A per-chunk
           ``lax.cond`` inside a scan pays one host predicate sync for every
           chunk; the while pays one per *executed* chunk plus one.)
-        - ``max(0.0, v)`` non-negativity clamp on every computed value.
         - Scatter uses the ``stable_partition_three`` inverse permutation (a full
           permutation of all indices), so results land at their original indices.
     """
@@ -60,7 +62,8 @@ def chunked_masked_eval(value_fn, flat_states, flat_valid, action_size, batch_si
         states_j = xnp.take(chunk_states, j, axis=0)
         mask_j = chunk_mask[j]
         v = value_fn(states_j, mask_j).astype(KEY_DTYPE)
-        v = jnp.maximum(0.0, v)  # Ensure non-negative value
+        if clamp_negative:
+            v = jnp.maximum(0.0, v)
         v = jnp.where(mask_j, v, jnp.inf)
         # Partition rows are distinct, so each chunk can write its final locations.
         return j + 1, vals.at[chunk_rows[j]].set(v, unique_indices=True)
