@@ -185,7 +185,11 @@ def qbeam_builder(
     """Construct a batched Q*-style beam search solver without hash tables."""
     _require_no_workload_signature(spec)
 
-    (init_loop_state, loop_condition, loop_body,) = _qbeam_loop_builder(
+    (
+        init_loop_state,
+        loop_condition,
+        loop_body,
+    ) = _qbeam_loop_builder(
         puzzle,
         q_fn,
         batch_size,

@@ -16,7 +16,6 @@ import jax.numpy as jnp
 
 from JAxtar.stars.common import Parent
 
-
 INVALID_PARENT_SENTINEL: int = (1 << 32) - 1
 
 
