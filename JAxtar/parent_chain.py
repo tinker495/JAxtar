@@ -12,9 +12,23 @@ from __future__ import annotations
 from typing import Any
 
 import jax
+import jax.numpy as jnp
+
+from JAxtar.stars.common import Parent
 
 
 INVALID_PARENT_SENTINEL: int = (1 << 32) - 1
+
+
+@jax.jit
+def _read_parent_block(indices: jax.Array, actions: jax.Array, idx: jax.Array) -> jax.Array:
+    # Unroll a short block so the serial pointer loads share one device dispatch.
+    # Entries past a root are discarded by the host before they can be observed.
+    slots = [idx]
+    for _ in range(7):
+        slots.append(indices[slots[-1]])
+    slot_array = jnp.stack(slots)
+    return jnp.stack((indices[slot_array], actions[slot_array]), axis=1)
 
 
 def walk_parent_chain(
@@ -50,7 +64,22 @@ def walk_parent_chain(
     idx = int(start_index)
     indices: list[int] = [idx]
     actions: list[int] = []
-    for _ in range(max_steps):
+    if isinstance(parent_records, Parent) and parent_records.hashidx.index.ndim == 1:
+        index_column = parent_records.hashidx.index
+        action_column = parent_records.action
+        while len(actions) < max_steps and 0 <= idx < len(index_column):
+            block = jax.device_get(_read_parent_block(index_column, action_column, jnp.uint32(idx)))
+            for parent_idx, action in block[: max_steps - len(actions)]:
+                idx = int(parent_idx)
+                if idx == invalid_sentinel:
+                    return indices, actions
+                actions.append(int(action))
+                indices.append(idx)
+                if idx >= len(index_column):
+                    # Let scalar indexing preserve its original behavior for a malformed link.
+                    break
+
+    for _ in range(len(actions), max_steps):
         parent = parent_records[idx]
         parent_idx = int(jax.device_get(parent.hashidx.index))
         if parent_idx == invalid_sentinel:
