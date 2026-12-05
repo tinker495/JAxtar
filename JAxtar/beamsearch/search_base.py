@@ -260,11 +260,17 @@ class BeamSearchResult:
         depth_default = -jnp.ones((self.beam_width,), dtype=jnp.int32)
         trace_depths = jnp.where(selected_valid, depth_fill, depth_default)
 
-        self.trace_parent = self.trace_parent.at[next_trace_ids].set(parent_trace_ids)
-        self.trace_action = self.trace_action.at[next_trace_ids].set(trace_actions)
-        self.trace_dist = self.trace_dist.at[next_trace_ids].set(selected_dists)
-        self.trace_depth = self.trace_depth.at[next_trace_ids].set(trace_depths)
-        self.trace_state = self.trace_state.at[next_trace_ids].set(selected_states)
+        # Every depth owns one contiguous, beam-width block, including its padding.
+        def write_block(storage, values):
+            return jax.lax.dynamic_update_slice_in_dim(
+                storage, values.astype(storage.dtype), trace_offset, axis=0
+            )
+
+        self.trace_parent = write_block(self.trace_parent, parent_trace_ids)
+        self.trace_action = write_block(self.trace_action, trace_actions)
+        self.trace_dist = write_block(self.trace_dist, selected_dists)
+        self.trace_depth = write_block(self.trace_depth, trace_depths)
+        self.trace_state = jax.tree.map(write_block, self.trace_state, selected_states)
 
         invalid_trace = jnp.full_like(next_trace_ids, TRACE_INVALID)
         self.active_trace = jnp.where(selected_valid, next_trace_ids, invalid_trace)
