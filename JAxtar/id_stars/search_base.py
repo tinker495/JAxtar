@@ -59,26 +59,21 @@ def apply_non_backtracking(
     if non_backtracking_steps <= 0:
         return valid_mask
 
-    parent_states_tiled = xnp.stack([parent_states] * action_size, axis=0)
-    flat_parent_states = xnp.reshape(parent_states_tiled, (flat_size,))
-    blocked = batched_state_equal(candidate_states, flat_parent_states)
-    blocked = jnp.logical_and(blocked, valid_mask)
-
-    parent_trail_tiled = xnp.stack([parent_trail] * action_size, axis=0)
-    flat_trail = xnp.reshape(parent_trail_tiled, (flat_size, non_backtracking_steps))
-    flat_parent_depths = jnp.broadcast_to(parent_depths, (action_size, batch_size)).reshape(
-        (flat_size,)
-    )
+    children = xnp.reshape(candidate_states, (action_size, batch_size))
+    # Each action has the same parent rows and history. Gather each ancestor
+    # once per parent and broadcast the comparison across its children.
+    matches_parent = jax.vmap(batched_state_equal, in_axes=(0, None))
+    blocked = matches_parent(children, parent_states)
 
     def _loop(i, carry):
-        trail_state = xnp.take(flat_trail, trail_indices[i], axis=1)
-        matches = batched_state_equal(candidate_states, trail_state)
-        valid_trail = trail_indices[i] < flat_parent_depths
+        trail_state = xnp.take(parent_trail, trail_indices[i], axis=1)
+        matches = matches_parent(children, trail_state)
+        valid_trail = trail_indices[i] < parent_depths
         matches = jnp.logical_and(matches, valid_trail)
         return jnp.logical_or(carry, matches)
 
     blocked = jax.lax.fori_loop(0, non_backtracking_steps, _loop, blocked)
-    return jnp.logical_and(valid_mask, jnp.logical_not(blocked))
+    return jnp.logical_and(valid_mask, jnp.logical_not(blocked.reshape(flat_size)))
 
 
 def build_frontier_cond(batch_size: int, max_steps: int = 100):
