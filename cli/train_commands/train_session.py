@@ -116,6 +116,11 @@ def setup_train_state(
         train_options.optimizer,
         lr_init=train_options.learning_rate,
         weight_decay_size=train_options.weight_decay_size,
+        replay_ratio=train_options.replay_ratio,
+        lr_schedule=train_options.lr_schedule,
+        min_lr_ratio=train_options.min_lr_ratio,
+        agc_clip=train_options.agc_clip,
+        optimizer_args=train_options.optimizer_args,
     )
     state = TrainStateExtended.create(
         apply_fn=model.apply,

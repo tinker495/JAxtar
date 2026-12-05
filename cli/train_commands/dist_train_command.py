@@ -1,3 +1,4 @@
+import math
 import os
 from pathlib import Path
 from typing import Any, Callable, Dict
@@ -234,7 +235,9 @@ def _run_distance_training(
         train_options,
         n_devices=n_devices,
         steps=steps,
-        one_iter_size=train_options.dataset_batch_size // train_options.train_minibatch_size,
+        one_iter_size=math.ceil(
+            train_options.dataset_batch_size / train_options.train_minibatch_size
+        ),
     )
 
     train_fn = distance_train_builder(

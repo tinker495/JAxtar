@@ -393,13 +393,39 @@ class TrainArgs:
         BoolValue | None, tyro.conf.DisallowNone, tyro.conf.arg(aliases=["-osr"])
     ] = None
     optimizer: Annotated[str, tyro.conf.arg(help="Optimizer to use")] = "muon"
+    optimizer_args: Annotated[
+        str | None,
+        tyro.conf.DisallowNone,
+        tyro.conf.arg(
+            help='JSON object of additional keyword arguments for the optimizer, e.g. \'{"preconditioning":"aol","ns_steps":4}\'.'
+        ),
+    ] = None
     learning_rate: Annotated[
         HumanFloat | None, tyro.conf.DisallowNone, tyro.conf.arg(aliases=["-lr"])
+    ] = None
+    lr_schedule: Annotated[
+        Literal["exponential", "cosine", "constant"] | None,
+        tyro.conf.DisallowNone,
+        tyro.conf.arg(
+            help="Learning-rate schedule: 'exponential' (default), 'cosine' (opt-in), or 'constant'."
+        ),
+    ] = None
+    min_lr_ratio: Annotated[
+        float | None,
+        tyro.conf.DisallowNone,
+        tyro.conf.arg(
+            help="Minimum LR ratio floor for decaying schedules (default: none for exponential, 0.1 for cosine)."
+        ),
     ] = None
     weight_decay_size: Annotated[
         HumanFloat | None,
         tyro.conf.DisallowNone,
         tyro.conf.arg(aliases=["-wd"], help="Weight decay size for regularization."),
+    ] = None
+    agc_clip: Annotated[
+        float | None,
+        tyro.conf.DisallowNone,
+        tyro.conf.arg(help="Optional Adaptive Gradient Clipping threshold (e.g. 0.01)."),
     ] = None
     loss: Annotated[
         Literal["mse", "huber", "logcosh", "asymmetric_huber", "asymmetric_logcosh"] | None,
@@ -947,7 +973,9 @@ def resolve_train(kwargs: dict, *, preset_category: str) -> dict:
             kwargs.pop(key)
     if "loss_args" in overrides and isinstance(overrides["loss_args"], str):
         overrides["loss_args"] = _json_object(overrides["loss_args"], "--loss-args")
-    train_opts = preset.model_copy(update=overrides)
+    if "optimizer_args" in overrides and isinstance(overrides["optimizer_args"], str):
+        overrides["optimizer_args"] = _json_object(overrides["optimizer_args"], "--optimizer-args")
+    train_opts = DistTrainOptions.model_validate(preset.model_dump() | overrides)
     if train_opts.debug:
         print("Disabling JIT")
         jax.config.update("jax_disable_jit", True)

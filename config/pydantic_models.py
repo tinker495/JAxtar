@@ -197,9 +197,35 @@ class DistTrainOptions(BaseModel):
     debug: bool = False
     multi_device: bool = True
     learning_rate: float = 1e-3
+    lr_schedule: Literal["exponential", "cosine", "constant"] = Field(
+        "exponential",
+        description=(
+            "Learning-rate schedule over gradient steps: 'exponential' (default warmup + "
+            "exponential decay), 'cosine' (opt-in warmup + cosine decay over total gradient "
+            "steps), or 'constant' (warmup + constant LR)."
+        ),
+    )
+    min_lr_ratio: Optional[float] = Field(
+        None,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "Optional lower bound as a fraction of peak learning_rate for decaying schedules "
+            "(defaults to unbounded for 'exponential', 0.1 for opt-in 'cosine')."
+        ),
+    )
     weight_decay_size: Optional[float] = 0.01
+    agc_clip: Optional[float] = Field(
+        None,
+        gt=0.0,
+        description="Optional Adaptive Gradient Clipping threshold (disabled when None).",
+    )
     opt_state_reset: bool = False
     optimizer: str = "muon"
+    optimizer_args: Dict[str, Any] = Field(
+        default_factory=dict,
+        description="Additional keyword arguments for the selected optimizer (JSON key/value).",
+    )
     temperature: float = 0.33
     replay_ratio: int = Field(
         1, description="Number of gradient updates per generated dataset. Default is 1."
