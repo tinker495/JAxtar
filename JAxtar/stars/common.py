@@ -13,6 +13,7 @@ from typing import Annotated, Callable, TypeVar
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 from puxle import Puzzle
 from xtructure import (
     BGPQ,
@@ -442,8 +443,8 @@ class SearchResult:
         """Path cost of the solved state; meaningful only when `solved`."""
         return self.cost[self.solved_idx.hashidx.index]
 
-    def _read_solved_path(search_result) -> tuple[list[Parent], jax.Array]:
-        """Read forward edges and the reverse-order distances collected during the walk."""
+    def _read_solved_path(search_result) -> tuple[np.ndarray, jax.Array]:
+        """Return forward-ordered slots and reverse-order distances from the parent walk."""
         assert search_result.solved
         solved_idx = search_result.solved_idx
         solved_index = int(jax.device_get(solved_idx.hashidx.index))
@@ -478,17 +479,6 @@ class SearchResult:
         loop_detected = bool(jax.device_get(loop_detected))
         corruption_detected = bool(jax.device_get(corruption_detected))
 
-        path: list[Parent] = []
-        steps_added = 0
-        for step in range(max(0, length - 1)):
-            parent_idx = int(path_idx[step + 1])
-            if parent_idx == -1:
-                break
-            path.append(search_result.parent[int(path_idx[step])])
-            steps_added += 1
-
-        path.reverse()
-
         loop_idx = int(path_idx[length - 1]) if length > 0 else -1
         if loop_detected:
             print(
@@ -501,9 +491,8 @@ class SearchResult:
         if corruption_detected:
             path_costs = jax.device_get(path_costs)
             path_dists = jax.device_get(path_dists)
-            used_len = steps_added + 1
-            costs = [float(val) for val in path_costs[:used_len]]
-            dists = [float(val) for val in path_dists[:used_len]]
+            costs = [float(val) for val in path_costs[:length]]
+            dists = [float(val) for val in path_dists[:length]]
             costs.reverse()
             dists.reverse()
 
@@ -532,12 +521,12 @@ class SearchResult:
             # A malformed signed starting index skips the walk. The trace still
             # exposes the solved slot's distance and state in that case.
             path_dists = search_result.get_dist(solved_idx.hashidx).reshape(1)
-        return path, path_dists
+        return path_idx[:length][::-1], path_dists
 
     def _get_solved_path(search_result) -> list[Parent]:
         """Get the edges from the start to the solved state, in path order."""
-        edges, _ = search_result._read_solved_path()
-        return edges
+        slots, _ = search_result._read_solved_path()
+        return [search_result.parent[int(child)] for child in slots[1:]]
 
     def to_solution_trace(
         search_result,
@@ -549,9 +538,12 @@ class SearchResult:
             return SolutionTrace.unsolved()
 
         action_pad = action_pad_int(ACTION_DTYPE)
-        edges, reverse_dists = search_result._read_solved_path()
-        raw_actions = [edge.action for edge in edges]
-        path = [edge.hashidx for edge in edges] + [search_result.solved_idx.hashidx]
+        slots, reverse_dists = search_result._read_solved_path()
+        # Each child owns its incoming action. Transfer the path's actions together
+        # before host normalization would synchronize on each scalar.
+        raw_actions = jax.device_get(search_result.parent.action[slots[1:]])
+        path = [HashIdx(index=jnp.uint32(slot)) for slot in slots[:-1]]
+        path.append(search_result.solved_idx.hashidx)
         states = tuple(search_result.get_state(idx) for idx in path)
         dists = tuple(float(d) for d in jax.device_get(reverse_dists[: len(path)])[::-1])
 
