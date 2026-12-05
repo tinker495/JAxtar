@@ -21,8 +21,8 @@ from JAxtar.beamsearch.search_base import (
     non_backtracking_mask,
     select_beam,
 )
-from JAxtar.utils.array_ops import stable_partition_three
 from JAxtar.utils.batch_switcher import variable_batch_switcher_builder
+from JAxtar.utils.chunked_eval import chunked_masked_eval
 
 
 def _heuristic_beam_loop_builder(
@@ -125,45 +125,16 @@ def _heuristic_beam_loop_builder(
             jnp.arange(sr_beam_width, dtype=jnp.int32), (sr_action_size, sr_beam_width)
         )
 
-        flat_states_tree = neighbours.reshape((flat_count,))
-        flat_valid = child_valid.reshape(flat_count)
-        global_perm = stable_partition_three(
-            flat_valid, jnp.zeros_like(flat_valid, dtype=jnp.bool_)
-        )
-        ordered_states_tree = xnp.take(flat_states_tree, global_perm, axis=0)
-        ordered_valid = jnp.take(flat_valid, global_perm, axis=0)
-
-        num_chunks = sr_action_size
-        chunk_states_tree = ordered_states_tree.reshape((num_chunks, sr_beam_width))
-        chunk_valid = ordered_valid.reshape((num_chunks, sr_beam_width))
-
-        chunk_dists = jnp.full((num_chunks, sr_beam_width), jnp.inf, dtype=KEY_DTYPE)
-
-        def _compute_chunk(i, acc):
-            row_mask = chunk_valid[i]
-
-            def _calc(_):
-                chunk_states = chunk_states_tree[i]
-                dist_row = variable_heuristic_batch_switcher(
-                    heuristic_parameters,
-                    chunk_states,
-                    row_mask,
-                ).astype(KEY_DTYPE)
-                return jnp.where(row_mask, dist_row, jnp.inf)
-
-            dist_row = jax.lax.cond(
-                jnp.any(row_mask),
-                _calc,
-                lambda _: acc[i],
-                None,
-            )
-            return acc.at[i].set(dist_row)
-
-        dists_compacted = jax.lax.fori_loop(0, num_chunks, _compute_chunk, chunk_dists)
-        ordered_dists = dists_compacted.reshape((flat_count,))
-        flat_dists = jnp.full(flat_count, jnp.inf, dtype=KEY_DTYPE)
-        flat_dists = flat_dists.at[global_perm].set(ordered_dists)
-        dists = flat_dists.reshape(child_shape)
+        dists = chunked_masked_eval(
+            lambda states, mask: variable_heuristic_batch_switcher(
+                heuristic_parameters, states, mask
+            ),
+            flat_states,
+            child_valid.reshape(flat_count),
+            sr_action_size,
+            sr_beam_width,
+            clamp_negative=False,
+        ).reshape(child_shape)
 
         scores = (cost_weight * child_costs + dists).astype(KEY_DTYPE)
         scores = jnp.where(child_valid, scores, jnp.inf)
