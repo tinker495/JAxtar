@@ -10,7 +10,7 @@ import jax.numpy as jnp
 import optax
 
 PyTree = Any
-LRScheduleName = Literal["cosine", "exponential", "constant"]
+LRScheduleName = Literal["exponential", "cosine", "constant"]
 OptimizerBuilder = Callable[
     [optax.ScalarOrSchedule, float, optax.MaskOrFn, Mapping[str, Any]],
     optax.GradientTransformation,
@@ -288,10 +288,9 @@ def _build_lr_schedule(
     total_grad_steps: int,
     warmup_steps: int,
     schedule_name: LRScheduleName,
-    min_lr_ratio: float,
+    min_lr_ratio: float | None,
 ) -> optax.Schedule:
     init_value = min(1e-6, peak_lr * 1e-3)
-    end_value = peak_lr * min_lr_ratio
 
     if schedule_name == "constant":
         if warmup_steps <= 0:
@@ -303,28 +302,30 @@ def _build_lr_schedule(
         )
 
     if schedule_name == "cosine":
+        cosine_min_ratio = 0.1 if min_lr_ratio is None else min_lr_ratio
         if warmup_steps <= 0 or warmup_steps >= total_grad_steps:
             return optax.cosine_decay_schedule(
                 init_value=peak_lr,
                 decay_steps=total_grad_steps,
-                alpha=min_lr_ratio,
+                alpha=cosine_min_ratio,
             )
         return optax.schedules.warmup_cosine_decay_schedule(
             init_value=init_value,
             peak_value=peak_lr,
             warmup_steps=warmup_steps,
             decay_steps=total_grad_steps,
-            end_value=end_value,
+            end_value=peak_lr * cosine_min_ratio,
         )
 
     if schedule_name == "exponential":
+        exp_end_value = None if min_lr_ratio is None else peak_lr * min_lr_ratio
         return optax.schedules.warmup_exponential_decay_schedule(
             init_value=init_value,
             peak_value=peak_lr,
             warmup_steps=warmup_steps,
             transition_steps=5000,
             decay_rate=0.995,
-            end_value=end_value,
+            end_value=exp_end_value,
         )
 
     raise ValueError(f"Unsupported lr_schedule: {schedule_name!r}")
@@ -340,8 +341,8 @@ def setup_optimizer(
     weight_decay_size: float | None = 0.001,
     *,
     replay_ratio: int = 1,
-    lr_schedule: LRScheduleName = "cosine",
-    min_lr_ratio: float = 0.1,
+    lr_schedule: LRScheduleName = "exponential",
+    min_lr_ratio: float | None = None,
     agc_clip: float | None = None,
     max_consecutive_nonfinite: int = _DEFAULT_MAX_CONSECUTIVE_NONFINITE,
     optimizer_args: Mapping[str, Any] | None = None,
@@ -358,7 +359,7 @@ def setup_optimizer(
     weight_decay = 0.0 if weight_decay_size is None else float(weight_decay_size)
     if weight_decay < 0.0:
         raise ValueError(f"weight_decay_size must be non-negative, got {weight_decay}")
-    if not (0.0 <= min_lr_ratio <= 1.0):
+    if min_lr_ratio is not None and not (0.0 <= min_lr_ratio <= 1.0):
         raise ValueError(f"min_lr_ratio must be in [0, 1], got {min_lr_ratio}")
     if agc_clip is not None and agc_clip <= 0.0:
         raise ValueError(f"agc_clip must be positive when set, got {agc_clip}")
