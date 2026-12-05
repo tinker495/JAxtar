@@ -372,9 +372,11 @@ def update_meeting_point(
     # otherwise argmin over all-+inf could land on a non-meeting slot.
     rank = jnp.where(found_mask, jnp.minimum(total_costs.astype(jnp.float32), 1e30), jnp.inf)
     best_new_idx = jnp.argmin(rank)
-    best_new_cost = jnp.where(found_mask, total_costs, jnp.inf)[best_new_idx]
+    best_new_cost = total_costs[best_new_idx]
 
-    any_found = found_mask.any()
+    # Every genuine meeting outranks a miss, including an overflowed sum.
+    # The winning lane therefore also answers whether this batch has a meeting.
+    any_found = found_mask[best_new_idx]
     # Always record the FIRST genuine meeting, even if its summed cost overflowed float16
     # to +inf (initial meeting.total_cost is also +inf, so a strict `<` would reject it
     # and leave `found=True` pointing at the build-time sentinel slot). Afterwards, only
