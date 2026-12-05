@@ -144,7 +144,7 @@ def setup_optimizer(
 
 @jax.jit
 def get_learning_rate(optimizer_state: optax.InjectStatefulHyperparamsState):
-    estim_lr = optax.tree_utils.tree_get(optimizer_state, "estim_lr")
+    estim_lr = optax.tree.get(optimizer_state, "estim_lr")
     if estim_lr is not None:
         return estim_lr
     return optimizer_state.hyperparams["learning_rate"]

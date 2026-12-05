@@ -87,9 +87,9 @@ PuzzleName = Annotated[
 
 @dataclass
 class PuzzleArgs:
-    puzzle: Annotated[
-        PuzzleName, tyro.conf.arg(aliases=["-p"], help="Puzzle to solve")
-    ] = "n-puzzle"
+    puzzle: Annotated[PuzzleName, tyro.conf.arg(aliases=["-p"], help="Puzzle to solve")] = (
+        "n-puzzle"
+    )
     hard: Annotated[bool, tyro.conf.arg(aliases=["-h"], help="Use the hard puzzle")] = False
     puzzle_args: Annotated[
         str, tyro.conf.arg(aliases=["-pargs"], help="Arguments for the puzzle")
@@ -99,9 +99,9 @@ class PuzzleArgs:
 
 @dataclass
 class TrainPuzzleArgs:
-    puzzle: Annotated[
-        PuzzleName, tyro.conf.arg(aliases=["-p"], help="Puzzle to solve")
-    ] = "rubikscube"
+    puzzle: Annotated[PuzzleName, tyro.conf.arg(aliases=["-p"], help="Puzzle to solve")] = (
+        "rubikscube"
+    )
     puzzle_args: Annotated[
         str, tyro.conf.arg(aliases=["-pargs"], help="Arguments for the puzzle")
     ] = ""
@@ -185,9 +185,9 @@ class SearchArgs:
         tyro.conf.arg(aliases=["-vm"], help="Size for the vmap"),
     ] = None
     debug: Annotated[bool | None, tyro.conf.DisallowNone, tyro.conf.arg(help="Debug mode")] = None
-    profile: Annotated[
-        bool | None, tyro.conf.DisallowNone, tyro.conf.arg(help="Profile mode")
-    ] = None
+    profile: Annotated[bool | None, tyro.conf.DisallowNone, tyro.conf.arg(help="Profile mode")] = (
+        None
+    )
     show_compile_time: Annotated[
         bool | None, tyro.conf.DisallowNone, tyro.conf.arg(help="Show compile time")
     ] = None

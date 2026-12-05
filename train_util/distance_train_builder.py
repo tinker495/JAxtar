@@ -16,7 +16,6 @@ from train_util.sampling import minibatch_datasets
 from train_util.train_state import TrainStateExtended
 from train_util.util import build_distance_train_loss
 
-
 _METRIC_EPSILON = 1e-12
 
 
