@@ -79,7 +79,7 @@ def distance_train_builder(
         solve_configs = dataset["solve_config"]
         states = dataset["state"]
         targets = tuple(dataset[name] for name in target_keys)
-        data_size = targets[0].shape[0]  # type: ignore[index]
+        data_size = targets[0].shape[0]
         batch_size = math.ceil(data_size / minibatch_size)
 
         def train_loop(carry, batched_dataset):
@@ -138,9 +138,9 @@ def distance_train_builder(
         def replay_loop(state, replay_key):
             key_replay, key_train = jax.random.split(replay_key)
             batched = minibatch_datasets(
-                solve_configs,  # type: ignore[arg-type]
-                states,  # type: ignore[arg-type]
-                *targets,  # type: ignore[arg-type]
+                solve_configs,
+                states,
+                *targets,
                 data_size=data_size,
                 batch_size=batch_size,
                 minibatch_size=minibatch_size,

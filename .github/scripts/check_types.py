@@ -1,4 +1,4 @@
-"""Compare full-product Pyrefly diagnostics with the actual PR target revision."""
+"""Compare full-product ty diagnostics with the actual PR target revision."""
 
 import argparse
 import io
@@ -14,6 +14,7 @@ from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TypedDict
+from urllib.parse import unquote, urlsplit
 
 EDITABLE_DEPENDENCY_PACKAGES: tuple[str, ...] = ("xtructure", "puxle")
 
@@ -50,55 +51,49 @@ def check(root: Path, interpreter: Path) -> list[Diagnostic]:
     command = [
         sys.executable,
         "-m",
-        "pyrefly",
+        "ty",
         "check",
-        "--config",
-        "pyrefly.toml",
-        "--python-interpreter-path",
+        "--config-file",
+        "ty.toml",
+        "--python",
         str(interpreter),
-        "--output-format=json",
+        "--output-format=sarif",
     ]
     for search_path in search_paths:
-        command.extend(["--search-path", str(search_path)])
+        command.extend(["--extra-search-path", str(search_path)])
     result = subprocess.run(command, cwd=root, capture_output=True, text=True, check=False)
     print(result.stderr, file=sys.stderr, end="")
     if result.returncode not in (0, 1):
-        raise RuntimeError(f"Pyrefly failed with exit code {result.returncode}")
-    payload = json.loads(result.stdout)
-    if not isinstance(payload, dict) or not isinstance(payload["errors"], list):
-        raise ValueError("Invalid Pyrefly diagnostics payload")
-    errors = payload["errors"]
+        raise RuntimeError(f"ty failed with exit code {result.returncode}")
+    (run,) = json.loads(result.stdout)["runs"]
     diagnostics: list[Diagnostic] = []
-    for error in errors:
-        if not isinstance(error, dict):
-            raise ValueError("Invalid Pyrefly diagnostic")
-        for field in ("path", "name", "description", "severity"):
-            if not isinstance(error[field], str):
-                raise ValueError(f"Invalid diagnostic field: {field}")
-        if not isinstance(error["line"], int) or not isinstance(error["column"], int):
-            raise ValueError("Invalid diagnostic location")
+    for error in run["results"]:
+        location = error["locations"][0]["physicalLocation"]
+        uri = urlsplit(location["artifactLocation"]["uri"])
+        if uri.scheme != "file":
+            raise ValueError(f"Expected a file URI in ty output: {uri.geturl()}")
+        path = Path(unquote(uri.path)).relative_to(root)
+        region = location["region"]
         description = (
-            error["description"]
+            error["message"]["text"]
             .replace(str(interpreter.parent.parent), "<python-environment>")
             .replace(str(root), "<repository>")
         )
         for search_path in search_paths:
             description = description.replace(str(search_path), "<python-environment>")
-        if error["name"] == "missing-import":
-            description = description.splitlines()[0]
         diagnostics.append(
             Diagnostic(
-                path=error["path"],
-                line=error["line"],
-                column=error["column"],
-                name=error["name"],
+                path=path.as_posix(),
+                line=region["startLine"],
+                column=region["startColumn"],
+                name=error["ruleId"],
                 description=description,
-                severity=error["severity"],
+                severity=error["level"],
                 baselined=False,
             )
         )
-    if result.returncode == 1 and not errors:
-        raise RuntimeError("Pyrefly failed without reporting diagnostics")
+    if result.returncode == 1 and not diagnostics:
+        raise RuntimeError("ty failed without reporting diagnostics")
     return diagnostics
 
 
@@ -137,15 +132,15 @@ def main() -> int:
         text=True,
     ).strip()
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
-    print(f"Pyrefly {version('pyrefly')} | target={base} | head={head}")
-    with TemporaryDirectory(prefix="pyrefly-pr-") as directory:
+    print(f"ty {version('ty')} | target={base} | head={head}")
+    with TemporaryDirectory(prefix="ty-pr-") as directory:
         target = Path(directory) / "target"
         target.mkdir()
         archive = subprocess.check_output(["git", "archive", base], cwd=root)
         with tarfile.open(fileobj=io.BytesIO(archive)) as source:
             source.extractall(target, filter="data")
         # Keep the checker/config fixed while loading each revision's dependencies.
-        (target / "pyrefly.toml").write_bytes((root / "pyrefly.toml").read_bytes())
+        (target / "ty.toml").write_bytes((root / "ty.toml").read_bytes())
         previous = check(target, target_interpreter(target))
         current = check(root, Path(sys.executable))
     renamed = subprocess.check_output(
