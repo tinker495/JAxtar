@@ -12,7 +12,7 @@ Produce **general**, **caller-verified**, **owner-placed**, **honest-evidence**,
 
 ## 1. Pin Baseline, Recon 3-Repo History, and Trace the Kernel Chain
 
-1. **Pin baseline:** Record `JAxtar`, `PuXle`, and `Xtructure` SHAs (from `uv.lock` and active sibling checkouts), plus JAX version, backend, precision, checkpoint, and dataset hashes. Isolate one algorithmic change on a fixed lock; separate dependency bumps into their own PR.
+1. **Pin baseline:** Record `JAxtar`, `PuXle`, and `Xtructure` SHAs (both `uv.lock` pins and active sibling `main` checkouts, flagging any lock-vs-`main` or JAX-version drift), plus active JAX version, backend, precision, checkpoint, and dataset hashes. Isolate one algorithmic change on a fixed lock; separate dependency bumps into their own PR.
 2. **Recon live repository history** across all three repositories scoped to the target subsystem/files so every run reflects recent merges, reverts, and rejected experiments:
    - **Local git (always run):** inspect recent commits, reverts, and `perf` changes touching the target paths in the owning repository (`JAxtar`, `PuXle`, or `Xtructure`):
      ```bash
@@ -51,14 +51,14 @@ Produce **general**, **caller-verified**, **owner-placed**, **honest-evidence**,
 ## 3. Collect Honest Local Evidence
 
 1. **CPU equivalence:** Run baseline vs candidate through owning-repository edge oracles AND every affected downstream public `JAxtar` solver on identical inputs. Verify solved set, legal replayed actions, goal reach, exact bit-identical `solved_cost`/traces/workload counters against baseline, and report exact oracle coverage when a baseline bug blocks a builder.
-2. **Offline GPU compilation:** Compile the **actual downstream public `JAxtar` solver step** (including for `PuXle` and `Xtructure` patches) for the target SM with production `SEARCH_COMPILER_OPTIONS`. Record optimized HLO (`*after_optimizations.txt`), `compiled.memory_analysis()` (`temp_size_in_bytes`, `output_size_in_bytes`), final thunk counts from `*.thunk_sequence.txt` (`kCommandBuffer`, `kConditional`, `kWhile`, `kCopy`, `kCustomKernel`, `kCublasLtMatmul`), and PTX predication/atomics.
+2. **Offline GPU compilation:** Compile the **actual downstream public `JAxtar` solver step** (including for `PuXle` and `Xtructure` patches) at **production search shapes** (`B=1000` and `B=4096`, `max_nodes=200k–1M`, plus `max_path_len=256/512` for ID-Stars — not toy `B=16` smoke shapes) for the target SM with production `SEARCH_COMPILER_OPTIONS`. Record optimized HLO (`*after_optimizations.txt`), combined `compiled.memory_analysis()` (`temp_size_in_bytes`, `output_size_in_bytes`, and their sum `temp + output`), final thunk counts from `*.thunk_sequence.txt` (`kCommandBuffer`, `kConditional`, `kWhile`, `kCopy`, `kCustomKernel`, `kCublasLtMatmul`), and PTX predication/atomics. For codec or container changes (`bitpack`, `unique`, `bgpq`), compare across all active bit-widths (`3/4/5`-bit) and batch sizes.
 3. **Explicit evidence tags:** Label every observation **CPU execution**, **Offline GPU compilation**, or **Physical GPU**. Mark elapsed GPU latency **unmeasured** until measured on physical hardware.
 
 **Done when:** Owning-repo oracles and affected downstream public callers pass equivalence, caller-level HLO/thunk/memory/PTX deltas are logged, and unmeasured GPU latency is explicit.
 
 ## 4. Rank and Publish a Triage-Ready Draft PR
 
-1. Assign `[TierN]` per [`references/evidence-and-mechanisms.md`](references/evidence-and-mechanisms.md): use `[Tier2]`–`[Tier4]` for pre-hardware latency hypotheses; reserve `Tier 1` for guaranteed structural resource reductions at a named shape while stating GPU latency separately as `unmeasured`.
+1. Assign `[TierN]` per [`references/evidence-and-mechanisms.md`](references/evidence-and-mechanisms.md): use `[Tier2]`–`[Tier4]` for pre-hardware latency hypotheses; reserve `Tier 1` for **material**, guaranteed structural resource reductions at production search shapes (multi-MiB or `>=5%` cut in combined `temp + output`, or per-step/per-path D2H sync, `kConditional`, or `kCopy` elimination on a hot path) while stating GPU latency separately as `unmeasured` (keep sub-KiB scalar temp deltas and one-shot initialization kernel cuts in `Tier 3`–`Tier 4`).
 2. Open one **Draft** PR per patch in its **owning repository** (`tinker495/PuXle`, `tinker495/Xtructure`, or `tinker495/JAxtar`, naming its parent branch if stacked). Write the Korean PR body containing a **Triage Handoff Spec**:
    - Tier metric, evidence class, generality scope (shared layer vs user-requested target puzzle), owning repository, base/parent SHAs across `JAxtar`/`PuXle`/`Xtructure`, `uv.lock` SHA, and ownership verdict
    - Live 3-repo history recon findings (related merged/closed PRs reviewed, or `GitHub closed-PR history: unavailable (offline)`)
