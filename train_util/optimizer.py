@@ -10,7 +10,7 @@ import jax.numpy as jnp
 import optax
 
 PyTree = Any
-LRScheduleName = Literal["exponential", "cosine", "constant"]
+LRScheduleName = Literal["exponential", "constant"]
 OptimizerBuilder = Callable[
     [optax.ScalarOrSchedule, float, optax.MaskOrFn, Mapping[str, Any]],
     optax.GradientTransformation,
@@ -285,7 +285,6 @@ def init_optimizer_state(tx: optax.GradientTransformation, params: PyTree) -> op
 def _build_lr_schedule(
     *,
     peak_lr: float,
-    total_grad_steps: int,
     warmup_steps: int,
     schedule_name: LRScheduleName,
     min_lr_ratio: float | None,
@@ -301,24 +300,15 @@ def _build_lr_schedule(
             warmup_steps=warmup_steps,
         )
 
-    if schedule_name == "cosine":
-        cosine_min_ratio = 0.1 if min_lr_ratio is None else min_lr_ratio
-        if warmup_steps <= 0 or warmup_steps >= total_grad_steps:
-            return optax.cosine_decay_schedule(
-                init_value=peak_lr,
-                decay_steps=total_grad_steps,
-                alpha=cosine_min_ratio,
-            )
-        return optax.schedules.warmup_cosine_decay_schedule(
-            init_value=init_value,
-            peak_value=peak_lr,
-            warmup_steps=warmup_steps,
-            decay_steps=total_grad_steps,
-            end_value=peak_lr * cosine_min_ratio,
-        )
-
     if schedule_name == "exponential":
         exp_end_value = None if min_lr_ratio is None else peak_lr * min_lr_ratio
+        if warmup_steps <= 0:
+            return optax.schedules.exponential_decay(
+                init_value=peak_lr,
+                transition_steps=5000,
+                decay_rate=0.995,
+                end_value=exp_end_value,
+            )
         return optax.schedules.warmup_exponential_decay_schedule(
             init_value=init_value,
             peak_value=peak_lr,
@@ -379,7 +369,6 @@ def setup_optimizer(
     effective_schedule: LRScheduleName = "constant" if spec.constant_schedule else lr_schedule
     schedule = _build_lr_schedule(
         peak_lr=peak_lr,
-        total_grad_steps=total_grad_steps,
         warmup_steps=warmup_steps,
         schedule_name=effective_schedule,
         min_lr_ratio=min_lr_ratio,

@@ -197,12 +197,11 @@ class DistTrainOptions(BaseModel):
     debug: bool = False
     multi_device: bool = True
     learning_rate: float = 1e-3
-    lr_schedule: Literal["exponential", "cosine", "constant"] = Field(
+    lr_schedule: Literal["exponential", "constant"] = Field(
         "exponential",
         description=(
             "Learning-rate schedule over gradient steps: 'exponential' (default warmup + "
-            "exponential decay), 'cosine' (opt-in warmup + cosine decay over total gradient "
-            "steps), or 'constant' (warmup + constant LR)."
+            "exponential decay) or 'constant' (warmup + constant LR)."
         ),
     )
     min_lr_ratio: Optional[float] = Field(
@@ -210,8 +209,8 @@ class DistTrainOptions(BaseModel):
         ge=0.0,
         le=1.0,
         description=(
-            "Optional lower bound as a fraction of peak learning_rate for decaying schedules "
-            "(defaults to unbounded for 'exponential', 0.1 for opt-in 'cosine')."
+            "Optional lower bound as a fraction of peak learning_rate for exponential decay "
+            "(defaults to unbounded when None)."
         ),
     )
     weight_decay_size: Optional[float] = 0.01

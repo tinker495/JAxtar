@@ -404,17 +404,15 @@ class TrainArgs:
         HumanFloat | None, tyro.conf.DisallowNone, tyro.conf.arg(aliases=["-lr"])
     ] = None
     lr_schedule: Annotated[
-        Literal["exponential", "cosine", "constant"] | None,
+        Literal["exponential", "constant"] | None,
         tyro.conf.DisallowNone,
-        tyro.conf.arg(
-            help="Learning-rate schedule: 'exponential' (default), 'cosine' (opt-in), or 'constant'."
-        ),
+        tyro.conf.arg(help="Learning-rate schedule: 'exponential' (default) or 'constant'."),
     ] = None
     min_lr_ratio: Annotated[
         float | None,
         tyro.conf.DisallowNone,
         tyro.conf.arg(
-            help="Minimum LR ratio floor for decaying schedules (default: none for exponential, 0.1 for cosine)."
+            help="Optional minimum LR ratio floor for exponential decay (default: unbounded)."
         ),
     ] = None
     weight_decay_size: Annotated[
