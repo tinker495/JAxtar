@@ -12,7 +12,7 @@ from puxle import Puzzle, PuzzleMetadata
 from rich.console import Console
 
 from neural_util.aqt_utils import convert_to_serving, get_aqt_cfg
-from neural_util.basemodel import ResMLPModel, TokenGMLPSwiGLUModel
+from neural_util.basemodel import DistanceModel, ResMLPModel, TokenGMLPSwiGLUModel
 from neural_util.blueprint import (
     Blueprint,
     ConvResSpec,
@@ -29,7 +29,7 @@ from neural_util.param_manager import (
     save_params_with_metadata,
 )
 
-_MODEL_CLASSES = {
+_MODEL_CLASSES: dict[type[ResMLPSpec | TokenGMLPSpec | ConvResSpec], type[DistanceModel]] = {
     ResMLPSpec: ResMLPModel,
     TokenGMLPSpec: TokenGMLPSwiGLUModel,
     ConvResSpec: ConvResModel,
