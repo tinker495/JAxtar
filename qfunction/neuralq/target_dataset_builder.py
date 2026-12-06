@@ -1,3 +1,4 @@
+import math
 from functools import partial
 from typing import Annotated, Any, Callable
 
@@ -37,6 +38,7 @@ def _get_datasets_with_policy(
     k_max: int,
     temperature: float = 1.0 / 3.0,
     use_double_dqn: bool = False,
+    diffusion_cap_slack: float = 0.0,
 ):
     solve_configs = shuffled_path["solve_configs"]
     states = shuffled_path["states"]
@@ -180,9 +182,11 @@ def _get_datasets_with_policy(
         k_max,
     )
     # Diffusion Q values describe the trajectory action; cap only rows where the
-    # sampled action matches it, so targets of unrelated actions stay untouched.
+    # sampled action matches it, with optional slack to avoid one-sided noise truncation.
     same_action = actions == trajectory_actions
-    target_q = jnp.where(same_action, jnp.minimum(target_q, diffusion_q), target_q)
+    target_q = jnp.where(
+        same_action, jnp.minimum(target_q, diffusion_q + diffusion_cap_slack), target_q
+    )
 
     return {
         "solve_config": solve_configs,
@@ -314,11 +318,16 @@ def get_qfunction_dataset_builder(
     label: str = "td",
     diffusion_warmup_steps: int = 0,
     non_backtracking_steps: int = 3,
+    diffusion_cap_slack: float = 0.0,
 ):
     if label not in ("td", "diffusion", "warmup_td"):
         raise ValueError(f"Unknown training label: {label!r}")
     if label == "warmup_td" and diffusion_warmup_steps <= 0:
         raise ValueError("label='warmup_td' requires diffusion_warmup_steps > 0")
+    if not math.isfinite(diffusion_cap_slack) or diffusion_cap_slack < 0.0:
+        raise ValueError(
+            f"diffusion_cap_slack must be finite and non-negative, got {diffusion_cap_slack!r}"
+        )
     (
         nn_minibatch_size,
         _,
@@ -360,6 +369,7 @@ def get_qfunction_dataset_builder(
         k_max=k_max,
         temperature=temperature,
         use_double_dqn=use_double_dqn,
+        diffusion_cap_slack=float(diffusion_cap_slack),
     )
     diffusion_get_datasets = partial(
         _get_datasets_with_diffusion_distance,

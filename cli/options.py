@@ -389,6 +389,16 @@ class TrainArgs:
             help="Fraction of training steps using diffusion targets with --label warmup_td."
         ),
     ] = None
+    diffusion_cap_slack: Annotated[
+        HumanFloat | None,
+        tyro.conf.DisallowNone,
+        tyro.conf.arg(
+            help=(
+                "Additive noise slack on the diffusion upper-bound cap for TD targets "
+                "(min(td_target, diffusion + slack)); default 0.0."
+            )
+        ),
+    ] = None
     temperature: Annotated[
         HumanFloat | None,
         tyro.conf.DisallowNone,
