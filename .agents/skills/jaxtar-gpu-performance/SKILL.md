@@ -1,14 +1,14 @@
 ---
 name: jaxtar-gpu-performance
-description: Use when profiling shared JAxtar/PuXle/Xtructure GPU search kernel chains, drafting general optimization PRs in the owning repository, or rebaselining drafts after merges or measurements.
+description: Use when profiling shared JAxtar/PuXle/Xtructure GPU/TPU search kernel chains, pre-triaging and publishing verified optimization PRs on hardware (or offline drafts without hardware), or rebaselining drafts after merges or measurements.
 ---
 
-# Investigate and Draft GPU Search Optimizations
+# Investigate and Publish Accelerator Search Optimizations
 
-Produce **general**, **caller-verified**, **owner-placed**, **honest-evidence**, **triage-ready** optimization drafts across the shared **`PuXle → Xtructure → JAxtar` JAX kernel chain** executed inside compiled search solvers. Target optimizations that generalize across puzzles or across a solver/runtime family; enter puzzle-aware leaf modules (`heuristic/*`, `puxle/puzzles/*`, single-puzzle preprocessing, or single-size branches) only when the user explicitly requests optimizing that specific puzzle. Follow each repository's `AGENTS.md` (locked `uv`, protected tests, Korean PR bodies, local `runs/` artifacts) and `CODING_STANDARDS.md` (package layer boundaries and cross-repository ownership), plus workspace `CONTEXT.md` for shared seams.
+Produce **general**, **caller-verified**, **owner-placed**, **honest-evidence** optimizations across the shared **`PuXle → Xtructure → JAxtar` JAX kernel chain** executed inside compiled search solvers. Target optimizations that generalize across puzzles or across a solver/runtime family; enter puzzle-aware leaf modules (`heuristic/*`, `puxle/puzzles/*`, single-puzzle preprocessing, or single-size branches) only when the user explicitly requests optimizing that specific puzzle. Follow each repository's `AGENTS.md` (locked `uv`, protected tests, Korean PR bodies, local `runs/` artifacts) and `CODING_STANDARDS.md` (package layer boundaries and cross-repository ownership), plus workspace `CONTEXT.md` for shared seams.
 
-- **Reference:** Read [`references/evidence-and-mechanisms.md`](references/evidence-and-mechanisms.md) for the authoritative **Target Scope & Kernel-Chain Ownership Map**, Tier 1–4 evidence rubric, denominator discipline, offline XLA/PTX inspection artifacts, and hardware/scope failure mechanisms.
-- **Handoff:** Format every draft PR with a **Triage Handoff Spec** for manual physical-GPU adjudication via `/jaxtar-gpu-pr-triage`.
+- **References:** Read [`references/evidence-and-mechanisms.md`](references/evidence-and-mechanisms.md) for the authoritative **Target Scope & Kernel-Chain Ownership Map**, Tier 1–4 evidence rubric, denominator discipline, offline XLA/PTX inspection artifacts, and hardware/scope failure mechanisms. Read [`../jaxtar-gpu-pr-triage/references/classification-and-harness.md`](../jaxtar-gpu-pr-triage/references/classification-and-harness.md) when physical GPU or TPU hardware is attached to run pre-PR triage and filtering.
+- **Branching by hardware availability:** Check `jax.devices()` upfront. When a physical **GPU or TPU** is attached, run full hardware triage locally and open **Ready-for-Review PRs only for verified KEEP winners** formatted with the active `pr` skill. When running **CPU-only / offline**, open `[TierN]` **Draft PRs** with a **Triage Handoff Spec** for later physical-hardware adjudication via `/jaxtar-gpu-pr-triage`.
 
 ## 1. Pin Baseline, Recon 3-Repo History, and Trace the Kernel Chain
 
@@ -19,7 +19,7 @@ Produce **general**, **caller-verified**, **owner-placed**, **honest-evidence**,
      git log -n 20 --oneline -- <target_paths>
      git log -n 20 --oneline --grep='perf\|revert'
      ```
-   - **GitHub PR & issue history (when `gh` / network is available):** query open and closed PRs across `JAxtar`, `PuXle`, and `Xtructure`, then inspect hardware verdict comments (`gh pr view <num> --repo <owner/repo> --comments`) on relevant closed or merged PRs:
+   - **GitHub PR & issue history (when `gh` / network is available):** query open and closed PRs across `JAxtar`, `PuXle`, and `Xtructure`, then inspect hardware verdicts in both rewritten PR bodies and legacy comments (`gh pr view <num> --repo <owner/repo> --json body,comments`) on relevant closed or merged PRs:
      ```bash
      for repo in JAxtar PuXle Xtructure; do
        gh pr list --repo "tinker495/$repo" --state all --search "<subsystem_or_file>" --limit 20 --json number,state,title,updatedAt
@@ -48,23 +48,33 @@ Produce **general**, **caller-verified**, **owner-placed**, **honest-evidence**,
 
 **Done when:** Owning repository, `check_seam_leaks.py` pass, removed-vs-added work, CUDA-Graph risks, and applicable cross-chain edge invariants are verified.
 
-## 3. Collect Honest Local Evidence
+## 3. Collect Honest Local Evidence (Hardware Triage vs Offline Compilation)
 
-1. **CPU equivalence:** Run baseline vs candidate through owning-repository edge oracles AND every affected downstream public `JAxtar` solver on identical inputs. Verify solved set, legal replayed actions, goal reach, exact bit-identical `solved_cost`/traces/workload counters against baseline, and report exact oracle coverage when a baseline bug blocks a builder.
-2. **Offline GPU compilation:** Compile the **actual downstream public `JAxtar` solver step** (including for `PuXle` and `Xtructure` patches) at **production search shapes** (`B=1000` and `B=4096`, `max_nodes=200k–1M`, plus `max_path_len=256/512` for ID-Stars — not toy `B=16` smoke shapes) for the target SM with production `SEARCH_COMPILER_OPTIONS`. Record optimized HLO (`*after_optimizations.txt`), combined `compiled.memory_analysis()` (`temp_size_in_bytes`, `output_size_in_bytes`, and their sum `temp + output`), final thunk counts from `*.thunk_sequence.txt` (`kCommandBuffer`, `kConditional`, `kWhile`, `kCopy`, `kCustomKernel`, `kCublasLtMatmul`), and PTX predication/atomics. For codec or container changes (`bitpack`, `unique`, `bgpq`), compare across all active bit-widths (`3/4/5`-bit) and batch sizes.
-3. **Explicit evidence tags:** Label every observation **CPU execution**, **Offline GPU compilation**, or **Physical GPU**. Mark elapsed GPU latency **unmeasured** until measured on physical hardware.
+Check attached accelerators first (`python -c "import jax; print(jax.devices())"`):
 
-**Done when:** Owning-repo oracles and affected downstream public callers pass equivalence, caller-level HLO/thunk/memory/PTX deltas are logged, and unmeasured GPU latency is explicit.
+- **Branch A — Physical GPU or TPU attached (Pre-PR Triage Mode):**
+  1. Run the full hardware triage pipeline from [`../jaxtar-gpu-pr-triage/references/classification-and-harness.md`](../jaxtar-gpu-pr-triage/references/classification-and-harness.md) **locally before pushing branches or opening any PR**: isolated 3-repo overlays (`runs/<study>/`), Gate 0 bit-identical equivalence + owning-repo edge oracles (`--xla_gpu_autotune_level=0` on CUDA; deterministic precision on TPU), clean-telemetry counterbalanced `ABBA` passes across affected + guardrail + negative-control tracks, spin-free Peak VRAM / HBM `compiled.memory_analysis()`, causal attribution (`CB_ON` HLO/thunk + `CB_OFF` CUPTI on CUDA GPU; XLA HLO + `memory_analysis()` + JAX/XProf device time on TPU), and leave-one-out / add-on stack marginal utility across co-candidates.
+  2. Apply the KEEP/HOLD/CLOSE matrix in [`../jaxtar-gpu-pr-triage/references/classification-and-harness.md`](../jaxtar-gpu-pr-triage/references/classification-and-harness.md) §1 locally. **Discard every CLOSE candidate locally** (regressions, sign-flips, uncompensated VRAM growth, neutral diffs without verified VRAM/compile wins, or subsumed co-candidates) — never push or open PRs for rejected hypotheses. Record rejected attempts only in the local `runs/<study>/REPORT.md`.
+- **Branch B — CPU-only / offline (No target GPU or TPU attached):**
+  1. **CPU equivalence:** Run baseline vs candidate through owning-repository edge oracles AND every affected downstream public `JAxtar` solver on identical inputs. Verify solved set, legal replayed actions, goal reach, exact bit-identical `solved_cost`/traces/workload counters against baseline, and report exact oracle coverage when a baseline bug blocks a builder.
+  2. **Offline GPU compilation:** Compile the **actual downstream public `JAxtar` solver step** (including for `PuXle` and `Xtructure` patches) at **production search shapes** (`B=1000` and `B=4096`, `max_nodes=200k–1M`, plus `max_path_len=256/512` for ID-Stars — not toy `B=16` smoke shapes) for the target SM with production `SEARCH_COMPILER_OPTIONS`. Record optimized HLO (`*after_optimizations.txt`), combined `compiled.memory_analysis()` (`temp_size_in_bytes`, `output_size_in_bytes`, and their sum `temp + output`), final thunk counts from `*.thunk_sequence.txt` (`kCommandBuffer`, `kConditional`, `kWhile`, `kCopy`, `kCustomKernel`, `kCublasLtMatmul`), and PTX predication/atomics. For codec or container changes (`bitpack`, `unique`, `bgpq`), compare across all active bit-widths (`3/4/5`-bit) and batch sizes.
+- **Explicit evidence tags (both branches):** Label every observation **CPU execution**, **Offline GPU compilation**, **Physical GPU**, or **Physical TPU**. Mark elapsed accelerator latency **unmeasured** until run on physical hardware.
 
-## 4. Rank and Publish a Triage-Ready Draft PR
+**Done when:** On hardware, all candidates have passed Gate 0, clean-telemetry ABBA, spin-free memory, attribution, and stack LOO with losers filtered out locally; offline, owning-repo oracles and affected downstream callers pass equivalence with production-shape HLO/thunk/memory/PTX deltas logged and unmeasured latency marked explicitly.
 
-1. Assign `[TierN]` per [`references/evidence-and-mechanisms.md`](references/evidence-and-mechanisms.md): use `[Tier2]`–`[Tier4]` for pre-hardware latency hypotheses; reserve `Tier 1` for **material**, guaranteed structural resource reductions at production search shapes (multi-MiB or `>=5%` cut in combined `temp + output`, or per-step/per-path D2H sync, `kConditional`, or `kCopy` elimination on a hot path) while stating GPU latency separately as `unmeasured` (keep sub-KiB scalar temp deltas and one-shot initialization kernel cuts in `Tier 3`–`Tier 4`).
-2. Open one **Draft** PR per patch in its **owning repository** (`tinker495/PuXle`, `tinker495/Xtructure`, or `tinker495/JAxtar`, naming its parent branch if stacked). Write the Korean PR body containing a **Triage Handoff Spec**:
-   - Tier metric, evidence class, generality scope (shared layer vs user-requested target puzzle), owning repository, base/parent SHAs across `JAxtar`/`PuXle`/`Xtructure`, `uv.lock` SHA, and ownership verdict
-   - Live 3-repo history recon findings (related merged/closed PRs reviewed, or `GitHub closed-PR history: unavailable (offline)`)
-   - Kernel-chain hotspot provenance (`puxle.*` / `xtructure.*` / `JAxtar.*`), affected downstream callers, negative-control callers, and boundary/fallback tracks
-   - Expected HLO/thunk/CUPTI signature, compensating cost, and CUDA-Graph risks
-   - Comparison arms (standalone, parent, cross-repo stack/LOO, plus any chained downstream PR / `@main` lock refresh note) and explicit CLOSE criteria
-3. After hardware feedback or merges land, re-run Step 1 3-repo history recon and re-rank, update, or close existing drafts against the new locks before opening new candidates; re-read every published PR to confirm URL, draft state, SHAs, tier title, and handoff spec.
+## 4. Publish Verified PRs (or Offline Drafts)
 
-**Done when:** Draft PRs live in their owning repositories, are independent (or explicitly chained), pass static/seam/CPU gates, carry complete Triage Handoff Specs, and match GitHub metadata.
+- **Branch A — Physical GPU or TPU verified KEEP winners:**
+  1. Open one **Ready-for-Review** PR per surviving KEEP winner in its **owning repository** (`tinker495/PuXle`, `tinker495/Xtructure`, or `tinker495/JAxtar`, naming its parent branch if stacked). Omit speculative `[TierN]` title prefixes and pre-hardware Triage Handoff Specs.
+  2. Write the **Korean PR body** using the active `pr` skill template (`## Summary` with concise diff-sketch/call-tree/diagram, `## Evidence` with Before/After hardware ABBA table + Gate 0 + HLO/CUPTI or TPU attribution + stack LOO, `## Merge Danger` with `Door`, `Blast Radius`, and cross-repo `@main` `uv.lock` refresh or rebase order). Exclude all local `runs/` and `/home/` paths.
+- **Branch B — CPU-only / offline candidates:**
+  1. Assign `[TierN]` per [`references/evidence-and-mechanisms.md`](references/evidence-and-mechanisms.md): use `[Tier2]`–`[Tier4]` for pre-hardware latency hypotheses; reserve `Tier 1` for **material**, guaranteed structural resource reductions at production search shapes (multi-MiB or `>=5%` cut in combined `temp + output`, or per-step/per-path D2H sync, `kConditional`, or `kCopy` elimination on a hot path) while stating accelerator latency separately as `unmeasured` (keep sub-KiB scalar temp deltas and one-shot initialization kernel cuts in `Tier 3`–`Tier 4`).
+  2. Open one **Draft** PR per patch in its **owning repository** (`tinker495/PuXle`, `tinker495/Xtructure`, or `tinker495/JAxtar`, naming its parent branch if stacked). Write the Korean PR body containing a **Triage Handoff Spec**:
+     - Tier metric, evidence class, generality scope (shared layer vs user-requested target puzzle), owning repository, base/parent SHAs across `JAxtar`/`PuXle`/`Xtructure`, `uv.lock` SHA, and ownership verdict
+     - Live 3-repo history recon findings (related merged/closed PRs reviewed, or `GitHub closed-PR history: unavailable (offline)`)
+     - Kernel-chain hotspot provenance (`puxle.*` / `xtructure.*` / `JAxtar.*`), affected downstream callers, negative-control callers, and boundary/fallback tracks
+     - Expected HLO/thunk/CUPTI signature, compensating cost, and CUDA-Graph risks
+     - Comparison arms (standalone, parent, cross-repo stack/LOO, plus any chained downstream PR / `@main` lock refresh note) and explicit CLOSE criteria
+- **Rebaselining (both branches):** After hardware feedback or merges land, re-run Step 1 3-repo history recon (`--json body,comments`) and re-rank, update, or close existing drafts against the new locks before opening new candidates; re-read every published PR to confirm URL, draft/ready state, SHAs, and body formatting.
+
+**Done when:** Only hardware-verified KEEP PRs (Branch A, Ready for Review in `pr` skill format) or offline triage-ready Draft PRs (Branch B) live in their owning repositories, pass static/seam/CPU gates, and match GitHub metadata.

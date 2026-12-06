@@ -13,9 +13,9 @@ A compiled `JAxtar` search executable (`jit_astar`, `jit_astar_d`, `jit_qstar`, 
 | **Default (Shared)** | **Search core & shared evaluation/trace runtime** | **`JAxtar`** (`tinker495/JAxtar`) | `JAxtar/{stars,bi_stars,id_stars,beamsearch,utils}/*`, `qfunction/*`, shared neural batching/inference utilities in `neural_util/*` | Patch `JAxtar` when candidate selection, chunked masked eval, search loop control flow, trace recovery, or shared neural evaluation infrastructure owns the bottleneck. |
 | **Opt-in only (Leaf)** | **Single-puzzle transitions, analytic heuristics & puzzle-specific preprocessing** | **`PuXle`** or **`JAxtar`** | `puxle/puzzles/<puzzle>.py`, `heuristic/<puzzle>*.py`, puzzle-specific helpers in `neural_util/preprocessing.py`, or single-size/metric branches (e.g., `if puzzle_size == 3:`) | **Out of scope for general optimization sweeps.** Investigate or draft only when the user explicitly requests optimizing that specific puzzle. |
 
-## 2. Tier 1–4 Evidence Rubric
+## 2. Tier 1–4 Evidence Rubric (Offline / CPU-Only Drafts)
 
-Keep **structural resource claims** (guaranteed work/byte reduction at a named shape) separate from **elapsed GPU latency hypotheses**. All Tier 1–4 drafts must satisfy the **Default (Shared)** scope above unless the user explicitly opted into a specific puzzle.
+Applies only when authoring pre-hardware Draft PRs without an attached GPU or TPU (when physical hardware is available, pre-triage locally and publish Ready-for-Review KEEP PRs directly without `[TierN]` tags). Keep **structural resource claims** (guaranteed work/byte reduction at a named shape) separate from **elapsed accelerator latency hypotheses**. All Tier 1–4 drafts must satisfy the **Default (Shared)** scope above unless the user explicitly opted into a specific puzzle.
 
 | Tier | Valid claim scope | Required evidence |
 |---|---|---|
