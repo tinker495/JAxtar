@@ -19,6 +19,7 @@ this state?" is just `seen_opposite[slot]`, and the opposite g-value is
 `opposite.cost[slot]`. No second hash-table probe is needed.
 """
 
+from dataclasses import dataclass, replace
 from typing import Annotated, Any, Callable, Generic
 
 import jax
@@ -49,28 +50,33 @@ class MeetingPoint(Xtructurable):
     """
     Tracks the best known meeting point between forward and backward search frontiers.
 
-    With a shared hash table the meeting state lives at a single slot common to both
-    directions, so `fwd_hashidx == bwd_hashidx`. Both fields are kept because path
-    reconstruction walks the two directions' independent parent chains from that slot.
+    Both directions walk their independent parent chains from the same shared-table slot.
 
     Attributes:
-        fwd_hashidx: Shared-table slot of the meeting state (forward view)
-        bwd_hashidx: Shared-table slot of the meeting state (backward view); equals fwd_hashidx
+        hashidx: Shared-table slot of the meeting state
         fwd_cost: g-value from start to meeting point (forward direction)
         bwd_cost: g-value from goal to meeting point (backward direction)
         total_cost: fwd_cost + bwd_cost (total path cost through this meeting point)
         found: Whether a valid meeting point has been discovered
     """
 
-    fwd_hashidx: Annotated[HashIdx, FieldDescriptor.scalar(dtype=HashIdx)]
-    bwd_hashidx: Annotated[HashIdx, FieldDescriptor.scalar(dtype=HashIdx)]
+    hashidx: Annotated[HashIdx, FieldDescriptor.scalar(dtype=HashIdx)]
     fwd_cost: Annotated[jax.Array, FieldDescriptor.scalar(dtype=KEY_DTYPE)]
     bwd_cost: Annotated[jax.Array, FieldDescriptor.scalar(dtype=KEY_DTYPE)]
     total_cost: Annotated[jax.Array, FieldDescriptor.scalar(dtype=KEY_DTYPE)]
     found: Annotated[jax.Array, FieldDescriptor.scalar(dtype=jnp.bool_)]
 
+    @property
+    def fwd_hashidx(self) -> HashIdx:
+        return self.hashidx
 
-@base_dataclass(static_fields=("action_size",))
+    @property
+    def bwd_hashidx(self) -> HashIdx:
+        return self.hashidx
+
+
+@jax.tree_util.register_pytree_with_keys_class
+@dataclass
 class BiDirectionalSearchResult(Generic[SearchResultT]):
     """
     Container for bidirectional search state, holding both forward and backward
@@ -94,10 +100,51 @@ class BiDirectionalSearchResult(Generic[SearchResultT]):
 
     forward: SearchResultT
     backward: SearchResultT
-    action_size: int
     meeting: MeetingPoint
     seen_forward: jax.Array
     seen_backward: jax.Array
+
+    def tree_flatten_with_keys(self):
+        # JAX flattens repeated Python references as separate operands and outputs.
+        # Omit the backward copy only when the two directions actually share it.
+        # Independently constructed directions keep their respective tables.
+        shared = self.forward.hashtable is self.backward.hashtable
+        backward = replace(self.backward, hashtable=None) if shared else self.backward
+        key = jax.tree_util.GetAttrKey
+        return (
+            (key("forward"), self.forward),
+            (key("backward"), backward),
+            (key("meeting"), self.meeting),
+            (key("seen_forward"), self.seen_forward),
+            (key("seen_backward"), self.seen_backward),
+        ), shared
+
+    @classmethod
+    def tree_unflatten(cls, shared, children):
+        forward, backward, meeting, seen_forward, seen_backward = children
+        return cls(
+            forward=forward,
+            backward=replace(backward, hashtable=forward.hashtable) if shared else backward,
+            meeting=meeting,
+            seen_forward=seen_forward,
+            seen_backward=seen_backward,
+        )
+
+    def replace(self, **changes):
+        return replace(self, **changes)
+
+    def set_direction(self, updated: SearchResultT, *, is_forward: bool) -> None:
+        """Commit a direction and share its latest table with the opposite frontier."""
+        if is_forward:
+            self.forward = updated
+            self.backward.hashtable = updated.hashtable
+        else:
+            self.backward = updated
+            self.forward.hashtable = updated.hashtable
+
+    @property
+    def action_size(self) -> int:
+        return self.forward.action_size
 
     @property
     def forward_capacity(self) -> int:
@@ -194,10 +241,8 @@ def build_bi_search_result(
     seen_forward = jnp.zeros(seen_shape, dtype=jnp.bool_)
     seen_backward = jnp.zeros(seen_shape, dtype=jnp.bool_)
 
-    dummy_hashidx = HashIdx.default(())
     meeting = MeetingPoint(
-        fwd_hashidx=dummy_hashidx,
-        bwd_hashidx=dummy_hashidx,
+        hashidx=HashIdx.default(()),
         fwd_cost=jnp.array(jnp.inf, dtype=KEY_DTYPE),
         bwd_cost=jnp.array(jnp.inf, dtype=KEY_DTYPE),
         total_cost=jnp.array(jnp.inf, dtype=KEY_DTYPE),
@@ -207,7 +252,6 @@ def build_bi_search_result(
     return BiDirectionalSearchResult(
         forward=forward,
         backward=backward,
-        action_size=forward.action_size,
         meeting=meeting,
         seen_forward=seen_forward,
         seen_backward=seen_backward,
@@ -278,21 +322,6 @@ class BiLoopStateWithStates:
     states_backward: Puzzle.State
     filled_forward: jax.Array
     filled_backward: jax.Array
-
-
-def _adopt_shared_hashtable(bi_result: BiDirectionalSearchResult, from_forward: bool):
-    """Copy the shared hash table from one direction onto the other.
-
-    Both directions must insert into the *same* table for slot indices to be shared.
-    Since JAX structures are immutable, each expansion produces a new table object on
-    the direction that ran; this baton-passes it to the other direction so the next
-    insert (and `generated_size`) sees the up-to-date shared table.
-    """
-    if from_forward:
-        bi_result.backward.hashtable = bi_result.forward.hashtable
-    else:
-        bi_result.forward.hashtable = bi_result.backward.hashtable
-    return bi_result
 
 
 def detect_meeting(
@@ -392,8 +421,7 @@ def update_meeting_point(
         new_fwd_cost, new_bwd_cost = opposite_best, this_best
 
     candidate = MeetingPoint(
-        fwd_hashidx=best_hashidx,
-        bwd_hashidx=best_hashidx,
+        hashidx=best_hashidx,
         fwd_cost=new_fwd_cost,
         bwd_cost=new_bwd_cost,
         total_cost=best_new_cost.astype(KEY_DTYPE),
@@ -414,12 +442,12 @@ def stamp_bi_solved_from_meeting(
     found = bi_result.meeting.found
     bi_result.forward.solved = found
     bi_result.forward.solved_idx = Current(
-        hashidx=bi_result.meeting.fwd_hashidx,
+        hashidx=bi_result.meeting.hashidx,
         cost=bi_result.meeting.fwd_cost,
     )
     bi_result.backward.solved = found
     bi_result.backward.solved_idx = Current(
-        hashidx=bi_result.meeting.bwd_hashidx,
+        hashidx=bi_result.meeting.hashidx,
         cost=bi_result.meeting.bwd_cost,
     )
     return bi_result
@@ -541,12 +569,8 @@ def common_bi_loop_condition(
 
     # Check shared hash table capacity. Both directions share one table, so
     # `hashtable.size` is the shared total; when it is full neither can insert more.
-    fwd_not_full = bi_result.forward.hashtable.size < bi_result.forward.capacity
-    bwd_not_full = bi_result.backward.hashtable.size < bi_result.backward.capacity
-    has_work = jnp.logical_or(
-        jnp.logical_and(fwd_has_nodes, fwd_not_full),
-        jnp.logical_and(bwd_has_nodes, bwd_not_full),
-    )
+    table_not_full = bi_result.forward.hashtable.size < bi_result.forward.capacity
+    has_work = table_not_full & (fwd_has_nodes | bwd_has_nodes)
 
     # Check termination condition
     fwd_min_f = get_min_f_value(bi_result.forward, current_forward, filled_forward, cost_weight)
@@ -575,18 +599,14 @@ def initialize_bi_loop_common(
     """
     sr_batch_size = bi_result.batch_size
 
-    # Forward root: insert start into the shared table.
-    bi_result.forward.hashtable, _, fwd_hash_idx = bi_result.forward.hashtable.insert(start)
+    # Insert both roots into the same table before assigning it to the frontiers.
+    table, _, fwd_hash_idx = bi_result.forward.hashtable.insert(start)
     bi_result.forward.cost = bi_result.forward.cost.at[fwd_hash_idx.index].set(0)
 
-    # Backward root: adopt the shared table (now holding start), then insert goal.
-    bi_result = _adopt_shared_hashtable(bi_result, from_forward=True)
     goal = puzzle.solve_config_to_state_transform(solve_config, key=jax.random.PRNGKey(0))
-    bi_result.backward.hashtable, _, bwd_hash_idx = bi_result.backward.hashtable.insert(goal)
+    table, _, bwd_hash_idx = table.insert(goal)
+    bi_result.forward.hashtable = bi_result.backward.hashtable = table
     bi_result.backward.cost = bi_result.backward.cost.at[bwd_hash_idx.index].set(0)
-
-    # Re-sync forward to the shared table (now holding both roots).
-    bi_result = _adopt_shared_hashtable(bi_result, from_forward=False)
 
     # Register roots in their respective directions.
     bi_result.seen_forward = bi_result.seen_forward.at[fwd_hash_idx.index].set(True)
@@ -612,8 +632,7 @@ def initialize_bi_loop_common(
     bi_result.meeting = jax.lax.cond(
         is_same,
         lambda _: MeetingPoint(
-            fwd_hashidx=fwd_hash_idx,
-            bwd_hashidx=bwd_hash_idx,
+            hashidx=fwd_hash_idx,
             fwd_cost=jnp.array(0.0, dtype=KEY_DTYPE),
             bwd_cost=jnp.array(0.0, dtype=KEY_DTYPE),
             total_cost=jnp.array(0.0, dtype=KEY_DTYPE),
@@ -641,7 +660,7 @@ def _bidirectional_path_parts(
 
     # Forward half: start -> meeting. walk_parent_chain returns target-to-root
     # order, so reverse to get root-to-target ordering for the merged path.
-    fwd_t2r_indices, fwd_t2r_actions = _walk(bi_result.forward, bi_result.meeting.fwd_hashidx)
+    fwd_t2r_indices, fwd_t2r_actions = _walk(bi_result.forward, bi_result.meeting.hashidx)
     fwd_indices = list(reversed(fwd_t2r_indices))
     fwd_actions = list(reversed(fwd_t2r_actions))
     fwd_states = [bi_result.forward.hashtable[HashIdx(index=jnp.uint32(i))] for i in fwd_indices]
@@ -651,7 +670,7 @@ def _bidirectional_path_parts(
     # applying *forward* action i reaches the current state.
     # With that convention, the stored actions are already forward actions (no inversion needed).
     # If a puzzle violates this convention, reconstructed action sequences will be incorrect.
-    bwd_indices, bwd_actions = _walk(bi_result.backward, bi_result.meeting.bwd_hashidx)
+    bwd_indices, bwd_actions = _walk(bi_result.backward, bi_result.meeting.hashidx)
     bwd_states = [
         bi_result.backward.hashtable[HashIdx(index=jnp.uint32(i))] for i in bwd_indices[1:]
     ]
@@ -808,10 +827,7 @@ def build_bi_deferred_expand_direction(
             is_backward=not is_forward,
         )
 
-        if is_forward:
-            bi_result.forward = search_result
-        else:
-            bi_result.backward = search_result
+        bi_result.set_direction(search_result, is_forward=is_forward)
 
         found_mask, opposite_costs, total_costs = detect_meeting(
             bi_result,

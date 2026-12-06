@@ -35,7 +35,6 @@ from JAxtar.search_build_spec import (
 from JAxtar.bi_stars.bi_search_base import (
     BiDirectionalSearchResult,
     BiLoopState,
-    _adopt_shared_hashtable,
     build_bi_search_result,
     common_bi_loop_condition,
     detect_meeting,
@@ -369,10 +368,7 @@ def _bi_astar_loop_builder(
         search_result, new_current, new_filled = search_result.pop_full()
 
         # Update bi_result with modified search_result
-        if is_forward:
-            bi_result.forward = search_result
-        else:
-            bi_result.backward = search_result
+        bi_result.set_direction(search_result, is_forward=is_forward)
 
         return bi_result, new_current, new_filled
 
@@ -404,8 +400,6 @@ def _bi_astar_loop_builder(
             use_heuristic=True,
         )
 
-        bi_result = _adopt_shared_hashtable(bi_result, from_forward=True)
-
         bwd_filled = loop_state.filled_backward
         if terminate_on_first_solution:
             # A meeting found by the forward pass ends the loop after this body;
@@ -422,8 +416,6 @@ def _bi_astar_loop_builder(
             is_forward=False,
             use_heuristic=use_backward_heuristic,
         )
-
-        bi_result = _adopt_shared_hashtable(bi_result, from_forward=False)
 
         return BiLoopState(
             bi_result=bi_result,
