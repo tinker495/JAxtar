@@ -58,11 +58,7 @@ def _qbeam_loop_builder(
         )
         q_parameters = q_fn.prepare_q_parameters(solve_config)
 
-        result = result.seed_start(
-            start,
-            jnp.array(0, dtype=KEY_DTYPE),
-            jnp.array(0, dtype=KEY_DTYPE),
-        )
+        result = result.seed_start(start, jnp.array(0, dtype=KEY_DTYPE))
 
         return BeamSearchLoopState(
             search_result=result,
@@ -138,7 +134,7 @@ def _qbeam_loop_builder(
             flat_valid = jnp.logical_and(flat_valid, allowed_mask)
         flat_scores = jnp.where(flat_valid, flat_scores, jnp.inf)
 
-        selected_scores, selected_idx, keep_mask = select_beam(
+        _, selected_idx, keep_mask = select_beam(
             flat_scores,
             sr_beam_width,
             expansion_margin=expansion_margin,
@@ -154,13 +150,11 @@ def _qbeam_loop_builder(
 
         selected_costs = jnp.where(selected_valid, selected_costs, jnp.inf)
         selected_q = jnp.where(selected_valid, selected_q, jnp.inf)
-        selected_scores = jnp.where(selected_valid, selected_scores, jnp.inf)
 
         search_result = search_result.advance(
             selected_states,
             selected_costs,
             selected_q,
-            selected_scores,
             selected_actions,
             selected_parents,
             selected_valid,

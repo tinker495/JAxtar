@@ -67,8 +67,7 @@ def _heuristic_beam_loop_builder(
         start_dist = variable_heuristic_batch_switcher(
             heuristic_parameters, result.beam, init_filled
         ).astype(KEY_DTYPE)[0]
-        start_score = start_dist.astype(KEY_DTYPE)
-        result = result.seed_start(start, start_dist, start_score)
+        result = result.seed_start(start, start_dist)
         return BeamSearchLoopState(
             search_result=result,
             solve_config=solve_config,
@@ -176,7 +175,7 @@ def _heuristic_beam_loop_builder(
         flat_valid = child_valid.reshape((flat_count,))
         flat_parents = parent_matrix.reshape((flat_count,))
 
-        selected_scores, selected_idx, keep_mask = select_beam(
+        _, selected_idx, keep_mask = select_beam(
             flat_scores,
             sr_beam_width,
             expansion_margin=expansion_margin,
@@ -193,14 +192,12 @@ def _heuristic_beam_loop_builder(
 
         selected_costs = jnp.where(selected_valid, selected_costs, jnp.inf)
         selected_dists = jnp.where(selected_valid, selected_dists, jnp.inf)
-        selected_scores = jnp.where(selected_valid, selected_scores, jnp.inf)
         selected_actions = selected_actions.astype(ACTION_DTYPE)
 
         search_result = search_result.advance(
             selected_states,
             selected_costs,
             selected_dists,
-            selected_scores,
             selected_actions,
             selected_parents,
             selected_valid,
