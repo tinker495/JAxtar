@@ -132,12 +132,13 @@ class _TokenGMLPSwiGLUCore(nn.Module):
                 name=f"block_{i}",
             )(v)
         v = nn.RMSNorm(dtype=HEAD_DTYPE, param_dtype=PARAM_DTYPE, name="head_norm")(v)
+        # Named "final_dense" so optimizer Muon partitioning excludes the output head for Q/HLG too.
         return nn.Dense(
             self.out_features,
             dtype=HEAD_DTYPE,
             param_dtype=PARAM_DTYPE,
             kernel_init=nn.initializers.normal(stddev=0.01),
-            name="head",
+            name="final_dense",
         )(v)
 
 
