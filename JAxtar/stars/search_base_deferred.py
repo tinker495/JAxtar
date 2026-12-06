@@ -3,7 +3,7 @@ Deferred expansion core (A*-D, Q*).
 
 A deferred search queues each (parent, action) edge with a score derived from the
 parent and generates the successor only when the edge is popped, so its priority
-queue holds `ParentWithCosts` entries. Shared buffers and queue helpers live in
+queue holds `DeferredEdge` entries. Shared buffers and queue helpers live in
 `common.py`.
 """
 
@@ -34,14 +34,10 @@ from JAxtar.stars.common import (
 from JAxtar.utils.array_ops import pack_active_prefix
 
 
-class ParentWithCosts(Xtructurable):
-    """
-    Priority-queue value of the deferred search: a (parent, action) edge with the
-    parent's cost and the score inputs carried until the edge is popped.
-    """
+class DeferredEdge(Xtructurable):
+    """A queued (parent, action) edge with its heuristic or Q estimate."""
 
     parent: Annotated[Parent, FieldDescriptor.scalar(dtype=Parent)]
-    cost: Annotated[jax.Array, FieldDescriptor.scalar(dtype=KEY_DTYPE)]
     dist: Annotated[jax.Array, FieldDescriptor.scalar(dtype=KEY_DTYPE)]
 
 
@@ -66,7 +62,7 @@ class LoopStateWithStates:
 @base_dataclass(static_fields=SEARCH_RESULT_STATIC_FIELDS + ("estimated_successors",))
 class DeferredSearchResult(SearchResult):
     """
-    Search result whose priority queue holds `ParentWithCosts` edges (deferred expansion).
+    Search result whose priority queue holds `DeferredEdge` values (deferred expansion).
 
     Attributes:
         estimated_successors (int): Successors one expansion contributes, i.e.
@@ -106,7 +102,7 @@ class DeferredSearchResult(SearchResult):
                 DeferredSearchResult,
                 estimated_successors=action_size - 1 if is_reversible else action_size,
             ),
-            ParentWithCosts,
+            DeferredEdge,
             statecls,
             batch_size,
             max_nodes,
@@ -162,6 +158,7 @@ class DeferredSearchResult(SearchResult):
             filled = jnp.isfinite(key)
             parent_states = search_result.get_state(val.parent.hashidx)
             parent_actions = val.parent.action  # [batch_size]
+            # A cheaper path to the parent may have been found since enqueue.
             parent_costs = search_result.get_cost(val.parent.hashidx)
 
             if is_backward:
@@ -254,7 +251,7 @@ class DeferredSearchResult(SearchResult):
 
         # Initialize buffer for overflow (inf)
         buffer_key = jnp.full((batch_size,), jnp.inf, dtype=KEY_DTYPE)
-        buffer_val = ParentWithCosts.default((batch_size,))
+        buffer_val = DeferredEdge.default((batch_size,))
 
         # 2. Loop to fill the batch if it's not full of valid nodes
         def _cond(state):
@@ -532,9 +529,8 @@ def build_deferred_loop_body(
             cost_weight,
         )
 
-        flattened_vals = ParentWithCosts(
+        flattened_vals = DeferredEdge(
             parent=Parent(hashidx=idx_tiles.flatten(), action=action.flatten()),
-            cost=costs.flatten(),
             dist=dists.flatten(),
         )
 

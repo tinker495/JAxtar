@@ -303,8 +303,8 @@ class SearchResult:
     Buffers shared by the A*/A*-D/Q* searches; instantiate a family subclass.
 
     `EagerSearchResult` (search_base_eager.py) queues `Current` states and
-    `DeferredSearchResult` (search_base_deferred.py) queues `ParentWithCosts`
-    edges. Both share the hash table, the per-state cost/dist/parent buffers,
+    `DeferredSearchResult` (search_base_deferred.py) queues `DeferredEdge`
+    values. Both share the hash table, the per-state cost/dist/parent buffers,
     path reconstruction, and the xtr_* workload counters defined here.
 
     Attributes:

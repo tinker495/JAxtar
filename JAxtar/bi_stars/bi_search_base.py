@@ -41,7 +41,7 @@ from JAxtar.stars.common import (
     SearchResultT,
     insert_priority_queue_batches,
 )
-from JAxtar.stars.search_base_deferred import DeferredSearchResult, ParentWithCosts
+from JAxtar.stars.search_base_deferred import DeferredEdge, DeferredSearchResult
 from JAxtar.stars.search_base_eager import EagerSearchResult
 
 
@@ -773,9 +773,8 @@ def build_bi_deferred_expand_direction(
         )
 
         # Step 2: Priority Queue Insertion
-        flattened_vals = ParentWithCosts(
+        flattened_vals = DeferredEdge(
             parent=Parent(hashidx=idx_tiles.flatten(), action=action.flatten()),
-            cost=costs.flatten(),
             dist=dists.flatten(),
         )
         flattened_keys = neighbour_keys.flatten()
