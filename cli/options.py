@@ -404,6 +404,26 @@ class TrainArgs:
         tyro.conf.DisallowNone,
         tyro.conf.arg(aliases=["-tp"], help="Boltzmann temperature for action selection."),
     ] = None
+    backup_temperature: Annotated[
+        HumanFloat | None,
+        tyro.conf.DisallowNone,
+        tyro.conf.arg(
+            help=(
+                "Boltzmann-min Bellman backup temperature (0.0 uses hard min; "
+                "> 0 applies softmax-weighted backup over valid actions)."
+            )
+        ),
+    ] = None
+    backup_temperature_end: Annotated[
+        HumanFloat | None,
+        tyro.conf.DisallowNone,
+        tyro.conf.arg(
+            help=(
+                "Optional final temperature for Dynamic Boltzmann Softmax (DBS) linear "
+                "cooling over the TD phase."
+            )
+        ),
+    ] = None
     debug: Annotated[bool | None, tyro.conf.DisallowNone, tyro.conf.arg(aliases=["-d"])] = None
     multi_device: Annotated[
         BoolValue | None, tyro.conf.DisallowNone, tyro.conf.arg(aliases=["-md"])

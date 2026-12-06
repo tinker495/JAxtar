@@ -49,6 +49,66 @@ def boltzmann_action_selection(
     return probs
 
 
+def boltzmann_min_backup(
+    values: chex.Array,
+    valid_mask: chex.Array,
+    temperature: jax.typing.ArrayLike,
+    *,
+    axis: int = -1,
+    selection_values: chex.Array | None = None,
+) -> chex.Array:
+    """Compute hard min (temperature == 0) or Boltzmann-min backup over valid actions.
+
+    When ``selection_values`` is provided, action weights (or argmin when temperature == 0)
+    are derived from ``selection_values`` while aggregating ``values`` (Double Expected SARSA).
+    """
+    valid = jnp.asarray(valid_mask, dtype=jnp.bool_)
+    masked_values = jnp.where(valid, values, jnp.inf)
+    if selection_values is None:
+        hard_result = jnp.min(masked_values, axis=axis)
+        sel = values
+    else:
+        masked_sel = jnp.where(valid, selection_values, jnp.inf)
+        best_idx = jnp.argmin(masked_sel, axis=axis, keepdims=True)
+        hard_result = jnp.squeeze(
+            jnp.take_along_axis(masked_values, best_idx, axis=axis), axis=axis
+        )
+        sel = selection_values
+
+    has_valid = jnp.any(valid, axis=axis, keepdims=True)
+    masked_sel_for_min = jnp.where(valid, sel, jnp.inf)
+    sel_min = jnp.where(has_valid, jnp.min(masked_sel_for_min, axis=axis, keepdims=True), 0.0)
+    temp_arr = jnp.asarray(temperature, dtype=values.dtype)
+    safe_temp = jnp.maximum(temp_arr, jnp.asarray(1e-8, dtype=values.dtype))
+    safe_sel_diff = jnp.where(valid, sel - sel_min, 0.0)
+    logits = jnp.where(valid, -safe_sel_diff / safe_temp, -jnp.inf)
+    # Guard all-invalid rows so softmax never evaluates 0/0.
+    safe_logits = jnp.where(has_valid, logits, 0.0)
+    weights = jnp.where(valid, jax.nn.softmax(safe_logits, axis=axis), 0.0)
+    safe_values = jnp.where(valid, values, 0.0)
+    soft_sum = jnp.sum(weights * safe_values, axis=axis)
+    soft_result = jnp.where(jnp.squeeze(has_valid, axis=axis), soft_sum, jnp.inf)
+    return jnp.where(temp_arr > 0.0, soft_result, hard_result)
+
+
+def resolve_backup_temperature(
+    *,
+    step: int,
+    total_steps: int,
+    start_temperature: float,
+    end_temperature: float | None,
+    warmup_steps: int = 0,
+) -> float:
+    """Resolve static Boltzmann or linearly annealed DBS temperature for the TD phase."""
+    if end_temperature is None:
+        return float(start_temperature)
+    td_steps = max(1, total_steps - warmup_steps)
+    if td_steps <= 1:
+        return float(start_temperature)
+    progress = min(1.0, max(0.0, (step - warmup_steps) / (td_steps - 1)))
+    return float(start_temperature + (end_temperature - start_temperature) * progress)
+
+
 def build_distance_train_loss(
     model: Any,
     preproc_fn: Callable,

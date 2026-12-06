@@ -237,6 +237,24 @@ class DistTrainOptions(BaseModel):
         description="Additional keyword arguments for the selected optimizer (JSON key/value).",
     )
     temperature: float = 0.33
+    backup_temperature: float = Field(
+        0.0,
+        ge=0.0,
+        allow_inf_nan=False,
+        description=(
+            "Boltzmann-min Bellman backup temperature (0.0 uses exact hard min; "
+            "values > 0 counter min underestimation via softmax-weighted average)."
+        ),
+    )
+    backup_temperature_end: Optional[float] = Field(
+        None,
+        ge=0.0,
+        allow_inf_nan=False,
+        description=(
+            "Optional final temperature for Dynamic Boltzmann Softmax (DBS) linear cooling "
+            "over the TD phase (requires backup_temperature > 0 and end <= start)."
+        ),
+    )
     replay_ratio: int = Field(
         1, description="Number of gradient updates per generated dataset. Default is 1."
     )
@@ -284,6 +302,14 @@ class DistTrainOptions(BaseModel):
     def _validate_schedule_options(self) -> "DistTrainOptions":
         if self.lr_schedule == "constant" and self.min_lr_ratio is not None:
             raise ValueError("min_lr_ratio is only supported with lr_schedule='exponential'.")
+        if self.backup_temperature_end is not None:
+            if self.backup_temperature == 0.0:
+                raise ValueError("backup_temperature_end requires backup_temperature > 0.0.")
+            if self.backup_temperature_end > self.backup_temperature:
+                raise ValueError(
+                    f"backup_temperature_end ({self.backup_temperature_end}) must be <= "
+                    f"backup_temperature ({self.backup_temperature})."
+                )
         return self
 
 

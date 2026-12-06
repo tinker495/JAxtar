@@ -21,6 +21,7 @@ from train_util.trajectory_dataset_adapter import (
     create_hindsight_target_triangular_shuffled_path,
     create_target_shuffled_path,
 )
+from train_util.util import boltzmann_min_backup
 
 
 def _infer_neighbor_heuristics(
@@ -104,6 +105,7 @@ def _get_datasets(
     k_max: int,
     temperature: float = 1.0 / 3.0,
     diffusion_cap_slack: float = 0.2,
+    backup_temperature: jax.typing.ArrayLike = 0.0,
 ):
     solve_configs = shuffled_path["solve_configs"]
     states = shuffled_path["states"]
@@ -141,8 +143,13 @@ def _get_datasets(
             compute_heur_for_action,
             inference_key,
         )  # [action_size, batch_size]
-        backup = heur + cost  # [action_size, batch_size]
-        target_heuristic = jnp.min(jnp.maximum(backup, cost), axis=0)
+        backup = jnp.maximum(heur + cost, cost)  # [action_size, batch_size]
+        target_heuristic = boltzmann_min_backup(
+            backup,
+            jnp.isfinite(cost),
+            backup_temperature,
+            axis=0,
+        )
         target_heuristic = jnp.where(
             solved, 0.0, target_heuristic
         )  # if the puzzle is already solved, the heuristic is 0
