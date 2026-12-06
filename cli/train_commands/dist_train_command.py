@@ -260,6 +260,7 @@ def _run_distance_training(
         loss_type=train_options.loss,
         loss_args=train_options.loss_args,
         replay_ratio=train_options.replay_ratio,
+        consistency_loss_weight=train_options.consistency_loss_weight,
     )
 
     diffusion_warmup_steps = 0
@@ -273,6 +274,7 @@ def _run_distance_training(
         "diffusion_warmup_steps": diffusion_warmup_steps,
         "non_backtracking_steps": train_options.sampling_non_backtracking_steps,
         "diffusion_cap_slack": train_options.diffusion_cap_slack,
+        "include_consistency_edges": train_options.consistency_loss_weight > 0.0,
     }
     if dataset_extra_kwargs:
         dataset_kwargs.update(dataset_extra_kwargs)

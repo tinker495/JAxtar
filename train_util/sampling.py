@@ -15,22 +15,50 @@ def minibatch_datasets(
     batch_size: int,
     minibatch_size: int,
     key: chex.PRNGKey = jax.random.PRNGKey(0),
+    paired_edges: bool = False,
 ):
-    key_perm_replay, key_fill_replay = jax.random.split(key)
-    batch_indexs_replay = jnp.concatenate(
-        [
-            jax.random.permutation(key_perm_replay, jnp.arange(data_size)),
-            jax.random.randint(
-                key_fill_replay,
-                (batch_size * minibatch_size - data_size,),
-                0,
-                data_size,
-            ),
-        ],
-        axis=0,
-    )
-
-    batch_indexs_replay = jnp.reshape(batch_indexs_replay, (batch_size, minibatch_size))
+    if paired_edges:
+        if minibatch_size % 2 != 0:
+            raise ValueError(
+                f"paired_edges=True requires an even minibatch_size, got {minibatch_size}."
+            )
+        if data_size < 2:
+            raise ValueError(f"paired_edges=True requires data_size >= 2, got {data_size}.")
+        key_parity, key_perm, key_fill = jax.random.split(key, 3)
+        offset = jax.random.randint(key_parity, (), 0, 2, dtype=jnp.int32)
+        num_pairs = data_size // 2
+        # Shift disjoint 2-state blocks by 0 or 1 so both even and odd trajectory edges
+        # receive coverage across epochs while keeping static JAX shapes.
+        pair_starts = jnp.minimum(
+            jnp.arange(0, num_pairs * 2, 2, dtype=jnp.int32) + offset,
+            data_size - 2,
+        )
+        pairs_needed = batch_size * (minibatch_size // 2)
+        fill_pairs = max(0, pairs_needed - num_pairs)
+        perm_starts = jax.random.permutation(key_perm, pair_starts)
+        if fill_pairs > 0:
+            extra_idx = jax.random.randint(key_fill, (fill_pairs,), 0, num_pairs)
+            selected_starts = jnp.concatenate([perm_starts, pair_starts[extra_idx]], axis=0)
+        else:
+            selected_starts = perm_starts[:pairs_needed]
+        batch_indexs_replay = jnp.stack([selected_starts, selected_starts + 1], axis=-1).reshape(
+            (batch_size, minibatch_size)
+        )
+    else:
+        key_perm_replay, key_fill_replay = jax.random.split(key)
+        batch_indexs_replay = jnp.concatenate(
+            [
+                jax.random.permutation(key_perm_replay, jnp.arange(data_size)),
+                jax.random.randint(
+                    key_fill_replay,
+                    (batch_size * minibatch_size - data_size,),
+                    0,
+                    data_size,
+                ),
+            ],
+            axis=0,
+        )
+        batch_indexs_replay = jnp.reshape(batch_indexs_replay, (batch_size, minibatch_size))
 
     batched_train_datasets = []
     for train_dataset in train_datasets:
@@ -113,6 +141,78 @@ def make_diffusion_step_selector(
     return lambda _step: use_diffusion
 
 
+def resolve_trajectory_edge_costs(
+    parent_indices: chex.Array,
+    action_costs: chex.Array,
+    raw_move_costs: chex.Array,
+) -> chex.Array:
+    """Resolve child-to-parent forward edge costs aligned with trajectory parent pointers."""
+    action_costs = jnp.asarray(action_costs)
+    raw_move_costs = jnp.asarray(raw_move_costs).reshape((-1,))
+    dataset_size = raw_move_costs.shape[0]
+    is_1d = action_costs.ndim == 1
+    action_costs_2d = action_costs[:, jnp.newaxis] if is_1d else action_costs
+
+    idx = jnp.arange(dataset_size, dtype=parent_indices.dtype)
+    valid_parent = (parent_indices >= 0) & (parent_indices < dataset_size)
+    safe_parent_indices = jnp.where(valid_parent, parent_indices, dataset_size)
+
+    parent_is_behind = (safe_parent_indices < idx) & valid_parent
+    behind_ratio = jnp.sum(parent_is_behind).astype(jnp.float32) / jnp.maximum(
+        jnp.sum(valid_parent).astype(jnp.float32), 1.0
+    )
+    default_use_parent_indexed_costs = behind_ratio > 0.5
+
+    padded_action_costs = jnp.pad(action_costs_2d, ((0, 1), (0, 0)), constant_values=0.0)
+    padded_move_costs = jnp.pad(raw_move_costs, (0, 1), constant_values=0.0)
+
+    parent_move_costs = padded_move_costs[safe_parent_indices][:, jnp.newaxis]
+    parent_aligned_costs = padded_action_costs[safe_parent_indices]
+    child_aligned_costs = action_costs_2d
+
+    err_child = jnp.abs(raw_move_costs[:, jnp.newaxis] - (parent_move_costs + child_aligned_costs))
+    err_parent = jnp.abs(
+        raw_move_costs[:, jnp.newaxis] - (parent_move_costs + parent_aligned_costs)
+    )
+
+    valid_parent_f = valid_parent.astype(raw_move_costs.dtype)[:, jnp.newaxis]
+    denom = jnp.maximum(jnp.sum(valid_parent_f), 1.0)
+    mean_err_child = jnp.sum(err_child * valid_parent_f) / denom
+    mean_err_parent = jnp.sum(err_parent * valid_parent_f) / denom
+    min_mean_err = jnp.minimum(mean_err_child, mean_err_parent)
+
+    use_error_based = min_mean_err < 1e-3
+    use_parent_indexed_costs = jax.lax.select(
+        use_error_based,
+        mean_err_parent < mean_err_child,
+        default_use_parent_indexed_costs,
+    )
+
+    edge_costs = jax.lax.cond(
+        use_parent_indexed_costs,
+        lambda: padded_action_costs[safe_parent_indices],
+        lambda: action_costs_2d,
+    )
+    return edge_costs.squeeze(1) if is_1d else edge_costs
+
+
+def build_trajectory_consistency_edges(
+    parent_indices: chex.Array,
+    action_costs: chex.Array,
+    raw_move_costs: chex.Array,
+) -> tuple[chex.Array, chex.Array]:
+    """Build per-row forward edge cost and adjacent-parent indicator for paired consistency."""
+    flat_parents = jnp.asarray(parent_indices).reshape((-1,))
+    flat_action_costs = jnp.asarray(action_costs).reshape((-1,))
+    flat_move_costs = jnp.asarray(raw_move_costs).reshape((-1,))
+    edge_cost = resolve_trajectory_edge_costs(
+        flat_parents, flat_action_costs, flat_move_costs
+    ).astype(jnp.float32)
+    row_indices = jnp.arange(flat_parents.shape[0], dtype=flat_parents.dtype)
+    edge_is_prev = (flat_parents >= 0) & (flat_parents == (row_indices - 1))
+    return edge_cost, edge_is_prev
+
+
 def compute_diffusion_targets(
     initial_values: chex.Array,  # [N] or [N, D]
     is_solved: chex.Array,  # [N]
@@ -145,51 +245,9 @@ def compute_diffusion_targets(
     if is_solved.ndim == 1:
         is_solved = is_solved[:, jnp.newaxis]
 
-    # 1. Edge cost alignment logic
-    idx = jnp.arange(dataset_size, dtype=parent_indices.dtype)
     valid_parent = (parent_indices >= 0) & (parent_indices < dataset_size)
     safe_parent_indices = jnp.where(valid_parent, parent_indices, dataset_size)
-
-    parent_is_behind = (safe_parent_indices < idx) & valid_parent
-    behind_ratio = jnp.sum(parent_is_behind).astype(jnp.float32) / jnp.maximum(
-        jnp.sum(valid_parent).astype(jnp.float32), 1.0
-    )
-    default_use_parent_indexed_costs = behind_ratio > 0.5
-
-    padded_action_costs = jnp.pad(action_costs, ((0, 1), (0, 0)), constant_values=0.0)
-    padded_move_costs = jnp.pad(raw_move_costs, (0, 1), constant_values=0.0)
-
-    parent_move_costs = padded_move_costs[safe_parent_indices]
-    if parent_move_costs.ndim == 1:
-        parent_move_costs = parent_move_costs[:, jnp.newaxis]
-
-    parent_aligned_costs = padded_action_costs[safe_parent_indices]
-    child_aligned_costs = action_costs
-
-    # Error checks for cost alignment
-    err_child = jnp.abs(raw_move_costs[:, jnp.newaxis] - (parent_move_costs + child_aligned_costs))
-    err_parent = jnp.abs(
-        raw_move_costs[:, jnp.newaxis] - (parent_move_costs + parent_aligned_costs)
-    )
-
-    valid_parent_f = valid_parent.astype(raw_move_costs.dtype)[:, jnp.newaxis]
-    denom = jnp.maximum(jnp.sum(valid_parent_f), 1.0)
-    mean_err_child = jnp.sum(err_child * valid_parent_f) / denom
-    mean_err_parent = jnp.sum(err_parent * valid_parent_f) / denom
-    min_mean_err = jnp.minimum(mean_err_child, mean_err_parent)
-
-    use_error_based = min_mean_err < 1e-3
-    use_parent_indexed_costs = jax.lax.select(
-        use_error_based,
-        mean_err_parent < mean_err_child,
-        default_use_parent_indexed_costs,
-    )
-
-    edge_costs = jax.lax.cond(
-        use_parent_indexed_costs,
-        lambda: padded_action_costs[safe_parent_indices],
-        lambda: action_costs,
-    )
+    edge_costs = resolve_trajectory_edge_costs(parent_indices, action_costs, raw_move_costs)
 
     def _collapse(vals, inv_idx, n_unique):
         return jnp.full((n_unique, vals.shape[1]), jnp.inf, dtype=vals.dtype).at[inv_idx].min(vals)

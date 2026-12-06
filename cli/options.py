@@ -456,6 +456,16 @@ class TrainArgs:
             help='JSON object of additional keyword arguments for the selected loss, e.g. \'{"huber_delta":0.2,"asymmetric_tau":0.1}\'.'
         ),
     ] = None
+    consistency_loss_weight: Annotated[
+        HumanFloat | None,
+        tyro.conf.DisallowNone,
+        tyro.conf.arg(
+            help=(
+                "Weight for trajectory forward-consistency loss max(0, V(s) - V(s') - c)^2 "
+                "over paired trajectory edges (0.0 disables)."
+            )
+        ),
+    ] = None
     eval_count: Annotated[
         HumanInt | None,
         tyro.conf.DisallowNone,

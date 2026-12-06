@@ -55,3 +55,11 @@ class DistanceModel(ABC, nn.Module):
     ):
         logits = self.get_logits(x, training=True)
         return self.head.train_loss(logits, target, actions, loss_type, loss_args)
+
+    def train_loss_and_values(
+        self, x, target, actions=None, loss_type: LossName = "mse", loss_args=None, **kwargs
+    ):
+        """Run one forward pass to return per-sample loss, log infos, and decoded values."""
+        logits = self.get_logits(x, training=True)
+        loss, log_infos = self.head.train_loss(logits, target, actions, loss_type, loss_args)
+        return loss, log_infos, self.head.decode(logits)

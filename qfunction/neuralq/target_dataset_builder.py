@@ -11,6 +11,7 @@ from xtructure import FieldDescriptor, Xtructurable
 
 from neural_util.basemodel import DistanceModel
 from train_util.sampling import (
+    build_trajectory_consistency_edges,
     compute_diffusion_targets,
     make_diffusion_step_selector,
     prepare_shuffled_path_sampling,
@@ -39,6 +40,7 @@ def _get_datasets_with_policy(
     temperature: float = 1.0 / 3.0,
     use_double_dqn: bool = False,
     diffusion_cap_slack: float = 0.2,
+    include_consistency_edges: bool = False,
 ):
     solve_configs = shuffled_path["solve_configs"]
     states = shuffled_path["states"]
@@ -148,6 +150,16 @@ def _get_datasets_with_policy(
         target_q = jnp.where(solved, 0.0, target_q)
         target_q = jnp.where(has_valid_action, target_q, 0.0)
 
+        if include_consistency_edges:
+            return key, (
+                solve_configs,
+                states,
+                target_q,
+                actions,
+                solved,
+                valid_action_mask,
+            )
+
         return key, (
             solve_configs,
             states,
@@ -156,11 +168,16 @@ def _get_datasets_with_policy(
             solved,
         )
 
-    _, (solve_configs, states, target_q, actions, solved) = jax.lax.scan(
+    _, scanned = jax.lax.scan(
         get_minibatched_datasets,
         key,
         (minibatched_solve_configs, minibatched_states),
     )
+    if include_consistency_edges:
+        solve_configs, states, target_q, actions, solved, valid_action_mask = scanned
+    else:
+        solve_configs, states, target_q, actions, solved = scanned
+        valid_action_mask = None
 
     solve_configs = solve_configs.reshape((-1,))
     states = states.reshape((-1,))
@@ -188,12 +205,23 @@ def _get_datasets_with_policy(
         same_action, jnp.minimum(target_q, diffusion_q + diffusion_cap_slack), target_q
     )
 
-    return {
+    dataset: dict[str, Any] = {
         "solve_config": solve_configs,
         "state": states,
         "distance": target_q,
         "action": actions,
     }
+    if include_consistency_edges:
+        edge_cost, edge_is_prev = build_trajectory_consistency_edges(
+            shuffled_path["parent_indices"],
+            shuffled_path["action_costs"],
+            shuffled_path["move_costs"],
+        )
+        dataset["edge_cost"] = edge_cost
+        dataset["edge_is_prev"] = edge_is_prev
+        assert valid_action_mask is not None
+        dataset["valid_action_mask"] = valid_action_mask.reshape((-1, puzzle.action_size))
+    return dataset
 
 
 def _compute_diffusion_q(
@@ -266,6 +294,7 @@ def _get_datasets_with_diffusion_distance(
     k_max: int,
     temperature: float = 1.0 / 3.0,
     use_double_dqn: bool = False,
+    include_consistency_edges: bool = False,
 ):
     trajectory_actions = shuffled_path["actions"].reshape((-1, 1))
     solve_configs = shuffled_path["solve_configs"]
@@ -295,12 +324,33 @@ def _get_datasets_with_diffusion_distance(
         k_max,
     )
 
-    return {
+    dataset: dict[str, Any] = {
         "solve_config": solve_configs_flat,
         "state": states_flat,
         "distance": target_q,
         "action": trajectory_actions,
     }
+    if include_consistency_edges:
+        edge_cost, edge_is_prev = build_trajectory_consistency_edges(
+            parent_indices,
+            action_costs,
+            move_costs,
+        )
+        minibatched_sc = solve_configs.reshape((-1, minibatch_size))
+        minibatched_st = states.reshape((-1, minibatch_size))
+
+        def _valid_mask_scan(_, pair):
+            sc_b, st_b = pair
+            _, cost_b = puzzle.batched_get_neighbours(
+                sc_b, st_b, filleds=jnp.ones(minibatch_size), multi_solve_config=True
+            )
+            return None, jnp.isfinite(jnp.transpose(cost_b, (1, 0)))
+
+        _, valid_masks = jax.lax.scan(_valid_mask_scan, None, (minibatched_sc, minibatched_st))
+        dataset["edge_cost"] = edge_cost
+        dataset["edge_is_prev"] = edge_is_prev
+        dataset["valid_action_mask"] = valid_masks.reshape((-1, puzzle.action_size))
+    return dataset
 
 
 def get_qfunction_dataset_builder(
@@ -319,6 +369,7 @@ def get_qfunction_dataset_builder(
     diffusion_warmup_steps: int = 0,
     non_backtracking_steps: int = 3,
     diffusion_cap_slack: float = 0.2,
+    include_consistency_edges: bool = False,
 ):
     if label not in ("td", "diffusion", "warmup_td"):
         raise ValueError(f"Unknown training label: {label!r}")
@@ -370,6 +421,7 @@ def get_qfunction_dataset_builder(
         temperature=temperature,
         use_double_dqn=use_double_dqn,
         diffusion_cap_slack=float(diffusion_cap_slack),
+        include_consistency_edges=include_consistency_edges,
     )
     diffusion_get_datasets = partial(
         _get_datasets_with_diffusion_distance,
@@ -382,6 +434,7 @@ def get_qfunction_dataset_builder(
         k_max=k_max,
         temperature=temperature,
         use_double_dqn=use_double_dqn,
+        include_consistency_edges=include_consistency_edges,
     )
 
     return wrap_dataset_runner(

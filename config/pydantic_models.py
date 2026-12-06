@@ -253,6 +253,15 @@ class DistTrainOptions(BaseModel):
         default_factory=dict,
         description="Additional keyword arguments for the selected loss (JSON key/value).",
     )
+    consistency_loss_weight: float = Field(
+        0.0,
+        ge=0.0,
+        allow_inf_nan=False,
+        description=(
+            "Weight for trajectory forward-consistency penalty max(0, V(s) - V(s') - c)^2 "
+            "computed on disjoint adjacent pairs in each minibatch (0.0 disables)."
+        ),
+    )
     eval_count: int = Field(5, description="Number of evaluations to perform during training.")
     accuracy_eval_count: int = Field(
         25,
@@ -284,6 +293,11 @@ class DistTrainOptions(BaseModel):
     def _validate_schedule_options(self) -> "DistTrainOptions":
         if self.lr_schedule == "constant" and self.min_lr_ratio is not None:
             raise ValueError("min_lr_ratio is only supported with lr_schedule='exponential'.")
+        if self.consistency_loss_weight > 0.0 and self.using_triangular_sampling:
+            raise ValueError(
+                "consistency_loss_weight > 0.0 is incompatible with "
+                "using_triangular_sampling=True (triangular paths have no parent edges)."
+            )
         return self
 
 

@@ -4,6 +4,8 @@ import chex
 import jax
 import jax.numpy as jnp
 
+from train_util.train_logs import TrainLogInfo
+
 
 def round_through_gradient(x: chex.Array) -> chex.Array:
     # x is a sigmoided value in the range [0, 1]. Use a straight-through estimator:
@@ -49,12 +51,52 @@ def boltzmann_action_selection(
     return probs
 
 
+def forward_consistency_loss(
+    values: jax.Array,
+    edge_cost: jax.Array,
+    edge_is_prev: jax.Array,
+    *,
+    valid_action_mask: jax.Array | None = None,
+) -> jax.Array:
+    """Squared forward consistency violation max(0, V(child) - V(parent) - c)^2 on paired rows.
+
+    Expects even rows ``0::2`` to hold parent candidates and odd rows ``1::2`` to hold child
+    candidates. Flows two-sided gradients so depressed parents are pulled upward while
+    overestimated children are pulled downward.
+    """
+    vals = jnp.asarray(values)
+    if valid_action_mask is None:
+        v_pred = jnp.squeeze(vals, axis=-1)
+        row_valid = jnp.ones_like(v_pred, dtype=jnp.bool_)
+    else:
+        mask = jnp.asarray(valid_action_mask, dtype=jnp.bool_)
+        row_valid = jnp.any(mask, axis=-1)
+        # Double-where keeps min finite on dead-end rows so reverse-mode gradients never NaN.
+        safe_mask = jnp.where(row_valid[:, jnp.newaxis], mask, True)
+        masked_q = jnp.where(safe_mask, vals, jnp.inf)
+        v_pred = jnp.where(row_valid, jnp.min(masked_q, axis=-1), 0.0)
+
+    v_parent = v_pred[0::2]
+    v_child = v_pred[1::2]
+    cost = jnp.asarray(edge_cost, dtype=v_pred.dtype)[1::2]
+    prev_mask = jnp.asarray(edge_is_prev, dtype=jnp.bool_)[1::2]
+    valid = prev_mask & row_valid[0::2] & row_valid[1::2] & jnp.isfinite(cost) & (cost >= 0.0)
+    safe_cost = jnp.where(valid, cost, 0.0)
+    violation = jnp.maximum(0.0, v_child - v_parent - safe_cost)
+    sq_violation = jnp.where(valid, jnp.square(violation), 0.0)
+    denom = jnp.maximum(jnp.sum(valid.astype(v_pred.dtype)), 1.0)
+    return jnp.sum(sq_violation) / denom
+
+
 def build_distance_train_loss(
     model: Any,
     preproc_fn: Callable,
     loss_type: str,
     loss_args: Any,
     n_devices: int = 1,
+    consistency_loss_weight: float = 0.0,
+    num_base_targets: int = 1,
+    has_valid_action_mask: bool = False,
 ) -> Callable:
     """Build the per-minibatch train loss shared by distance-style trainers.
 
@@ -63,6 +105,7 @@ def build_distance_train_loss(
     routes through ``model.train_loss`` with conditionally mutable batch_stats,
     returning ``(mean_loss, (new_batch_stats, log_infos))``.
     """
+    use_consistency = consistency_loss_weight > 0.0
 
     def train_loss(
         params: Any,
@@ -77,20 +120,50 @@ def build_distance_train_loss(
             full_params["batch_stats"] = batch_stats
 
         preproc = jax.vmap(preproc_fn)(solve_configs, states)
-        (per_sample_loss, log_infos), variable_updates = apply_with_conditional_batch_stats(
-            model.apply,
-            full_params,
-            preproc,
-            *loss_inputs,
-            training=True,
-            n_devices=n_devices,
-            method=model.train_loss,
-            loss_type=loss_type,
-            loss_args=loss_args,
-            rngs={"params": key},
+        if not use_consistency:
+            (per_sample_loss, log_infos), variable_updates = apply_with_conditional_batch_stats(
+                model.apply,
+                full_params,
+                preproc,
+                *loss_inputs,
+                training=True,
+                n_devices=n_devices,
+                method=model.train_loss,
+                loss_type=loss_type,
+                loss_args=loss_args,
+                rngs={"params": key},
+            )
+            new_batch_stats = variable_updates.get("batch_stats", batch_stats)
+            return jnp.mean(per_sample_loss), (new_batch_stats, log_infos)
+
+        base_inputs = loss_inputs[:num_base_targets]
+        edge_cost = loss_inputs[num_base_targets]
+        edge_is_prev = loss_inputs[num_base_targets + 1]
+        valid_action_mask = loss_inputs[num_base_targets + 2] if has_valid_action_mask else None
+        (per_sample_loss, log_infos, decoded_values), variable_updates = (
+            apply_with_conditional_batch_stats(
+                model.apply,
+                full_params,
+                preproc,
+                *base_inputs,
+                training=True,
+                n_devices=n_devices,
+                method=model.train_loss_and_values,
+                loss_type=loss_type,
+                loss_args=loss_args,
+                rngs={"params": key},
+            )
         )
+        cons_loss = forward_consistency_loss(
+            decoded_values,
+            edge_cost,
+            edge_is_prev,
+            valid_action_mask=valid_action_mask,
+        )
+        total_loss = jnp.mean(per_sample_loss) + consistency_loss_weight * cons_loss
+        log_infos = (*log_infos, TrainLogInfo("Losses/consistency", cons_loss, log_histogram=False))
         new_batch_stats = variable_updates.get("batch_stats", batch_stats)
-        return jnp.mean(per_sample_loss), (new_batch_stats, log_infos)
+        return total_loss, (new_batch_stats, log_infos)
 
     return train_loss
 

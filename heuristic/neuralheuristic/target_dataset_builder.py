@@ -11,6 +11,7 @@ from xtructure import FieldDescriptor, Xtructurable
 
 from neural_util.basemodel import DistanceModel
 from train_util.sampling import (
+    build_trajectory_consistency_edges,
     compute_diffusion_targets,
     make_diffusion_step_selector,
     prepare_shuffled_path_sampling,
@@ -104,6 +105,7 @@ def _get_datasets(
     k_max: int,
     temperature: float = 1.0 / 3.0,
     diffusion_cap_slack: float = 0.2,
+    include_consistency_edges: bool = False,
 ):
     solve_configs = shuffled_path["solve_configs"]
     states = shuffled_path["states"]
@@ -183,11 +185,20 @@ def _get_datasets(
     )
     target_heuristic = jnp.minimum(target_heuristic, diffusion_heuristic + diffusion_cap_slack)
 
-    return {
+    dataset = {
         "solve_config": solve_configs,
         "state": states,
         "distance": target_heuristic,
     }
+    if include_consistency_edges:
+        edge_cost, edge_is_prev = build_trajectory_consistency_edges(
+            shuffled_path["parent_indices"],
+            shuffled_path["action_costs"],
+            shuffled_path["move_costs"],
+        )
+        dataset["edge_cost"] = edge_cost
+        dataset["edge_is_prev"] = edge_is_prev
+    return dataset
 
 
 def _compute_diffusion_distance(
@@ -238,6 +249,7 @@ def _get_datasets_with_diffusion_distance(
     key: chex.PRNGKey,
     k_max: int,
     temperature: float = 1.0 / 3.0,
+    include_consistency_edges: bool = False,
 ):
 
     solve_configs = shuffled_path["solve_configs"]
@@ -265,11 +277,20 @@ def _get_datasets_with_diffusion_distance(
         k_max,
     )
 
-    return {
+    dataset = {
         "solve_config": solve_configs,
         "state": states,
         "distance": target_heuristic,
     }
+    if include_consistency_edges:
+        edge_cost, edge_is_prev = build_trajectory_consistency_edges(
+            shuffled_path["parent_indices"],
+            shuffled_path["action_costs"],
+            shuffled_path["move_costs"],
+        )
+        dataset["edge_cost"] = edge_cost
+        dataset["edge_is_prev"] = edge_is_prev
+    return dataset
 
 
 def get_heuristic_dataset_builder(
@@ -287,6 +308,7 @@ def get_heuristic_dataset_builder(
     diffusion_warmup_steps: int = 0,
     non_backtracking_steps: int = 3,
     diffusion_cap_slack: float = 0.2,
+    include_consistency_edges: bool = False,
 ):
     if label not in ("td", "diffusion", "warmup_td"):
         raise ValueError(f"Unknown training label: {label!r}")
@@ -331,6 +353,7 @@ def get_heuristic_dataset_builder(
         k_max=k_max,
         temperature=temperature,
         diffusion_cap_slack=float(diffusion_cap_slack),
+        include_consistency_edges=include_consistency_edges,
     )
     diffusion_get_datasets = partial(
         _get_datasets_with_diffusion_distance,
@@ -341,6 +364,7 @@ def get_heuristic_dataset_builder(
         nn_minibatch_size,
         k_max=k_max,
         temperature=temperature,
+        include_consistency_edges=include_consistency_edges,
     )
 
     return wrap_dataset_runner(
