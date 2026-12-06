@@ -4,7 +4,6 @@ import jax
 import jax.numpy as jnp
 import optax
 
-
 LossName = Literal["mse", "huber", "logcosh", "asymmetric_huber", "asymmetric_logcosh"]
 
 

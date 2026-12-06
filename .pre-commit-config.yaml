@@ -7,7 +7,7 @@ repos:
     -   id: trailing-whitespace
 
   - repo: https://github.com/psf/black
-    rev: 22.10.0
+    rev: 26.10.1
     hooks:
       - id: black
         args: [--line-length=100]
@@ -15,13 +15,11 @@ repos:
         exclude: docs/source-app
 
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.9.10
+    rev: v0.15.2
     hooks:
       - id: ruff
         name: Ruff lint
         args:
-          - --select=E,F,W
-          - --ignore=E501
           - --config=ruff.toml
 
   - repo: https://github.com/asottile/blacken-docs
@@ -42,7 +40,7 @@ repos:
         files: ^(pyproject\.toml|uv\.lock)$
       - id: check-seam-leaks
         name: Check seam and package-layer boundaries
-        entry: python3 .github/scripts/check_seam_leaks.py
-        language: system
+        entry: python .github/scripts/check_seam_leaks.py
+        language: python
         pass_filenames: false
         files: \.py$

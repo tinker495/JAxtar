@@ -289,7 +289,12 @@ def get_heuristic_dataset_builder(
         raise ValueError(f"Unknown training label: {label!r}")
     if label == "warmup_td" and diffusion_warmup_steps <= 0:
         raise ValueError("label='warmup_td' requires diffusion_warmup_steps > 0")
-    (nn_minibatch_size, _, steps, jited_create_shuffled_path,) = prepare_shuffled_path_sampling(
+    (
+        nn_minibatch_size,
+        _,
+        steps,
+        jited_create_shuffled_path,
+    ) = prepare_shuffled_path_sampling(
         puzzle=puzzle,
         dataset_size=dataset_size,
         k_max=k_max,
