@@ -1,6 +1,6 @@
 # Benchmark Results, Logging & Metrics
 
-Both `jaxtar benchmark` and `jaxtar distance-train` share one evaluation engine and emit the same 5-file **Eval Unit** (`schema_version=2`) and 3-tier remote logger namespace (`Eval/`). Offline cross-run comparison (`jaxtar benchmark compare`) consumes `schema_version=2` Eval Units and writes a separate 3-file **Comparison Report**.
+Both `jaxtar benchmark` and `jaxtar distance-train` share one evaluation engine and emit the same 5-file **Eval Unit** (`schema_version=3`) and 3-tier remote logger namespace (`Eval/`). Offline cross-run comparison (`jaxtar benchmark compare`) consumes `schema_version=3` Eval Units and writes a separate 3-file **Comparison Report**.
 
 ## Output Directory Structures
 
@@ -10,7 +10,7 @@ Whether a run evaluates a single search configuration (`mode: "single"`) or a Ca
 
 ```text
 runs/<run_name_or_timestamp>/           # or <train_run>/evaluation/step_<N>/ and evaluation/final/
-├── config.json       # schema_version=2, mode, puzzle_key, sweep axes, accuracy summary & bins, runtime_provenance
+├── config.json       # schema_version=3, mode, puzzle_key, sweep axes, accuracy summary & bins, runtime_provenance
 ├── summary.csv       # 1 row per search config (config_id, is_representative, aggregate metrics)
 ├── results.csv       # 1 row per (config_id, seed) with primitive scalar columns + space-separated path_actions
 ├── console.log       # Captured terminal output (wrapped via tee_console)
@@ -19,11 +19,11 @@ runs/<run_name_or_timestamp>/           # or <train_run>/evaluation/step_<N>/ an
 
 ### Comparison Report (3 files — `jaxtar benchmark compare`)
 
-`jaxtar benchmark compare <eval_unit_a> <eval_unit_b> [...] [--output-dir DIR]` loads two or more `schema_version=2` Eval Units non-recursively (rejecting legacy directories and `mode: "compare"` directories) and writes:
+`jaxtar benchmark compare <eval_unit_a> <eval_unit_b> [...] [--output-dir DIR]` loads two or more `schema_version=3` Eval Units non-recursively (rejecting legacy directories and `mode: "compare"` directories) and writes:
 
 ```text
 runs/comparison_<timestamp>/
-├── config.json       # schema_version=2, mode="compare", source_runs (run_id, run_dir, mode, puzzle_key, source_tier), runtime_provenance
+├── config.json       # schema_version=3, mode="compare", source_runs (run_id, run_dir, mode, puzzle_key, source_tier), runtime_provenance
 ├── summary.csv       # Concatenated summary rows prefixed with run_id + per-run accuracy scalars
 └── eval_summary.png  # 2x2 comparison figure (shared puzzle_key) or 1x2 search-only figure (mismatched puzzle_keys)
 ```
@@ -34,19 +34,19 @@ runs/comparison_<timestamp>/
 
 Serialized as strict RFC-8259 JSON (`allow_nan=False`; `NaN` becomes `null`, `±inf` becomes `"inf"`/`"-inf"`). Contains:
 
-- `schema_version`: `2`.
+- `schema_version`: `3`.
 - `mode`: `"single"`, `"sweep"`, or `"compare"`.
 - `run_label`: Search algorithm identifier (e.g., `"qstar"`, `"astar_d"`).
-- `puzzle_options` & `eval_options` & `model`: Puzzle setup, sweep axes (`pop_ratio`, `cost_weight`, `batch_size`, `max_node_size`, `num_eval`, `use_early_stopping`), and model metadata.
+- `puzzle_options` & `eval_options` & `model`: Puzzle setup, sweep axes (`expansion_margin`, `cost_weight`, `batch_size`, `max_node_size`, `num_eval`, `use_early_stopping`), and model metadata.
 - `representative_config` & `configs`: Resolved representative configuration (`is_representative=True`) and full list of sweep configurations.
 - `accuracy`: When Stage 1 runs (`NeuralDistanceBase` models), embeds `model_role`, `estimator_label`, `eval_set_meta` (including `puzzle_key`, `source_tier`, `num_states`, `num_paths`), `metrics`, and pre-binned distance-stratified `bins` (`distance`, `count`, `mae`, `std`, `bias`, `overest_rate`) so `benchmark compare` can render accuracy curves without persisting raw prediction arrays.
 - `runtime_provenance`: JAX version, backend, devices, and Git revision + dirty flags for JAxtar, PuXle, and Xtructure (`N/A` when installed without Git metadata).
 
 ### `summary.csv`
 
-One row per search configuration (`config_id = pr_<pr>_cw_<cw>_bs_<bs>`), with `is_representative=True` on the first configuration:
+One row per search configuration (`config_id = em_<em>_cw_<cw>_bs_<bs>`), with `is_representative=True` on the first configuration:
 
-- Always present: `config_id`, `is_representative`, `pop_ratio`, `cost_weight`, `batch_size`, `n_requested`, `n_attempted`, `n_solved`, `early_stopped`, `success_rate`, `nodes_median`, `nodes_mean`, `time_s_median`, `time_s_mean`, `path_cost`.
+- Always present: `config_id`, `is_representative`, `expansion_margin`, `cost_weight`, `batch_size`, `n_requested`, `n_attempted`, `n_solved`, `early_stopped`, `success_rate`, `nodes_median`, `nodes_mean`, `time_s_median`, `time_s_mean`, `path_cost`.
 - Benchmark datasets with optimal metadata: `n_optimal`, `optimal_rate`, `cost_gap`.
 - Comparison Reports prepend `run_id` and append `source_tier`, `accuracy_mae`, `accuracy_bias`, `accuracy_overest_rate`, `accuracy_overest_p95`, `accuracy_spearman`, `accuracy_consistency_violation`, and `accuracy_q_action_regret`.
 
@@ -54,7 +54,7 @@ One row per search configuration (`config_id = pr_<pr>_cw_<cw>_bs_<bs>`), with `
 
 One row per `(config_id, seed)` using a strict primitive-column whitelist (no list/array blobs, no `path_states/`):
 
-- `config_id`, `pop_ratio`, `cost_weight`, `batch_size`, `seed`, `solved`, `search_time_s`, `nodes_generated`, `path_cost` (`null`/empty when unsolved), `path_action_count`, `benchmark_optimal_path_cost`, `matches_optimal_path`, `cost_gap`, `is_optimal`, `benchmark_verification_error`, `path_actions` (space-separated integer action IDs).
+- `config_id`, `expansion_margin`, `cost_weight`, `batch_size`, `seed`, `solved`, `search_time_s`, `nodes_generated`, `path_cost` (`null`/empty when unsolved), `path_action_count`, `benchmark_optimal_path_cost`, `matches_optimal_path`, `cost_gap`, `is_optimal`, `benchmark_verification_error`, `path_actions` (space-separated integer action IDs).
 - Optional sorted `xtr_*` columns when `--emit-workload-signature` is enabled.
 
 ## Diagnostic Figure (`eval_summary.png`)
@@ -66,7 +66,7 @@ Each Eval Unit writes one consolidated figure:
   - Right: Distance-stratified Error on a single Y-axis (`MAE ± 1 SD`, `Signed Bias = pred - true`, and `y = 0` reference).
 - **Parameter sweep with accuracy (`2×2`)**: The two accuracy panels on the top row, plus two search panels on the bottom row:
   - Bottom-left: Pareto Efficiency — median `nodes_generated` (log X-axis, clamped `>= 1`) vs. `cost_gap` (or `path_cost`) with IQR (`Q25–Q75`) error bars (`ax.errorbar`) per configuration.
-  - Bottom-right: Search Sweep Summary — grouped bars across the primary varying sweep axis (`pop_ratio` → `cost_weight` → `batch_size` → `config_id`) showing `cost_gap` (or `path_cost` when optimal cost is absent) with solve-rate labels for `< 100%` configurations and hatched placeholders for `0%`-solved configurations.
+  - Bottom-right: Search Sweep Summary — grouped bars across the primary varying sweep axis (`expansion_margin` → `cost_weight` → `batch_size` → `config_id`) showing `cost_gap` (or `path_cost` when optimal cost is absent) with solve-rate labels for `< 100%` configurations and hatched placeholders for `0%`-solved configurations.
 - **Parameter sweep without accuracy (`1×2`, search-only row)**: Bottom two search panels only (used when evaluating non-neural baselines or when Stage 0 cannot build an eval set such as `TSP`).
 
 In Comparison Reports (`mode: "compare"`), compatible runs (matching `puzzle_key` with embedded `accuracy.bins`) render a `2×2` figure (distance-binned `MAE` and `Signed Bias` curves on top; one representative configuration series per `run_id` in the Pareto and bar panels on bottom), while incompatible runs fall back to the `1×2` search-only comparison layout.
@@ -80,7 +80,7 @@ During training (`jaxtar distance-train`), `BaseLogger` (`tensorboard`, `aim`, `
 - **Tables — `Eval/tables/summary`**: Full multi-configuration `summary.csv` table logged at each search evaluation step.
 - **Figures — `Eval/plots/summary`**: The `eval_summary.png` figure logged at each search evaluation step.
 
-`WandbLogger` coalesces all payloads emitted at the same training step into a single atomic `wandb.log(..., step=step)` call and normalizes mixed/infinite table columns (such as `pop_ratio`) for W&B Table compatibility.
+`WandbLogger` coalesces all payloads emitted at the same training step into a single atomic `wandb.log(..., step=step)` call and normalizes mixed/infinite table columns (such as `expansion_margin`) for W&B Table compatibility.
 
 ## Metrics Glossary
 

@@ -75,7 +75,7 @@ def _build_benchmark_command(entry: SearchAlgorithmEntry):
                 puzzle_opts=puzzle_opts,
                 node_metric_label=entry.node_metric_label,
                 run_label=entry.python_id,
-                uses_pop_ratio=entry.uses_pop_ratio,
+                uses_expansion_margin=entry.uses_expansion_margin,
                 benchmark=benchmark,
                 benchmark_name=benchmark_name,
                 benchmark_cli_options=kwargs.get("benchmark_cli_options"),
@@ -152,7 +152,7 @@ def benchmark_compare(
         tyro.conf.arg(help="Output directory for the 3-file Comparison Report."),
     ] = None,
 ) -> None:
-    """Compare 2+ schema_version=2 Eval Unit directories."""
+    """Compare 2+ schema_version=3 Eval Unit directories."""
     console = Console()
     target_dir = (
         output_dir

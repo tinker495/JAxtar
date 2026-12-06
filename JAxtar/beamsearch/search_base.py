@@ -57,7 +57,7 @@ def _reconstruct_trace_indices(
     return path_idx, length
 
 
-@base_dataclass(static_fields=("params",))
+@base_dataclass
 class BeamSearchLoopState:
     search_result: "BeamSearchResult"
     solve_config: Puzzle.SolveConfig
@@ -305,7 +305,8 @@ def finalize_beam_result(
     solved_mask = jnp.logical_and(solved_mask, filled_mask)
 
     solved_any = solved_mask.any()
-    solved_idx = jnp.argmax(solved_mask)
+    solved_costs = jnp.where(solved_mask, search_result.cost, jnp.inf)
+    solved_idx = jnp.argmin(solved_costs)
     search_result.solved = solved_any
     search_result.solved_idx = jnp.where(
         solved_any, solved_idx.astype(jnp.int32), jnp.array(-1, dtype=jnp.int32)
@@ -316,7 +317,7 @@ def finalize_beam_result(
 def select_beam(
     scores: jax.Array,
     beam_width: int,
-    pop_ratio: float = jnp.inf,
+    expansion_margin: float = jnp.inf,
     min_keep: int = 1,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
     """Select the top-scoring candidates for the next beam.
@@ -326,8 +327,9 @@ def select_beam(
             of generated children in the current expansion step. Invalid
             candidates should already be encoded as `jnp.inf`.
         beam_width: Maximum number of elements that survive the pruning step.
-        pop_ratio: Multiplicative slack around the best score. Candidates above
-            `best * pop_ratio` are dropped unless needed to satisfy `min_keep`.
+        expansion_margin: Additive slack above the best score (in path-cost units).
+            Candidates above `best_score + expansion_margin` are dropped unless
+            needed to satisfy `min_keep`. `inf` disables margin filtering.
         min_keep: Guarantees that at least this many valid candidates survive,
             provided they exist.
 
@@ -341,21 +343,32 @@ def select_beam(
               selected slots are valid.
     """
     chex.assert_rank(scores, 1)
+    margin_val = float(expansion_margin)
+    if math.isnan(margin_val) or margin_val < 0.0:
+        raise ValueError(f"expansion_margin must be >= 0 or inf, got {expansion_margin!r}.")
+
     safe_scores = jnp.where(jnp.isfinite(scores), scores, jnp.inf)
     neg_scores = -safe_scores
     _, topk_idx = jax.lax.top_k(neg_scores, beam_width)
     selected_scores = safe_scores[topk_idx]
     selected_valid = jnp.isfinite(selected_scores)
 
-    best_score = selected_scores[0]
+    if math.isinf(margin_val):
+        return selected_scores, topk_idx, selected_valid
+
+    best_score = selected_scores[0].astype(jnp.float32)
     best_valid = selected_valid[0]
-    threshold = jnp.where(best_valid, best_score * pop_ratio + 1e-6, jnp.inf)
-    within_ratio = jnp.logical_and(selected_valid, jnp.less_equal(selected_scores, threshold))
+    threshold = jnp.where(
+        best_valid, best_score + jnp.asarray(margin_val, dtype=jnp.float32) + 1e-6, jnp.inf
+    )
+    within_margin = jnp.logical_and(
+        selected_valid, jnp.less_equal(selected_scores.astype(jnp.float32), threshold)
+    )
 
     valid_count = jnp.sum(selected_valid)
     forced_keep = jnp.arange(beam_width) < jnp.minimum(min_keep, valid_count)
 
-    keep_mask = jnp.logical_or(within_ratio, forced_keep)
+    keep_mask = jnp.logical_or(within_margin, forced_keep)
     keep_mask = jnp.logical_and(keep_mask, selected_valid)
 
     return selected_scores, topk_idx, keep_mask

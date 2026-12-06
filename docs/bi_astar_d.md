@@ -5,7 +5,7 @@ The `bi_astar_d` command solves a puzzle using the Bidirectional A\* Deferred se
 ## Search Correctness Notes
 
 - Both directions use the same action-major batch insertion helper before deferred popping.
-- Deferred pop selection is based on the merged final key batch, so `pop_ratio` and `min_pop` apply to the actual post-merge frontier.
+- Deferred pop selection is based on the merged final key batch, so `expansion_margin` and `min_pop` apply to the actual post-merge frontier.
 - Path reconstruction diagnostics are standardized via `PATH_RECONSTRUCTION_DIAGNOSTIC` payloads.
 
 ## Usage
@@ -38,7 +38,7 @@ The `bi_astar_d` command uses the same option groups as `bi_astar`.
 -   `-m, --max_node_size`: Max nodes to explore.
 -   `-b, --batch_size`: Batch size for GPU processing.
 -   `-w, --cost_weight`: Path cost weight.
--   `-pr, --pop_ratio`: Pop ratio.
+-   `-em, --expansion-margin`: Additive score margin above the best candidate in a batch (cost units).
 -   `-vm, --vmap_size`: Parallel solve size via vmap.
 -   `--debug`: Disable JIT.
 -   `--profile`: Enable profiling.

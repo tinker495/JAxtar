@@ -17,7 +17,6 @@ from xtructure import base_dataclass
 
 from JAxtar.annotate import KEY_DTYPE
 from JAxtar.stars.common import (
-    POP_BATCH_FILLED_RATIO,
     SEARCH_RESULT_STATIC_FIELDS,
     Current,
     SearchResult,
@@ -25,7 +24,8 @@ from JAxtar.stars.common import (
     record_pq_pop,
     reinsert_refill_overflow,
     search_continues,
-    select_pop_batch,
+    select_expansion_batch,
+    should_continue_refill,
 )
 
 
@@ -51,14 +51,14 @@ class EagerSearchResult(SearchResult):
     @partial(
         jax.jit,
         static_argnums=(0, 1, 2, 3, 4),
-        static_argnames=("pop_ratio",),
+        static_argnames=("expansion_margin",),
     )
     def build(
         statecls: Puzzle.State,
         batch_size: int,
         max_nodes: int,
         action_size: int,
-        pop_ratio: float = jnp.inf,
+        expansion_margin: float = jnp.inf,
         min_pop: int = 1,
         seed=42,
         emit_workload_signature: bool = False,
@@ -71,7 +71,7 @@ class EagerSearchResult(SearchResult):
             batch_size,
             max_nodes,
             action_size,
-            pop_ratio,
+            expansion_margin,
             min_pop,
             seed,
             emit_workload_signature,
@@ -81,7 +81,7 @@ class EagerSearchResult(SearchResult):
         """
         Removes and returns the minimum elements from the priority queue while maintaining
         the heap property. This function handles batched operations efficiently,
-        respecting the pop_ratio to control search width without losing nodes.
+        respecting `expansion_margin` to control search width without losing nodes.
 
         Args:
             search_result (SearchResult): The current search state
@@ -105,17 +105,7 @@ class EagerSearchResult(SearchResult):
         # 2. Loop to fill the batch if it's not full of valid nodes
         def _cond(state):
             search_result, key, _, _, _, _, _ = state
-            pq_not_empty = search_result.priority_queue.size > 0
-
-            # Optimization: Stop if batch is mostly full (e.g. 90%)
-            # This prevents excessive sorting/merging for diminishing returns
-            fill_ratio = jnp.mean(jnp.isfinite(key))
-            not_full_enough = fill_ratio < POP_BATCH_FILLED_RATIO
-
-            # For pop_ratio = inf, we don't check threshold and fill the batch completely.
-            # For other cases, we can stop early, but the final filtering is done later.
-            # This loop is mainly for ensuring we have enough candidates to select from.
-            return jnp.logical_and(pq_not_empty, not_full_enough)
+            return should_continue_refill(search_result, key)
 
         def _body(state):
             search_result, key, val, _, _, delete_calls, popped_total = state
@@ -161,11 +151,11 @@ class EagerSearchResult(SearchResult):
             search_result.priority_queue, overflow_keys, overflow_vals, delete_calls
         )
 
-        next_queue, final_process_mask = select_pop_batch(
+        next_queue, final_process_mask = select_expansion_batch(
             search_result.priority_queue,
             min_key,
             min_val,
-            score_limit_multiplier=search_result.score_limit_multiplier,
+            expansion_margin=search_result.expansion_margin,
             min_pop=search_result.min_pop,
             fixed_batch_pop=search_result.fixed_batch_pop,
         )

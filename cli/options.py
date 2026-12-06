@@ -162,10 +162,16 @@ class SearchArgs:
         tyro.conf.DisallowNone,
         tyro.conf.arg(aliases=["-w"], help="Weight for the search cost."),
     ] = None
-    pop_ratio: Annotated[
+    expansion_margin: Annotated[
         HumanFloat | None,
         tyro.conf.DisallowNone,
-        tyro.conf.arg(aliases=["-pr"], help="Ratio for popping nodes from the priority queue."),
+        tyro.conf.arg(
+            aliases=["-em"],
+            help=(
+                "Additive score margin above the best candidate in a batch (cost units; "
+                "0 expands only exact minimum-score ties, 'inf' disables filtering)."
+            ),
+        ),
     ] = None
     bound_step: Annotated[
         HumanFloat | None,
@@ -232,12 +238,15 @@ class EvalArgs:
             help="Weight(s) for cost in search. Supports single float or comma-separated sweep values (e.g., '0.6' or '0.6,0.9,0.3').",
         ),
     ] = None
-    pop_ratio: Annotated[
+    expansion_margin: Annotated[
         str | None,
         tyro.conf.DisallowNone,
         tyro.conf.arg(
-            aliases=["-pr"],
-            help="Ratio(s) for popping nodes from the priority queue. Can be a single float, 'inf', or a comma-separated list (e.g., 'inf,0.4,0.3').",
+            aliases=["-em"],
+            help=(
+                "Additive score margin(s) above the best candidate in a batch (cost units). "
+                "Accepts a single float, 'inf', or a comma-separated list (e.g., 'inf,2.0,1.0')."
+            ),
         ),
     ] = None
     bound_step: Annotated[
@@ -833,15 +842,15 @@ def resolve_eval(kwargs: dict, *, variant: str = "default") -> dict:
         parsed = [parser(part) for part in parts]
         return parsed[0] if len(parsed) == 1 else parsed
 
-    def _parse_pop_ratio_token(token: str) -> float:
+    def _parse_expansion_margin_token(token: str) -> float:
         if token.lower() == "inf":
             return float("inf")
         try:
             val = float(token)
         except ValueError as exc:
-            raise ValueError(f"Invalid pop_ratio value: {token}") from exc
+            raise ValueError(f"Invalid expansion_margin value: {token}") from exc
         if val < 0.0 or val != val:
-            raise ValueError(f"Invalid pop_ratio value: {token} (must be >= 0 or 'inf').")
+            raise ValueError(f"Invalid expansion_margin value: {token} (must be >= 0 or 'inf').")
         return val
 
     def _parse_batch_size_token(token: str) -> int:
@@ -856,9 +865,9 @@ def resolve_eval(kwargs: dict, *, variant: str = "default") -> dict:
             raise ValueError(f"Invalid cost_weight value: {token} (must be finite and >= 0).")
         return val
 
-    if "pop_ratio" in overrides and overrides["pop_ratio"] is not None:
-        overrides["pop_ratio"] = _parse_sweep_tokens(
-            overrides["pop_ratio"], "--pop-ratio", _parse_pop_ratio_token
+    if "expansion_margin" in overrides and overrides["expansion_margin"] is not None:
+        overrides["expansion_margin"] = _parse_sweep_tokens(
+            overrides["expansion_margin"], "--expansion-margin", _parse_expansion_margin_token
         )
     if "batch_size" in overrides and overrides["batch_size"] is not None:
         overrides["batch_size"] = _parse_sweep_tokens(

@@ -175,7 +175,7 @@ def run_training_eval(
                 puzzle_opts=ctx.eval_puzzle_opts,
                 node_metric_label=eval_builder_kwargs.get("node_metric_label"),
                 run_label=run_label,
-                uses_pop_ratio=bool(eval_builder_kwargs.get("uses_pop_ratio", True)),
+                uses_expansion_margin=bool(eval_builder_kwargs.get("uses_expansion_margin", True)),
                 benchmark=ctx.eval_kwargs.get("benchmark"),
                 benchmark_name=ctx.eval_kwargs.get("benchmark_name"),
                 benchmark_cli_options=ctx.eval_kwargs.get("benchmark_cli_options"),

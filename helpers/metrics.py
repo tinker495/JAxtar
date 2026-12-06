@@ -11,7 +11,7 @@ from typing import Any, Literal
 import numpy as np
 import pandas as pd
 
-EVAL_UNIT_SCHEMA_VERSION: int = 2
+EVAL_UNIT_SCHEMA_VERSION: int = 3
 OVERESTIMATION_EPS: float = 1e-3
 OPTIMAL_COST_TOL: float = 1e-6
 EDGE_DST_NONE: int = -1
@@ -43,7 +43,7 @@ BENCHMARK_SEARCH_SCALAR_KEYS: tuple[str, ...] = (
 SUMMARY_CSV_BASE_COLUMNS: tuple[str, ...] = (
     "config_id",
     "is_representative",
-    "pop_ratio",
+    "expansion_margin",
     "cost_weight",
     "batch_size",
     "n_requested",
@@ -74,10 +74,10 @@ COMPARE_ACCURACY_COLUMNS: tuple[str, ...] = (
 )
 
 
-def format_config_id(pop_ratio: float, cost_weight: float, batch_size: int) -> str:
-    """Build a canonical sweep configuration identifier using ``inf`` for infinite pop_ratio."""
-    pr_str = "inf" if math.isinf(pop_ratio) else f"{pop_ratio:g}"
-    return f"pr_{pr_str}_cw_{cost_weight:g}_bs_{int(batch_size)}"
+def format_config_id(expansion_margin: float, cost_weight: float, batch_size: int) -> str:
+    """Build a canonical sweep configuration identifier using ``inf`` for infinite expansion_margin."""
+    em_str = "inf" if math.isinf(expansion_margin) else f"{expansion_margin:g}"
+    return f"em_{em_str}_cw_{cost_weight:g}_bs_{int(batch_size)}"
 
 
 @dataclass(frozen=True)
@@ -109,7 +109,7 @@ class SearchConfigSummary:
 
     config_id: str
     is_representative: bool
-    pop_ratio: float
+    expansion_margin: float
     cost_weight: float
     batch_size: int
     n_requested: int
@@ -130,7 +130,7 @@ class SearchConfigSummary:
         row: dict[str, Any] = {
             "config_id": self.config_id,
             "is_representative": self.is_representative,
-            "pop_ratio": self.pop_ratio,
+            "expansion_margin": self.expansion_margin,
             "cost_weight": self.cost_weight,
             "batch_size": self.batch_size,
             "n_requested": self.n_requested,
@@ -184,7 +184,7 @@ class SearchSweepReport:
 
 @dataclass(frozen=True)
 class LoadedEvalUnit:
-    """Validated ``schema_version=2`` Eval Unit loaded from disk for offline comparison."""
+    """Validated ``schema_version=3`` Eval Unit loaded from disk for offline comparison."""
 
     run_id: str
     run_dir: Path
@@ -344,7 +344,7 @@ def summarize_search_config(
     results_df: pd.DataFrame,
     *,
     config_id: str,
-    pop_ratio: float,
+    expansion_margin: float,
     cost_weight: float,
     batch_size: int,
     is_representative: bool,
@@ -359,7 +359,7 @@ def summarize_search_config(
         return SearchConfigSummary(
             config_id=config_id,
             is_representative=is_representative,
-            pop_ratio=float(pop_ratio),
+            expansion_margin=float(expansion_margin),
             cost_weight=float(cost_weight),
             batch_size=int(batch_size),
             n_requested=int(n_requested),
@@ -415,7 +415,7 @@ def summarize_search_config(
     return SearchConfigSummary(
         config_id=config_id,
         is_representative=is_representative,
-        pop_ratio=float(pop_ratio),
+        expansion_margin=float(expansion_margin),
         cost_weight=float(cost_weight),
         batch_size=int(batch_size),
         n_requested=int(n_requested),

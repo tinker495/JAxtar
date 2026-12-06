@@ -15,11 +15,10 @@ import jax
 import jax.numpy as jnp
 import xtructure.numpy as xnp
 from puxle import Puzzle
-from xtructure import FieldDescriptor, Xtructurable, base_dataclass
+from xtructure import FieldDescriptor, HashIdx, Xtructurable, base_dataclass
 
 from JAxtar.annotate import ACTION_DTYPE, KEY_DTYPE
 from JAxtar.stars.common import (
-    POP_BATCH_FILLED_RATIO,
     SEARCH_RESULT_STATIC_FIELDS,
     Current,
     Parent,
@@ -29,8 +28,10 @@ from JAxtar.stars.common import (
     record_pq_pop,
     reinsert_refill_overflow,
     search_continues,
-    select_pop_batch,
+    select_expansion_batch,
+    should_continue_refill,
 )
+from JAxtar.utils.array_ops import pack_active_prefix
 
 
 class ParentWithCosts(Xtructurable):
@@ -79,14 +80,14 @@ class DeferredSearchResult(SearchResult):
     @partial(
         jax.jit,
         static_argnums=(0, 1, 2, 3, 4),
-        static_argnames=("pop_ratio", "is_reversible"),
+        static_argnames=("expansion_margin", "is_reversible"),
     )
     def build(
         statecls: Puzzle.State,
         batch_size: int,
         max_nodes: int,
         action_size: int,
-        pop_ratio: float = jnp.inf,
+        expansion_margin: float = jnp.inf,
         min_pop: int = 1,
         seed=42,
         emit_workload_signature: bool = False,
@@ -110,7 +111,7 @@ class DeferredSearchResult(SearchResult):
             batch_size,
             max_nodes,
             action_size,
-            pop_ratio,
+            expansion_margin,
             min_pop,
             seed,
             emit_workload_signature,
@@ -137,7 +138,7 @@ class DeferredSearchResult(SearchResult):
         """
         Removes and returns the minimum elements from the priority queue while maintaining
         the heap property. This function handles batched operations efficiently,
-        respecting the pop_ratio to control search width without losing nodes.
+        respecting `expansion_margin` to control search width without losing nodes.
 
         Each popped (S, A) edge is applied to generate S' inside the refill loop, and
         S' is deduplicated there, so the returned batch contains only unique S'
@@ -258,13 +259,7 @@ class DeferredSearchResult(SearchResult):
         # 2. Loop to fill the batch if it's not full of valid nodes
         def _cond(state):
             search_result, _, _, _, key, _, _, _, _, _, _ = state
-            pq_not_empty = search_result.priority_queue.size > 0
-
-            # Optimization: Stop if batch is mostly full (e.g. 90%)
-            fill_ratio = jnp.mean(jnp.isfinite(key))
-            not_full_enough = fill_ratio < POP_BATCH_FILLED_RATIO
-
-            return jnp.logical_and(pq_not_empty, not_full_enough)
+            return should_continue_refill(search_result, key)
 
         def _body(state):
             (
@@ -374,11 +369,11 @@ class DeferredSearchResult(SearchResult):
             search_result.priority_queue, overflow_keys, overflow_vals, delete_calls
         )
 
-        next_queue, final_process_mask = select_pop_batch(
+        next_queue, final_process_mask = select_expansion_batch(
             search_result.priority_queue,
             final_key,
             final_val,
-            score_limit_multiplier=search_result.score_limit_multiplier,
+            expansion_margin=search_result.expansion_margin,
             min_pop=search_result.min_pop,
             fixed_batch_pop=search_result.fixed_batch_pop,
         )
@@ -445,7 +440,19 @@ class DeferredSearchResult(SearchResult):
         )
         search_result.pop_count += 1
 
-        return search_result, final_currents, final_states, final_process_mask
+        # Compact valid entries to a contiguous prefix so prefix-slicing evaluators
+        # (variable_batch_switcher in qstar/astar_d) never drop valid states when
+        # refill did not run and in-place filtering left holes in final_process_mask.
+        default_currents = Current(
+            hashidx=HashIdx.default((batch_size,)),
+            cost=jnp.full((batch_size,), jnp.inf, dtype=KEY_DTYPE),
+        )
+        (packed_currents, packed_states), packed_mask = pack_active_prefix(
+            final_process_mask,
+            (final_currents, final_states),
+            (default_currents, type(final_states).default((batch_size,))),
+        )
+        return search_result, packed_currents, packed_states, packed_mask
 
 
 def init_deferred_loop_state(

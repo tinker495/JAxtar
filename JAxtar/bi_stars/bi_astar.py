@@ -44,7 +44,7 @@ from JAxtar.bi_stars.bi_search_base import (
     stamp_bi_solved_from_meeting,
     update_meeting_point,
 )
-from JAxtar.stars.common import Current, Parent, insert_priority_queue_batches
+from JAxtar.stars.common import Current, Parent, insert_priority_queue_batches, resolve_min_pop
 from JAxtar.stars.search_base_eager import EagerSearchResult
 from JAxtar.utils.array_ops import stable_partition_three
 from JAxtar.utils.batch_switcher import variable_batch_switcher_builder
@@ -55,7 +55,7 @@ def _bi_astar_loop_builder(
     heuristic: Heuristic,
     batch_size: int = 1024,
     max_nodes: int = int(1e6),
-    pop_ratio: float = jnp.inf,
+    expansion_margin: float = jnp.inf,
     cost_weight: float = 1.0 - 1e-6,
     use_backward_heuristic: bool = True,
     terminate_on_first_solution: bool = True,
@@ -69,7 +69,7 @@ def _bi_astar_loop_builder(
         batch_size: Batch size for parallel processing
         max_nodes: Combined shared hash-table capacity for BOTH directions (forward and
             backward share one table; this is the total node budget, not per-direction)
-        pop_ratio: Ratio controlling beam width
+        expansion_margin: Additive score margin above the best candidate in a batch
         cost_weight: Weight for path cost in f = cost_weight * g + h
 
     Returns:
@@ -85,7 +85,10 @@ def _bi_astar_loop_builder(
         pad_value=jnp.inf,
     )
     estimated_successors = max(1, action_size - int(puzzle.is_reversible))
-    min_pop = (min(batch_size, MIN_BATCH_SIZE) + estimated_successors - 1) // estimated_successors
+    base_min_pop = (
+        min(batch_size, MIN_BATCH_SIZE) + estimated_successors - 1
+    ) // estimated_successors
+    min_pop = resolve_min_pop(base_min_pop, expansion_margin)
 
     def init_loop_state(
         solve_config: Puzzle.SolveConfig,
@@ -96,7 +99,12 @@ def _bi_astar_loop_builder(
 
         def build_direction(direction_min_pop: int) -> EagerSearchResult:
             return EagerSearchResult.build(
-                statecls, batch_size, max_nodes, action_size, pop_ratio, min_pop=direction_min_pop
+                statecls,
+                batch_size,
+                max_nodes,
+                action_size,
+                expansion_margin,
+                min_pop=direction_min_pop,
             )
 
         bi_result = build_bi_search_result(
@@ -322,7 +330,10 @@ def _bi_astar_loop_builder(
                 new_states_mask,
                 neighbour_heur,
             )
-            return sr, neighbour_heur
+            # Preserve cached dists on non-new lanes so improved old states in a mixed
+            # row do not inherit the switcher's +inf padding.
+            cached_heur = sr.dist[vals.hashidx.index]
+            return sr, jnp.where(new_states_mask, neighbour_heur, cached_heur)
 
         def _old_states(sr: EagerSearchResult, vals, neighbour, new_states_mask):
             neighbour_heur = sr.dist[vals.hashidx.index]
@@ -464,7 +475,7 @@ def bi_astar_builder(
         heuristic,
         batch_size,
         max_nodes,
-        spec.pop_ratio,
+        spec.expansion_margin,
         spec.cost_weight,
         use_backward_heuristic=use_backward_heuristic,
         terminate_on_first_solution=terminate_on_first_solution,

@@ -55,7 +55,7 @@ Adjudicate candidate optimization PRs across the shared **`PuXle → Xtructure �
 
 1. Build the provisional winner stack (including cross-repo `PuXle`/`Xtructure`/`JAxtar` combinations) via the isolated 3-way overlay recipe and re-pass Gate 0.
 2. **Measure marginal utility:** run **leave-one-out (`stack - X`)** on core winners (keep a PR whose removal regresses an affected mode or resource metric) and **add-on (`stack + Y`)** on borderline or resource-only candidates (close subsumed or interfering patches). Re-run marginal (`~±1–2%`) latency candidates under identical settings to detect **sign-flip noise** (sign flip → CLOSE unless backed by a verified independent Peak VRAM or compile-time win).
-3. **Run full guardrails** across large batches, heavy puzzles, refill-stress modes (`pop_ratio`), deferred/bidirectional/iterative-deepening/beam variants, and fallback boundaries on the final stack.
+3. **Run full guardrails** across large batches, heavy puzzles, refill-stress modes (`expansion_margin`), deferred/bidirectional/iterative-deepening/beam variants, and fallback boundaries on the final stack.
 4. **Capture causal attribution:** `CB_ON` `*.thunk_sequence.txt`, `*after_optimizations.txt`, and `compiled.memory_analysis()` (`kCommandBuffer`, `kConditional`, `kWhile`, `kCopy`, `kCustomKernel`, `kCublasLtMatmul`, `temp_size_in_bytes`, `output_size_in_bytes`), plus `CB_OFF` CUPTI device kernel counts and durations per stage.
 
 **Done when:** Final stack passes Gate 0, LOO/add-on marginal checks, full guardrails, and `CB_ON`/`CB_OFF` causal attribution.

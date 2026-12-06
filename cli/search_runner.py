@@ -290,7 +290,7 @@ def run_search_command(
     warmup_config, warmup_state = puzzle.get_inits(jax.random.PRNGKey(warmup_seed))
 
     spec = SearchBuildSpec(
-        pop_ratio=search_options.pop_ratio,
+        expansion_margin=search_options.expansion_margin,
         cost_weight=search_options.cost_weight,
         bound_step=search_options.bound_step,
         max_path_len=search_options.max_path_len,

@@ -10,7 +10,13 @@ from helpers.jax_compile import compile_search_builder
 from heuristic.heuristic_base import Heuristic
 from JAxtar.annotate import ACTION_DTYPE, KEY_DTYPE, MIN_BATCH_SIZE
 from JAxtar.search_build_spec import DEFAULT_SEARCH_BUILD_SPEC, SearchBuildSpec
-from JAxtar.stars.common import Current, Parent, insert_priority_queue_batches
+from JAxtar.stars.common import (
+    Current,
+    Parent,
+    insert_priority_queue_batches,
+    resolve_min_pop,
+    select_best_solved_idx,
+)
 from JAxtar.stars.search_base_eager import (
     EagerSearchResult,
     LoopState,
@@ -38,12 +44,12 @@ def _row_heuristics(
     network are a prefix: ``n_full`` all-new rows, then at most one mixed row when
     ``n_new % batch_size != 0``. Full rows call ``heuristic_fn`` directly inside a
     bounded while_loop (one host predicate readback per row instead of a lax.cond
-    plus the batch switcher's lax.switch); the mixed row keeps the switcher (its
-    ``inf`` padding past the evaluated slice is the existing behaviour); every other
-    row reads the cached ``dist`` values. A row without new states must keep its
-    cached values: the switcher has no zero branch (``MIN_BATCH_SIZE``), so an
-    all-False mask would evaluate the first ``MIN_BATCH_SIZE`` entries and pad the
-    rest with ``inf``, dropping improved old candidates from the queue.
+    plus the batch switcher's lax.switch); the mixed row keeps the switcher while
+    preserving cached ``dist`` values on non-new lanes; every other row reads the
+    cached ``dist`` values. A row without new states must keep its cached values:
+    the switcher has no zero branch (``MIN_BATCH_SIZE``), so an all-False mask
+    would evaluate the first ``MIN_BATCH_SIZE`` entries and pad the rest with
+    ``inf``, dropping improved old candidates from the queue.
 
     Returns the updated ``dist`` cache and ``heurs`` of shape ``(action_size, batch_size)``.
     """
@@ -71,11 +77,21 @@ def _row_heuristics(
     has_mixed_row = jnp.logical_and(n_full < action_size, n_new % batch_size != 0)
     mixed = jnp.minimum(n_full, action_size - 1)
     mixed_mask = jnp.logical_and(new_states_mask[mixed], has_mixed_row)
-    mixed_heur = switcher(params, xnp.take(neighbours, mixed, axis=0), mixed_mask).astype(KEY_DTYPE)
+    # Guard the switcher with has_mixed_row so an exact multiple of batch_size does not
+    # pay a wasted MIN_BATCH_SIZE evaluation; preserve cached dists on non-new lanes so
+    # improved old states sharing the mixed row are never overwritten with +inf.
+    mixed_heur = jax.lax.cond(
+        has_mixed_row,
+        lambda _: switcher(params, xnp.take(neighbours, mixed, axis=0), mixed_mask).astype(
+            KEY_DTYPE
+        ),
+        lambda _: heurs[mixed],
+        None,
+    )
     dist = xnp.update_on_condition(
         dist, vals.hashidx.index[mixed], mixed_mask, mixed_heur, unique_indices=True
     )
-    heurs = heurs.at[mixed].set(jnp.where(has_mixed_row, mixed_heur, heurs[mixed]))
+    heurs = heurs.at[mixed].set(jnp.where(mixed_mask, mixed_heur, heurs[mixed]))
     return dist, heurs
 
 
@@ -84,7 +100,7 @@ def _astar_loop_builder(
     heuristic: Heuristic,
     batch_size: int = 1024,
     max_nodes: int = int(1e6),
-    pop_ratio: float = jnp.inf,
+    expansion_margin: float = jnp.inf,
     cost_weight: float = 1.0 - 1e-6,
     emit_workload_signature: bool = False,
 ):
@@ -101,7 +117,10 @@ def _astar_loop_builder(
         pad_value=jnp.inf,
     )
     estimated_successors = max(1, action_size - int(puzzle.is_reversible))
-    min_pop = (min(batch_size, MIN_BATCH_SIZE) + estimated_successors - 1) // estimated_successors
+    base_min_pop = (
+        min(batch_size, MIN_BATCH_SIZE) + estimated_successors - 1
+    ) // estimated_successors
+    min_pop = resolve_min_pop(base_min_pop, expansion_margin)
 
     def init_loop_state(solve_config: Puzzle.SolveConfig, start: Puzzle.State, **kwargs):
         search_result = EagerSearchResult.build(
@@ -109,7 +128,7 @@ def _astar_loop_builder(
             batch_size,
             max_nodes,
             action_size,
-            pop_ratio=pop_ratio,
+            expansion_margin=expansion_margin,
             min_pop=min_pop,
             emit_workload_signature=emit_workload_signature,
         )
@@ -304,7 +323,7 @@ def astar_builder(
         heuristic,
         batch_size,
         max_nodes,
-        spec.pop_ratio,
+        spec.expansion_margin,
         spec.cost_weight,
         spec.emit_workload_signature,
     )
@@ -326,7 +345,7 @@ def astar_builder(
         solved = puzzle.batched_is_solved(solve_config, states)
         solved = jnp.logical_and(solved, filled)
         search_result.solved = solved.any()
-        search_result.solved_idx = current[jnp.argmax(solved)]
+        search_result.solved_idx = select_best_solved_idx(current, solved)
         return search_result
 
     return compile_search_builder(astar, puzzle, spec.show_compile_time, spec.warmup_inputs)

@@ -1,6 +1,32 @@
+from typing import TypeVar
+
 import chex
 import jax
 import jax.numpy as jnp
+
+TreeT = TypeVar("TreeT")
+
+
+def pack_active_prefix(
+    mask: jax.Array, value: TreeT, default_value: TreeT
+) -> tuple[TreeT, jax.Array]:
+    """Compact active (``mask=True``) leading-axis entries into a contiguous prefix.
+
+    Preserves relative order in O(N) using prefix sums and masked scatter so
+    prefix-slicing consumers (such as ``variable_batch_switcher``) never drop valid
+    entries when in-place invalidation leaves holes in ``mask``.
+    """
+    n = mask.shape[0]
+    dest = jnp.cumsum(mask, dtype=jnp.int32) - 1
+    out_idx = jnp.where(mask, dest, n + jnp.arange(n, dtype=jnp.int32))
+    packed_count = jnp.sum(mask, dtype=jnp.int32)
+    packed_mask = jnp.arange(n, dtype=jnp.int32) < packed_count
+    packed_value = jax.tree_util.tree_map(
+        lambda d, v: d.at[out_idx].set(v, mode="drop", unique_indices=True),
+        default_value,
+        value,
+    )
+    return packed_value, packed_mask
 
 
 def batched_state_equal(lhs: object, rhs: object) -> chex.Array:

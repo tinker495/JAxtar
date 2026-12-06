@@ -27,7 +27,7 @@ from helpers.util import convert_to_serializable_dict, runtime_provenance
 
 RESULTS_CSV_COLUMNS: tuple[str, ...] = (
     "config_id",
-    "pop_ratio",
+    "expansion_margin",
     "cost_weight",
     "batch_size",
     "seed",
@@ -106,7 +106,7 @@ def disambiguate_run_ids(paths: Sequence[Path]) -> list[str]:
 
 
 def load_eval_unit(run_dir: Path, *, run_id: str) -> LoadedEvalUnit:
-    """Load and validate a ``schema_version=2`` Eval Unit (rejecting legacy or compare dirs)."""
+    """Load and validate a ``schema_version=3`` Eval Unit (rejecting legacy or compare dirs)."""
     resolved = Path(run_dir).expanduser().resolve()
     config_path = resolved / "config.json"
     if not config_path.is_file():
@@ -269,7 +269,7 @@ def compare_eval_units(
     output_dir: Path,
     console: Console | None = None,
 ) -> Path:
-    """Compare >=2 ``schema_version=2`` Eval Units and write a 3-file Comparison Report."""
+    """Compare >=2 ``schema_version=3`` Eval Units and write a 3-file Comparison Report."""
     if len(run_dirs) < 2:
         raise ValueError(
             f"jaxtar benchmark compare requires at least 2 Eval Unit directories, got {len(run_dirs)}."

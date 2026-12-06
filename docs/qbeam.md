@@ -44,7 +44,7 @@ For Q-Beam Search:
     -   Type: `String`
 -   `-w, --cost_weight`: The weight `w` for the path cost in the priority calculation.
     -   Type: `Float`
--   `-pr, --pop_ratio`: Ratio for popping nodes.
+-   `-em, --expansion-margin`: Additive score margin above the best candidate in the beam (cost units; `0` keeps only exact best-score ties, `inf` disables margin filtering).
     -   Type: `Float`
 -   `-vm, --vmap_size`: The number of different initial states to solve in parallel.
     -   Type: `Integer`

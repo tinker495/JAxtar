@@ -38,6 +38,7 @@ from JAxtar.bi_stars.bi_search_base import (
     stamp_bi_solved_from_meeting,
     build_bi_deferred_expand_direction,
 )
+from JAxtar.stars.common import resolve_min_pop
 from JAxtar.stars.search_base_deferred import DeferredSearchResult
 from JAxtar.utils.batch_switcher import variable_batch_switcher_builder
 from JAxtar.utils.chunked_eval import chunked_masked_eval
@@ -48,7 +49,7 @@ def _bi_astar_d_loop_builder(
     heuristic: Heuristic,
     batch_size: int = 1024,
     max_nodes: int = int(1e6),
-    pop_ratio: float = jnp.inf,
+    expansion_margin: float = jnp.inf,
     cost_weight: float = 1.0 - 1e-6,
     look_ahead_pruning: bool = True,
     use_backward_heuristic: bool = True,
@@ -65,7 +66,7 @@ def _bi_astar_d_loop_builder(
         batch_size: Batch size for parallel processing
         max_nodes: Combined shared hash-table capacity for BOTH directions (forward and
             backward share one table; this is the total node budget, not per-direction)
-        pop_ratio: Ratio controlling beam width
+        expansion_margin: Additive score margin above the best candidate in a batch
         cost_weight: Weight for path cost in f = cost_weight * g + h
         look_ahead_pruning: Enable look-ahead pruning optimization
 
@@ -74,10 +75,11 @@ def _bi_astar_d_loop_builder(
     """
     statecls = puzzle.State
     action_size = puzzle.action_size
-    min_pop = min(batch_size, MIN_BATCH_SIZE)
+    base_min_pop = min(batch_size, MIN_BATCH_SIZE)
     if look_ahead_pruning:
         estimated_successors = max(1, action_size - int(puzzle.is_reversible))
-        min_pop = (min_pop + estimated_successors - 1) // estimated_successors
+        base_min_pop = (base_min_pop + estimated_successors - 1) // estimated_successors
+    min_pop = resolve_min_pop(base_min_pop, expansion_margin)
 
     variable_heuristic_batch_switcher = variable_batch_switcher_builder(
         heuristic.batched_distance,
@@ -100,7 +102,7 @@ def _bi_astar_d_loop_builder(
                 batch_size,
                 max_nodes,
                 action_size,
-                pop_ratio,
+                expansion_margin,
                 is_reversible=puzzle.is_reversible,
             ),
             min_pop,
@@ -419,9 +421,8 @@ def bi_astar_d_builder(
         batch_size: Number of states to process in parallel per direction
         max_nodes: Combined shared hash-table capacity for BOTH directions (forward and
             backward share one table; this is the total node budget, not per-direction)
-        pop_ratio: Ratio controlling beam width
-        cost_weight: Weight for path cost in f = cost_weight * g + h
-        show_compile_time: If True, displays compilation time
+        spec: Shared build-time tuning knobs for search construction (including
+            `expansion_margin` and `cost_weight`)
         look_ahead_pruning: Enable look-ahead pruning optimization.
             Note: Bidirectional deferred search requires look_ahead_pruning=True
             for correct termination condition. If False is passed, it will be
@@ -460,7 +461,7 @@ def bi_astar_d_builder(
         heuristic,
         batch_size,
         max_nodes,
-        spec.pop_ratio,
+        spec.expansion_margin,
         spec.cost_weight,
         look_ahead_pruning,
         use_backward_heuristic=use_backward_heuristic,

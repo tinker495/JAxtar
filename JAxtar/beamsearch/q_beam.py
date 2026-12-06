@@ -27,16 +27,16 @@ def _qbeam_loop_builder(
     q_fn: QFunction,
     batch_size: int = 1024,
     max_nodes: int = int(1e6),
-    pop_ratio: float = jnp.inf,
+    expansion_margin: float = jnp.inf,
     cost_weight: float = 1.0 - 1e-6,
     non_backtracking_steps: int = 3,
 ):
     statecls = puzzle.State
     action_size = puzzle.action_size
     beam_width = batch_size
+    expansion_margin = float(expansion_margin)
     denom = max(1, action_size // 2)
-    min_keep = max(1, beam_width // denom)
-    pop_ratio = float(pop_ratio)
+    min_keep = 1 if expansion_margin == 0.0 else max(1, beam_width // denom)
     max_depth = max(1, (max_nodes + beam_width - 1) // beam_width)
     variable_q_batch_switcher = variable_batch_switcher_builder(
         q_fn.batched_q_value,
@@ -118,10 +118,30 @@ def _qbeam_loop_builder(
         flat_scores = scores.reshape((flat_count,))
         flat_valid = child_valid.reshape((flat_count,))
 
+        # Deduplicate and filter backtracking children before select_beam so
+        # expansion_margin == 0 (min_keep=1) cannot keep only a backtracking top-1
+        # child and starve the beam. Also keeps selected_valid prefix-contiguous for
+        # variable_q_batch_switcher.
+        unique_valid = xnp.unique_mask(flat_states, key=flat_scores, filled=flat_valid)
+        flat_valid = jnp.logical_and(flat_valid, unique_valid)
+        if non_backtracking_steps:
+            parent_trace_matrix = jnp.broadcast_to(
+                search_result.active_trace[jnp.newaxis, :], child_shape
+            )
+            allowed_mask = non_backtracking_mask(
+                flat_states,
+                parent_trace_matrix.reshape(flat_count),
+                search_result.trace_state,
+                search_result.trace_parent,
+                non_backtracking_steps,
+            )
+            flat_valid = jnp.logical_and(flat_valid, allowed_mask)
+        flat_scores = jnp.where(flat_valid, flat_scores, jnp.inf)
+
         selected_scores, selected_idx, keep_mask = select_beam(
             flat_scores,
             sr_beam_width,
-            pop_ratio=pop_ratio,
+            expansion_margin=expansion_margin,
             min_keep=min_keep,
         )
 
@@ -131,28 +151,10 @@ def _qbeam_loop_builder(
         selected_actions = (selected_idx // sr_beam_width).astype(ACTION_DTYPE)
         selected_parents = (selected_idx % sr_beam_width).astype(jnp.int32)
         selected_valid = jnp.logical_and(keep_mask, flat_valid[selected_idx])
-        unique_valid = xnp.unique_mask(
-            selected_states,
-            key=selected_scores,
-            filled=selected_valid,
-        )
-        selected_valid = jnp.logical_and(selected_valid, unique_valid)
-
-        parent_trace_ids = search_result.active_trace[selected_parents]
-        if non_backtracking_steps:
-            allowed_mask = non_backtracking_mask(
-                selected_states,
-                parent_trace_ids,
-                search_result.trace_state,
-                search_result.trace_parent,
-                non_backtracking_steps,
-            )
-            selected_valid = jnp.logical_and(selected_valid, allowed_mask)
 
         selected_costs = jnp.where(selected_valid, selected_costs, jnp.inf)
         selected_q = jnp.where(selected_valid, selected_q, jnp.inf)
         selected_scores = jnp.where(selected_valid, selected_scores, jnp.inf)
-        selected_actions = selected_actions.astype(ACTION_DTYPE)
 
         search_result = search_result.advance(
             selected_states,
@@ -194,7 +196,7 @@ def qbeam_builder(
         q_fn,
         batch_size,
         max_nodes,
-        spec.pop_ratio,
+        spec.expansion_margin,
         spec.cost_weight,
         non_backtracking_steps,
     )

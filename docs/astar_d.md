@@ -54,7 +54,7 @@ These options control the behavior of the search algorithm.
 -   `-w, --cost_weight`: The weight `w` for the path cost.
     -   Type: `Float`
     -   Default: `0.9`
--   `-pr, --pop_ratio`: Ratio for popping nodes from the priority queue.
+-   `-em, --expansion-margin`: Additive score margin above the best candidate in a batch (cost units; `0` expands only minimum-score ties, `inf` disables filtering).
     -   Type: `Float`
     -   Default: `inf`
 -   `-vm, --vmap_size`: The number of different initial states to solve in parallel.

@@ -22,7 +22,7 @@ The following model configurations are used throughout the benchmark results. Ea
   Rows marked with `(int8)` use the same trained checkpoint as their base row, served with AQT int8 quantization (`--use-quantize`). The pretrained weights are converted to int8 once at load time (no retraining), and dense layers run as int8 GEMMs with quantized activations. This roughly halves model memory and speeds up large-batch heuristic evaluation, at the cost of a small heuristic accuracy loss (slightly lower R²/CCC and optimal rate).
 
 # DeepCubeA Configuration
-- Batch Size: 10K / Max Node Size: 20M / Cost Weight: 0.6 / Pop Ratio: inf
+- Batch Size: 10K / Max Node Size: 20M / Cost Weight: 0.6 / Expansion Margin: inf
 - Hardware: NVIDIA GeForce RTX 4080 SUPER
 - Software: JAX 0.11.2 / JAxtar `903d5cd6` / PuXle `bdeab19` / Xtructure `bb0c0b9`
 - Avg Nodes is `generated_size`: hash-table usage for eager A* / Beam, and expansions × branching factor for the deferred family (A* Deferred, Q*), so the column is comparable across both families
@@ -55,7 +55,7 @@ The following model configurations are used throughout the benchmark results. Ea
 | Q-Beam Search | Diffusion Distance warmup - 4M params(int8) | 100% / 38.30% | 0.024s | 138K | 22.04 | 0.909 | 0.958 | |
 
 # CayleyPy Batch Size Configuration
-- Batch Size: 2^18 / Max Node Size: 20M / Cost Weight: 0.9 / Pop Ratio: inf
+- Batch Size: 2^18 / Max Node Size: 20M / Cost Weight: 0.9 / Expansion Margin: inf
 - Hardware: NVIDIA RTX 5090 GPU
 
 | Algorithm | Model | Success Rate / Optimal Rate | Avg Time (s) | Avg Nodes | Avg Path Cost | R² (Heuristic) | CCC (Heuristic) | Notes |

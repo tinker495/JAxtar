@@ -30,7 +30,7 @@ def _heuristic_beam_loop_builder(
     heuristic: Heuristic,
     batch_size: int = 1024,
     max_nodes: int = int(1e6),
-    pop_ratio: float = jnp.inf,
+    expansion_margin: float = jnp.inf,
     cost_weight: float = 1.0 - 1e-6,
     non_backtracking_steps: int = 3,
 ):
@@ -38,9 +38,9 @@ def _heuristic_beam_loop_builder(
     statecls = puzzle.State
     action_size = puzzle.action_size
     beam_width = batch_size
+    expansion_margin = float(expansion_margin)
     denom = max(1, action_size // 2)
-    min_keep = max(1, beam_width // denom)
-    pop_ratio = float(pop_ratio)
+    min_keep = 1 if expansion_margin == 0.0 else max(1, beam_width // denom)
     max_depth = max(1, (max_nodes + beam_width - 1) // beam_width)
     variable_heuristic_batch_switcher = variable_batch_switcher_builder(
         heuristic.batched_distance,
@@ -179,7 +179,7 @@ def _heuristic_beam_loop_builder(
         selected_scores, selected_idx, keep_mask = select_beam(
             flat_scores,
             sr_beam_width,
-            pop_ratio=pop_ratio,
+            expansion_margin=expansion_margin,
             min_keep=min_keep,
         )
 
@@ -233,7 +233,7 @@ def beam_builder(
         heuristic,
         batch_size,
         max_nodes,
-        spec.pop_ratio,
+        spec.expansion_margin,
         spec.cost_weight,
         non_backtracking_steps,
     )

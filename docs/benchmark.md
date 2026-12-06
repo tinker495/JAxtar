@@ -1,6 +1,6 @@
 # Benchmark Command
 
-The `benchmark` command evaluates search algorithms against either a registered exact benchmark dataset or generated puzzle instances when no exact dataset exists. It runs the unified 4-stage JAxtar evaluation engine (Stage 0 eval-set preparation, Stage 1 neural accuracy evaluation, Stage 2 search sweep execution, Stage 3 reporting) and writes a self-contained 5-file Eval Unit (`schema_version=2`).
+The `benchmark` command evaluates search algorithms against either a registered exact benchmark dataset or generated puzzle instances when no exact dataset exists. It runs the unified 4-stage JAxtar evaluation engine (Stage 0 eval-set preparation, Stage 1 neural accuracy evaluation, Stage 2 search sweep execution, Stage 3 reporting) and writes a self-contained 5-file Eval Unit (`schema_version=3`).
 
 ## Usage
 
@@ -16,11 +16,11 @@ Run A\* on the default benchmark dataset (`rubikscube-deepcubea`):
 uv run jaxtar benchmark astar
 ```
 
-Run Q\* on `rubikscube-deepcubea` with a sweep over `--cost-weight` and `--pop-ratio`:
+Run Q\* on `rubikscube-deepcubea` with a sweep over `--cost-weight` and `--expansion-margin`:
 
 ```bash
 uv run jaxtar benchmark qstar --benchmark rubikscube-deepcubea --sample-limit 100 \
-  --cost-weight 0.6,0.9,0.3 --pop-ratio inf,0.3,0.1 --batch-size 10K
+  --cost-weight 0.6,0.9,0.3 --expansion-margin inf,2.0,1.0 --batch-size 10K
 ```
 
 Generate samples from a puzzle without an exact dataset:
@@ -49,7 +49,7 @@ The Tyro-based `benchmark` CLI exposes all 10 catalog search algorithms plus `co
 - `bi-qstar`: Q-function Bidirectional Q\* search.
 - `id-astar`: Heuristic Iterative Deepening A\* (ID-A\*) search.
 - `id-qstar`: Q-function Iterative Deepening Q\* (ID-Q\*) search.
-- `compare`: Compare two or more `schema_version=2` Eval Unit directories and emit a 3-file Comparison Report.
+- `compare`: Compare two or more `schema_version=3` Eval Unit directories and emit a 3-file Comparison Report.
 
 ## Options
 
@@ -64,13 +64,13 @@ The Tyro-based `benchmark` CLI exposes all 10 catalog search algorithms plus `co
 
 ### Evaluation & Sweep Options
 
-Comma-separated sweep syntax is supported on `--batch-size`, `--cost-weight`, and `--pop-ratio`, producing the Cartesian product of search configurations inside a single Eval Unit. Algorithms that do not consume `pop_ratio` (`id-astar`, `id-qstar`) automatically collapse any `--pop-ratio` list to `[inf]` with a warning.
+Comma-separated sweep syntax is supported on `--batch-size`, `--cost-weight`, and `--expansion-margin`, producing the Cartesian product of search configurations inside a single Eval Unit. Algorithms that do not consume `expansion_margin` (`id-astar`, `id-qstar`) automatically collapse any `--expansion-margin` list to `[inf]` with a warning.
 
 - `-ne, --num-eval` (`int`): Number of puzzles to evaluate (default: `200` for generated puzzles, or all dataset samples when `--benchmark` is used).
 - `-b, --batch-size` (`str`): Batch size(s) for search. Accepts human integers (`10K`, `10000`) and comma-separated sweep lists (`10K,20K`). Every batch size must be `<= max_node_size`.
 - `-m, --max-node-size` (`int`): Maximum number of nodes to search.
 - `-w, --cost-weight` (`str`): Cost weight(s) for search. Accepts a single float (`0.6`) or comma-separated sweep list (`0.6,0.9,0.3`).
-- `-pr, --pop-ratio` (`str`): Priority-queue pop ratio(s). Accepts a single float, `inf`, or comma-separated sweep list (`inf,0.3,0.1`).
+- `-em, --expansion-margin` (`str`): Additive expansion margin(s) above the best candidate score in cost units. Accepts a single float, `inf`, or comma-separated sweep list (`inf,2.0,1.0`).
 - `--bound-step` (`float`): ID-A\*/ID-Q\* threshold grid size (`0` uses the exact `next_bound` ladder).
 - `--max-path-len` (`int`): ID-A\*/ID-Q\* action-history length and maximum search depth.
 - `-rn, --run-name` (`str`): Name of the evaluation run.

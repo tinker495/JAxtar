@@ -173,14 +173,14 @@ puzzle_bundles: Dict[str, PuzzleBundle] = {
             "default": EvalOptions(
                 batch_size=1000,
                 cost_weight=0.2,
-                pop_ratio=float("inf"),
+                expansion_margin=float("inf"),
             )
         },
         search_options_configs={
             "default": SearchOptions(
                 cost_weight=0.2,
                 batch_size=1000,
-                pop_ratio=float("inf"),
+                expansion_margin=float("inf"),
             )
         },
         eval_benchmark="lightsout-deepcubea",

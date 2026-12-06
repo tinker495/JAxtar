@@ -32,7 +32,6 @@ The `id_astar` command uses the same option groups as `astar`.
 -   `-m, --max_node_size`: Max nodes to explore (per iteration).
 -   `-b, --batch_size`: Batch size for GPU processing.
 -   `-w, --cost_weight`: Path cost weight.
--   `-pr, --pop_ratio`: Pop ratio.
 -   `-vm, --vmap_size`: Parallel solve size via vmap.
 -   `--debug`: Disable JIT.
 -   `--profile`: Enable profiling.
