@@ -13,6 +13,7 @@ import optax
 from neural_util.basemodel import DistanceModel
 from train_util.optimizer import get_eval_params, get_skipped_nonfinite_steps
 from train_util.sampling import minibatch_datasets
+from train_util.train_logs import TARGET_GAP_BEFORE_TAG
 from train_util.train_state import TrainStateExtended
 from train_util.util import build_distance_train_loss
 
@@ -149,28 +150,26 @@ def distance_train_builder(
         new_state, (losses, log_infos, metrics) = jax.lax.scan(replay_loop, state, replay_keys)
         diagnostics = {
             "scalars": {
-                "Model/Parameter RMS": _tree_rms(new_state.params),
-                "Optimizer/Gradient Global Norm Mean": jnp.mean(metrics["normalized_grad_norm"]),
-                "Optimizer/Gradient Global Norm Max": jnp.max(metrics["normalized_grad_norm"]),
-                "Optimizer/Aggregated Gradient Global Norm Mean": jnp.mean(
-                    metrics["aggregate_grad_norm"]
+                "Diagnostics/param/rms": _tree_rms(new_state.params),
+                "Diagnostics/grad/norm_mean": jnp.mean(metrics["normalized_grad_norm"]),
+                "Diagnostics/grad/norm_max": jnp.max(metrics["normalized_grad_norm"]),
+                "Diagnostics/grad/agg_norm_mean": jnp.mean(metrics["aggregate_grad_norm"]),
+                "Diagnostics/grad/agg_norm_max": jnp.max(metrics["aggregate_grad_norm"]),
+                "Diagnostics/update/rms": jnp.mean(metrics["update_rms"]),
+                "Diagnostics/update/to_param_ratio": jnp.mean(metrics["relative_update"]),
+                "Diagnostics/health/nonfinite_count": jnp.max(metrics["nonfinite_count"]),
+                "Diagnostics/health/skipped_steps": get_skipped_nonfinite_steps(
+                    new_state.opt_state
                 ),
-                "Optimizer/Aggregated Gradient Global Norm Max": jnp.max(
-                    metrics["aggregate_grad_norm"]
-                ),
-                "Optimizer/Update RMS": jnp.mean(metrics["update_rms"]),
-                "Optimizer/Update to Parameter Ratio": jnp.mean(metrics["relative_update"]),
-                "Health/Nonfinite Count": jnp.max(metrics["nonfinite_count"]),
-                "Health/Skipped Nonfinite Steps": get_skipped_nonfinite_steps(new_state.opt_state),
-                "Metrics/TD Target Online Gap Before Update": target_online_gap(new_state),
+                TARGET_GAP_BEFORE_TAG: target_online_gap(new_state),
             },
             "histograms": {
-                "Model/Layer Parameter RMS": _tree_leaf_rms(new_state.params),
-                "Optimizer/Layer Gradient RMS": metrics["grad_leaf_rms"].reshape(-1),
-                "Optimizer/Layer Update RMS": metrics["update_leaf_rms"].reshape(-1),
-                "Optimizer/Layer Update to Parameter Ratio": metrics[
-                    "relative_update_leaf"
-                ].reshape(-1),
+                "Diagnostics/param/layer_rms": _tree_leaf_rms(new_state.params),
+                "Diagnostics/grad/layer_rms": metrics["grad_leaf_rms"].reshape(-1),
+                "Diagnostics/update/layer_rms": metrics["update_leaf_rms"].reshape(-1),
+                "Diagnostics/update/layer_to_param_ratio": metrics["relative_update_leaf"].reshape(
+                    -1
+                ),
             },
         }
         return new_state, jnp.mean(losses), log_infos, diagnostics

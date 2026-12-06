@@ -27,7 +27,12 @@ from qfunction.neuralq.target_dataset_builder import get_qfunction_dataset_build
 from train_util.distance_train_builder import distance_train_builder
 from train_util.distance_train_builder import target_online_gap as _target_online_gap
 from train_util.optimizer import get_learning_rate, init_optimizer_state
-from train_util.train_logs import TrainLogInfo
+from train_util.train_logs import (
+    LOSS_DIFF_LOG_NAME,
+    PRED_LOG_NAME,
+    TARGET_GAP_BEFORE_TAG,
+    TrainLogInfo,
+)
 from train_util.train_state import hard_update_target, soft_update_target
 
 from ..config_utils import enrich_config
@@ -70,23 +75,28 @@ def _soft_update_tau(update_interval: int, *, n_devices: int) -> float:
     return 1.0 - (1.0 - 1.0 / update_interval) ** n_devices
 
 
+_TARGET_MEAN_TAG = "Metrics/target/mean"
+
+
 @jax.jit
 def _distance_scalars(
     log_info_leaves: list[TrainLogInfo], target: jax.Array
 ) -> tuple[dict[str, jax.Array], tuple[jax.Array, ...]]:
     scalars = {
-        "Metrics/Mean Target": jnp.mean(target),
-        "Metrics/Target Std": jnp.std(target),
-        "Metrics/Target P95": jnp.percentile(target, 95),
+        _TARGET_MEAN_TAG: jnp.mean(target),
+        "Metrics/target/std": jnp.std(target),
+        "Metrics/target/p95": jnp.percentile(target, 95),
     }
-    td_error = next((info.data for info in log_info_leaves if info.name == "Losses/diff"), None)
+    td_error = next(
+        (info.data for info in log_info_leaves if info.name == LOSS_DIFF_LOG_NAME), None
+    )
     if td_error is not None:
-        scalars["Metrics/TD Error RMS"] = jnp.sqrt(jnp.mean(jnp.square(td_error)))
-        scalars["Metrics/TD Error P95"] = jnp.percentile(jnp.abs(td_error), 95)
-    prediction = next((info.data for info in log_info_leaves if info.name == "Metrics/pred"), None)
+        scalars["Metrics/td_error/rms"] = jnp.sqrt(jnp.mean(jnp.square(td_error)))
+        scalars["Metrics/td_error/p95"] = jnp.percentile(jnp.abs(td_error), 95)
+    prediction = next((info.data for info in log_info_leaves if info.name == PRED_LOG_NAME), None)
     if prediction is not None:
-        scalars["Metrics/Prediction Std"] = jnp.std(prediction)
-        scalars["Metrics/Prediction P95"] = jnp.percentile(prediction, 95)
+        scalars["Metrics/pred/std"] = jnp.std(prediction)
+        scalars["Metrics/pred/p95"] = jnp.percentile(prediction, 95)
     return scalars, tuple(info.mean for info in log_info_leaves if info.log_mean)
 
 
@@ -339,14 +349,14 @@ def _run_distance_training(
         }
         step_scalars.update({name: float(value) for name, value in diagnostic_scalars.items()})
         step_scalars.update({name: float(value) for name, value in scalars.items()})
-        step_scalars["Metrics/Learning Rate"] = float(lr)
+        step_scalars["Diagnostics/lr"] = float(lr)
 
         discription_logs: dict[str, np.ndarray | float] = {"lr": lr}
         if include_loss_in_progress:
             discription_logs["loss"] = float(loss_value)
         discription_logs.update(
             {
-                "target": float(scalars["Metrics/Mean Target"]),
+                "target": float(scalars[_TARGET_MEAN_TAG]),
                 **{
                     info.short_name: float(value)
                     for info, value in zip(mean_log_infos, means, strict=True)
@@ -363,7 +373,7 @@ def _run_distance_training(
                     logger.log_histogram(v.histogram_name, v.data, i)
             for name, values in diagnostics["histograms"].items():
                 logger.log_histogram(name, values, i)
-            logger.log_histogram("Metrics/Target", target, i)
+            logger.log_histogram("Metrics/target/dist", target, i)
 
         target_updated = False
         if train_options.use_soft_update:
@@ -384,10 +394,10 @@ def _run_distance_training(
             target_updated = True
 
         # Emit all per-step training scalars in one batched call after the target-update block.
-        step_scalars["Metrics/TD Target Online Gap After Update"] = float(
+        step_scalars["Diagnostics/target_gap/after_update"] = float(
             target_online_gap(state)
             if target_updated or i == 0
-            else diagnostic_scalars["Metrics/TD Target Online Gap Before Update"]
+            else diagnostic_scalars[TARGET_GAP_BEFORE_TAG]
         )
         logger.log_scalars(step_scalars, i)
 

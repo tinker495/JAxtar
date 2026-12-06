@@ -12,7 +12,23 @@ import optax
 from pydantic import BaseModel, ConfigDict, Field
 
 from train_util.losses import LossName, loss_from_diff
-from train_util.train_logs import TrainLogInfo
+from train_util.train_logs import LOSS_DIFF_LOG_NAME, PRED_LOG_NAME, TrainLogInfo
+
+
+def _distance_log_infos(
+    pred: jax.Array,
+    diff: jax.Array,
+    loss: jax.Array,
+    extra: tuple[TrainLogInfo, ...] = (),
+) -> tuple[TrainLogInfo, ...]:
+    return (
+        TrainLogInfo(PRED_LOG_NAME, pred),
+        *extra,
+        TrainLogInfo(LOSS_DIFF_LOG_NAME, diff, log_mean=False),
+        TrainLogInfo("Losses/mae", jnp.abs(diff), log_histogram=False),
+        TrainLogInfo("Losses/mse", jnp.mean(diff**2), log_histogram=False),
+        TrainLogInfo("Losses/loss", loss, log_histogram=False),
+    )
 
 
 class Head(BaseModel):
@@ -61,14 +77,7 @@ class ScalarHead(Head):
 
         diff = target - pred
         loss = loss_from_diff(diff, loss=loss_type, loss_args=loss_args)
-        log_infos = (
-            TrainLogInfo("Metrics/pred", pred),
-            TrainLogInfo("Losses/diff", diff, log_mean=False),
-            TrainLogInfo("Losses/mae", jnp.abs(diff), log_histogram=False),
-            TrainLogInfo("Losses/mse", jnp.mean(diff**2), log_histogram=False),
-            TrainLogInfo("Losses/loss", loss, log_histogram=False),
-        )
-        return loss, log_infos
+        return loss, _distance_log_infos(pred, diff, loss)
 
 
 class HLGHead(Head):
@@ -139,15 +148,12 @@ class HLGHead(Head):
         target_probs = jax.vmap(f)(target)
         sce = optax.softmax_cross_entropy(logits, target_probs)
         diff = target - pred
-        log_infos = (
-            TrainLogInfo("Metrics/pred", pred),
-            TrainLogInfo("Losses/sce", sce, log_histogram=False),
-            TrainLogInfo("Losses/loss", sce, log_histogram=False),
-            TrainLogInfo("Losses/diff", diff, log_mean=False),
-            TrainLogInfo("Losses/mae", jnp.abs(diff), log_histogram=False),
-            TrainLogInfo("Losses/mse", jnp.mean(diff**2), log_histogram=False),
+        return sce, _distance_log_infos(
+            pred,
+            diff,
+            sce,
+            extra=(TrainLogInfo("Losses/sce", sce, log_histogram=False),),
         )
-        return sce, log_infos
 
 
 HeadSpec = Annotated[ScalarHead | HLGHead, Field(discriminator="kind")]
