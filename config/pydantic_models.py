@@ -39,12 +39,13 @@ class SearchOptions(BaseModel):
             "stack memory; lower it only above the puzzle's solution depth."
         ),
     )
-    pop_ratio: float = Field(
+    expansion_margin: float = Field(
         float("inf"),
         description=(
-            "Controls the search beam width. Nodes are expanded if their cost is within `pop_ratio` "
-            "percent of the best node's cost. For instance, 0.1 allows for a 10% margin. "
-            "A value of 'inf' corresponds to a fixed-width beam search determined by the batch size."
+            "Additive score slack above the best candidate in a batch (in path-cost units). "
+            "Candidates scoring up to `best_score + expansion_margin` are expanded together "
+            "(0.0 expands only the exact minimum-score tier; 'inf' disables margin filtering "
+            "for fixed-batch expansion)."
         ),
     )
     vmap_size: int = Field(1, description="Size of vmap for search.")
@@ -89,12 +90,12 @@ class EvalOptions(BaseModel):
             "stack memory; lower it only above the puzzle's solution depth."
         ),
     )
-    pop_ratio: Union[float, List[float]] = Field(
+    expansion_margin: Union[float, List[float]] = Field(
         float("inf"),
         description=(
-            "Controls the search beam width. Nodes are expanded if their cost is within `pop_ratio` "
-            "percent of the best node's cost. For instance, 0.1 allows for a 10% margin. "
-            "A value of 'inf' corresponds to a fixed-width beam search determined by the batch size. "
+            "Additive score slack above the best candidate in a batch (in path-cost units). "
+            "Candidates scoring up to `best_score + expansion_margin` are expanded together "
+            "(0.0 expands only the exact minimum-score tier; 'inf' disables margin filtering). "
             "Can be a single float or a list of floats for multiple evaluations."
         ),
     )
@@ -128,7 +129,7 @@ class EvalOptions(BaseModel):
         return self.model_copy(
             update={
                 "cost_weight": [get_first(self.cost_weight)],
-                "pop_ratio": [get_first(self.pop_ratio)],
+                "expansion_margin": [get_first(self.expansion_margin)],
                 "batch_size": [get_first(self.batch_size)],
             }
         )
@@ -256,7 +257,7 @@ class DistTrainOptions(BaseModel):
         EvalOptions(
             num_eval=20,
             cost_weight=[0.6, 0.9, 0.3],
-            pop_ratio=[float("inf"), 0.3, 0.1],
+            expansion_margin=[float("inf"), 2.0, 1.0],
             batch_size=[10000],
             use_early_stopping=False,
         ),

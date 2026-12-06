@@ -37,7 +37,7 @@ class SearchAlgorithmEntry:
     is_beam: bool = False
     node_metric_label: str | None = None
     supports_workload_signature: bool = False
-    uses_pop_ratio: bool = True
+    uses_expansion_margin: bool = True
 
 
 SEARCH_ALGORITHM_CATALOG: tuple[SearchAlgorithmEntry, ...] = (
@@ -128,7 +128,7 @@ SEARCH_ALGORITHM_CATALOG: tuple[SearchAlgorithmEntry, ...] = (
         eval_description=(
             "Evaluate a heuristic-driven ID-A* search with optional parameter sweeps."
         ),
-        uses_pop_ratio=False,
+        uses_expansion_margin=False,
     ),
     SearchAlgorithmEntry(
         python_id="id_qstar",
@@ -137,7 +137,7 @@ SEARCH_ALGORITHM_CATALOG: tuple[SearchAlgorithmEntry, ...] = (
         component_kind="qfunction",
         search_title="ID-Q* Search Configuration",
         eval_description="Evaluate a Q*-style ID-Q* search with optional parameter sweeps.",
-        uses_pop_ratio=False,
+        uses_expansion_margin=False,
     ),
 )
 
@@ -159,7 +159,7 @@ def resolve_algorithm_for_component(
             f"Algorithm {python_id!r} expects {entry.component_kind!r}, not {component_kind!r}."
         )
 
-    extra_kwargs: dict = {"uses_pop_ratio": entry.uses_pop_ratio}
+    extra_kwargs: dict = {"uses_expansion_margin": entry.uses_expansion_margin}
     if entry.node_metric_label is not None:
         extra_kwargs["node_metric_label"] = entry.node_metric_label
     return entry.python_id, entry.builder_fn, extra_kwargs

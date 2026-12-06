@@ -131,7 +131,7 @@ class SearchSweepEvaluator:
         puzzle_opts: PuzzleOptions,
         node_metric_label: str | None = None,
         run_label: str | None = None,
-        uses_pop_ratio: bool = True,
+        uses_expansion_margin: bool = True,
         benchmark: Benchmark | None = None,
         benchmark_name: str | None = None,
         benchmark_cli_options: Mapping[str, Any] | None = None,
@@ -146,7 +146,7 @@ class SearchSweepEvaluator:
         self.puzzle_opts = puzzle_opts
         self.node_metric_label = node_metric_label or "Nodes Generated"
         self.run_label = run_label or search_model_name
-        self.uses_pop_ratio = bool(uses_pop_ratio)
+        self.uses_expansion_margin = bool(uses_expansion_margin)
         self.benchmark = benchmark
         self.benchmark_name = benchmark_name
         cli_opts = dict(benchmark_cli_options) if benchmark_cli_options else {}
@@ -206,10 +206,10 @@ class SearchSweepEvaluator:
         return selected
 
     def _resolve_sweep_grid(self) -> list[tuple[float, float, int]]:
-        pop_ratios = (
-            list(self.eval_options.pop_ratio)
-            if isinstance(self.eval_options.pop_ratio, list)
-            else [self.eval_options.pop_ratio]
+        expansion_margins = (
+            list(self.eval_options.expansion_margin)
+            if isinstance(self.eval_options.expansion_margin, list)
+            else [self.eval_options.expansion_margin]
         )
         cost_weights = (
             list(self.eval_options.cost_weight)
@@ -222,17 +222,19 @@ class SearchSweepEvaluator:
             else [self.eval_options.batch_size]
         )
 
-        if not self.uses_pop_ratio:
-            if len(pop_ratios) > 1 or any(not math.isinf(float(pr)) for pr in pop_ratios):
+        if not self.uses_expansion_margin:
+            if len(expansion_margins) > 1 or any(
+                not math.isinf(float(em)) for em in expansion_margins
+            ):
                 self.console.print(
-                    f"[yellow]Algorithm '{self.run_label}' does not use pop_ratio; "
-                    f"collapsing pop_ratio sweep to ['inf'].[/yellow]"
+                    f"[yellow]Algorithm '{self.run_label}' does not use expansion_margin; "
+                    f"collapsing expansion_margin sweep to ['inf'].[/yellow]"
                 )
-            pop_ratios = [float("inf")]
+            expansion_margins = [float("inf")]
 
         return [
-            (float(pr), float(cw), int(bs))
-            for pr, cw, bs in itertools.product(pop_ratios, cost_weights, batch_sizes)
+            (float(em), float(cw), int(bs))
+            for em, cw, bs in itertools.product(expansion_margins, cost_weights, batch_sizes)
         ]
 
     def _evaluate_single_sample(self, identifier: Any, search_fn: Callable) -> dict[str, Any]:
@@ -368,18 +370,18 @@ class SearchSweepEvaluator:
         raw_summaries: list[tuple[str, float, float, int, bool, bool, list[dict[str, Any]]]] = []
         configs_meta: list[dict[str, Any]] = []
 
-        for idx, (pr, cw, bs) in enumerate(param_combinations):
-            config_id = format_config_id(pr, cw, bs)
+        for idx, (em, cw, bs) in enumerate(param_combinations):
+            config_id = format_config_id(em, cw, bs)
             is_rep = idx == 0
             if is_sweep:
-                pr_label = "inf" if math.isinf(pr) else f"{pr:g}"
+                em_label = "inf" if math.isinf(em) else f"{em:g}"
                 self.console.rule(
                     f"[bold cyan]Run {idx + 1}/{len(param_combinations)}: "
-                    f"pr={pr_label}, cw={cw:g}, bs={bs}[/bold cyan]"
+                    f"em={em_label}, cw={cw:g}, bs={bs}[/bold cyan]"
                 )
 
             spec = SearchBuildSpec(
-                pop_ratio=pr,
+                expansion_margin=em,
                 cost_weight=cw,
                 bound_step=self.eval_options.bound_step,
                 max_path_len=self.eval_options.max_path_len,
@@ -399,16 +401,16 @@ class SearchSweepEvaluator:
             )
             for row in cfg_rows:
                 row["config_id"] = config_id
-                row["pop_ratio"] = pr
+                row["expansion_margin"] = em
                 row["cost_weight"] = cw
                 row["batch_size"] = bs
             all_rows.extend(cfg_rows)
-            raw_summaries.append((config_id, pr, cw, bs, is_rep, early_stopped, cfg_rows))
+            raw_summaries.append((config_id, em, cw, bs, is_rep, early_stopped, cfg_rows))
             configs_meta.append(
                 {
                     "config_id": config_id,
                     "is_representative": is_rep,
-                    "pop_ratio": pr,
+                    "expansion_margin": em,
                     "cost_weight": cw,
                     "batch_size": bs,
                 }
@@ -425,12 +427,12 @@ class SearchSweepEvaluator:
 
         config_summaries: list[SearchConfigSummary] = []
         summary_rows: list[dict[str, Any]] = []
-        for config_id, pr, cw, bs, is_rep, early_stopped, cfg_rows in raw_summaries:
+        for config_id, em, cw, bs, is_rep, early_stopped, cfg_rows in raw_summaries:
             cfg_df = pd.DataFrame(cfg_rows)
             summary = summarize_search_config(
                 cfg_df,
                 config_id=config_id,
-                pop_ratio=pr,
+                expansion_margin=em,
                 cost_weight=cw,
                 batch_size=bs,
                 is_representative=is_rep,

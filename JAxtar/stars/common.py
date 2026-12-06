@@ -7,6 +7,7 @@ stay identical across them. The eager family (A*) lives in `search_base_eager.py
 deferred family (A*-D, Q*) lives in `search_base_deferred.py`.
 """
 
+import math
 from dataclasses import replace
 from functools import partial
 from typing import Annotated, Callable, TypeVar
@@ -58,35 +59,60 @@ def reinsert_refill_overflow(
     )
 
 
-def select_pop_batch(
+def resolve_min_pop(base_min_pop: int, expansion_margin: float) -> int:
+    """Keep exact minimum-score expansion unpolluted when ``expansion_margin == 0``."""
+    return 1 if float(expansion_margin) == 0.0 else base_min_pop
+
+
+def select_best_solved_idx(current: "Current", solved: jax.Array) -> "Current":
+    """Return the solved candidate in the batch with minimum path cost (g-value)."""
+    solved_costs = jnp.where(solved, current.cost, jnp.inf)
+    return current[jnp.argmin(solved_costs)]
+
+
+def should_continue_refill(search_result: "SearchResult", key: jax.Array) -> jax.Array:
+    """Return whether the PQ refill loop should pop another block before selection."""
+    pq_not_empty = search_result.priority_queue.size > 0
+    filled = jnp.isfinite(key)
+    not_full_enough = jnp.mean(filled) < POP_BATCH_FILLED_RATIO
+    if search_result.fixed_batch_pop:
+        return jnp.logical_and(pq_not_empty, not_full_enough)
+
+    # Stop refilling once min_pop valid candidates exist and every remaining key
+    # in the queue already exceeds the expansion margin.
+    valid_count = jnp.sum(filled, dtype=jnp.int32)
+    best_key = jnp.min(jnp.where(filled, key, jnp.inf)).astype(jnp.float32)
+    threshold = best_key + search_result.expansion_margin.astype(jnp.float32) + 1e-6
+    pq_min = search_result.priority_queue.min_key.astype(jnp.float32)
+    need_more = jnp.logical_or(valid_count < search_result.min_pop, pq_min <= threshold)
+    return jnp.logical_and(pq_not_empty, jnp.logical_and(not_full_enough, need_more))
+
+
+def select_expansion_batch(
     priority_queue: BGPQ,
     key: jax.Array,
     value: Xtructurable,
     *,
-    score_limit_multiplier: jax.Array,
+    expansion_margin: jax.Array,
     min_pop: int,
     fixed_batch_pop: bool,
 ) -> tuple[BGPQ, jax.Array]:
-    """Select valid candidates and retain any ratio-rejected entries in the queue."""
+    """Select candidates within ``best_key + expansion_margin`` and reinsert rejected entries."""
     filled = jnp.isfinite(key)
     if fixed_batch_pop:
         return priority_queue, filled
 
-    threshold = key[0] * score_limit_multiplier + 1e-6
-    process_mask = jnp.less_equal(key, threshold)
-
-    def _limited_pop(queue: BGPQ):
-        min_pop_mask = jnp.cumsum(filled) <= min_pop
-        selected = filled & (process_mask | min_pop_mask)
-        return queue.insert(jnp.where(selected, jnp.inf, key), value), selected
-
-    # Valid entries in the first min_pop slots always satisfy the count-based floor.
-    return jax.lax.cond(
-        jnp.all(~filled | process_mask | (jnp.arange(key.shape[0]) < min_pop)),
-        lambda queue: (queue, filled),
-        _limited_pop,
-        priority_queue,
-    )
+    # Guard with `where(filled, key, inf)` so in-place invalidation or non-finite entries
+    # cannot corrupt the margin threshold. Compare in float32 so float16 ULP rounding and
+    # overflow cannot swallow small margins.
+    best_key = jnp.min(jnp.where(filled, key, jnp.inf)).astype(jnp.float32)
+    threshold = best_key + expansion_margin.astype(jnp.float32) + 1e-6
+    process_mask = jnp.less_equal(key.astype(jnp.float32), threshold)
+    min_pop_mask = jnp.cumsum(filled) <= min_pop
+    selected = filled & (process_mask | min_pop_mask)
+    rejected = filled & ~selected
+    next_queue = priority_queue.insert_sorted_masked(key, value, rejected)
+    return next_queue, selected
 
 
 def insert_priority_queue_batches(
@@ -285,9 +311,9 @@ class SearchResult:
         hashtable (HashTable): Stores all encountered states for efficient lookup
         priority_queue (BGPQ): Priority queue for ordering state expansions
         action_size (int): Number of actions available from each state
-        score_limit_multiplier (jax.Array): `M = max(1.0 + pop_ratio, 1.01)` derived from
-                the pop ratio at build time. One pop processes candidates scoring up to
-                `best_score * M`.
+        expansion_margin (jax.Array): Additive score slack above the best candidate in a
+                batch (in path-cost units). One pop processes candidates scoring up to
+                `best_score + expansion_margin`.
         min_pop (int): Minimum number of states to pop from the priority queue
         cost (jax.Array): Cost array tracking path costs to each state (g value)
         dist (jax.Array): Distance array storing calculated heuristic or Q values
@@ -299,9 +325,9 @@ class SearchResult:
     hashtable: HashTable  # hash table
     priority_queue: BGPQ  # priority queue
     action_size: int  # number of actions available from each state
-    score_limit_multiplier: jax.Array  # candidate score limit relative to the best score
+    expansion_margin: jax.Array  # additive candidate score slack above the best score
     min_pop: int  # minimum number of states to pop from the priority queue
-    fixed_batch_pop: bool  # process every valid candidate without a ratio limit
+    fixed_batch_pop: bool  # process every valid candidate without a margin limit
     cost: jax.Array  # cost array - g value
     dist: jax.Array  # distance array - calculated heuristic or Q value
     parent: Parent  # parent array
@@ -336,7 +362,7 @@ class SearchResult:
         batch_size: int,
         max_nodes: int,
         action_size: int,
-        pop_ratio: float,
+        expansion_margin: float,
         min_pop: int,
         seed: int,
         emit_workload_signature: bool,
@@ -354,18 +380,19 @@ class SearchResult:
             batch_size (int): Size of batches for parallel processing
             max_nodes (int): Maximum number of nodes to store
             action_size (int): Number of actions available from each state
-            pop_ratio (float): Compile-time search beam width. It is used to calculate
-                a multiplier `M = max(1.0 + pop_ratio, 1.01)`. The search beam will
-                include all nodes with a cost up to `min_cost * M`.
-                - `pop_ratio = 0`: Results in a narrow beam (`M=1.01`).
-                - `pop_ratio > 0`: Creates a wider beam. A larger `pop_ratio`
-                                 results in a wider beam.
-                - `pop_ratio = inf`: Effectively becomes batched A*, processing all
-                                 available nodes in the batch.
+            expansion_margin (float): Additive score slack above the best candidate in a
+                batch (in path-cost units). Candidates scoring up to
+                `best_score + expansion_margin` are expanded together:
+                - `expansion_margin = 0`: Expands only the exact minimum-score tier.
+                - `expansion_margin > 0`: Expands candidates within `+expansion_margin`.
+                - `expansion_margin = inf`: Fixed-batch expansion without margin filtering.
             min_pop (int): Minimum number of nodes to pop from the priority queue.
             seed (int): Random seed for hash function initialization
             emit_workload_signature (bool): Enables the xtr_* workload counters
         """
+        margin_val = float(expansion_margin)
+        if math.isnan(margin_val) or margin_val < 0.0:
+            raise ValueError(f"expansion_margin must be >= 0 or inf, got {expansion_margin!r}.")
         hashtable: HashTable = HashTable.build(
             statecls, seed, max_nodes, CUCKOO_TABLE_N, HASH_SIZE_MULTIPLIER
         )
@@ -387,9 +414,9 @@ class SearchResult:
             hashtable=hashtable,
             priority_queue=priority_queue,
             action_size=action_size,
-            score_limit_multiplier=jnp.maximum(1.0 + jnp.asarray(pop_ratio), 1.01),
+            expansion_margin=jnp.asarray(margin_val, dtype=jnp.float32),
             min_pop=min_pop,
-            fixed_batch_pop=pop_ratio == float("inf"),
+            fixed_batch_pop=math.isinf(margin_val),
             cost=cost,
             dist=dist,
             parent=parent,

@@ -9,6 +9,7 @@ from helpers.jax_compile import compile_search_builder
 from heuristic.heuristic_base import Heuristic
 from JAxtar.annotate import KEY_DTYPE, MIN_BATCH_SIZE
 from JAxtar.search_build_spec import DEFAULT_SEARCH_BUILD_SPEC, SearchBuildSpec
+from JAxtar.stars.common import resolve_min_pop, select_best_solved_idx
 from JAxtar.stars.search_base_deferred import (
     DeferredSearchResult,
     LoopStateWithStates,
@@ -25,7 +26,7 @@ def _astar_d_loop_builder(
     heuristic: Heuristic,
     batch_size: int = 1024,
     max_nodes: int = int(1e6),
-    pop_ratio: float = jnp.inf,
+    expansion_margin: float = jnp.inf,
     cost_weight: float = 1.0 - 1e-6,
     look_ahead_pruning: bool = True,
     emit_workload_signature: bool = False,
@@ -39,10 +40,11 @@ def _astar_d_loop_builder(
         min_batch_size=MIN_BATCH_SIZE,
         pad_value=jnp.inf,
     )
-    min_pop = min(batch_size, MIN_BATCH_SIZE)
+    base_min_pop = min(batch_size, MIN_BATCH_SIZE)
     if look_ahead_pruning:
         estimated_successors = max(1, action_size - int(puzzle.is_reversible))
-        min_pop = (min_pop + estimated_successors - 1) // estimated_successors
+        base_min_pop = (base_min_pop + estimated_successors - 1) // estimated_successors
+    min_pop = resolve_min_pop(base_min_pop, expansion_margin)
 
     def init_loop_state(solve_config: Puzzle.SolveConfig, start: Puzzle.State, **kwargs):
         search_result = DeferredSearchResult.build(
@@ -50,7 +52,7 @@ def _astar_d_loop_builder(
             batch_size,
             max_nodes,
             action_size,
-            pop_ratio=pop_ratio,
+            expansion_margin=expansion_margin,
             min_pop=min_pop,
             emit_workload_signature=emit_workload_signature,
             is_reversible=puzzle.is_reversible,
@@ -201,7 +203,7 @@ def astar_d_builder(
         heuristic,
         batch_size,
         max_nodes,
-        spec.pop_ratio,
+        spec.expansion_margin,
         spec.cost_weight,
         look_ahead_pruning,
         spec.emit_workload_signature,
@@ -224,7 +226,7 @@ def astar_d_builder(
         solved = puzzle.batched_is_solved(solve_config, states)
         solved = jnp.logical_and(solved, filled)
         search_result.solved = solved.any()
-        search_result.solved_idx = current[jnp.argmax(solved)]
+        search_result.solved_idx = select_best_solved_idx(current, solved)
         return search_result
 
     return compile_search_builder(astar_d, puzzle, spec.show_compile_time, spec.warmup_inputs)

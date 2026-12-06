@@ -4,7 +4,7 @@
 - `(int8)` rows: AQT int8 post-training quantization via `--use-quantize` (see Model Configurations in `rubikscube-deepcubea.md`)
 
 # DeepCubeA Configuration
-- Batch Size: 10K / Max Node Size: 20M / Cost Weight: 0.6 / Pop Ratio: inf
+- Batch Size: 10K / Max Node Size: 20M / Cost Weight: 0.6 / Expansion Margin: inf
 - Hardware: NVIDIA GeForce RTX 4080 SUPER
 - Software: JAX 0.11.2 / JAxtar `903d5cd6` / PuXle `bdeab19` / Xtructure `bb0c0b9`
 - Avg Nodes is `generated_size`: hash-table usage for eager A* / Beam, and expansions × branching factor for the deferred family (A* Deferred, Q*), so the column is comparable across both families
@@ -33,7 +33,7 @@
 | Q-Beam Search | Diffusion Distance warmup - 4M params(int8) | 100% | 0.024s | 137K | 21.17 | 0.459 | 0.734 | - |
 
 # CayleyPy Batch Size Configuration
-- Batch Size: 2^18 / Max Node Size: 20M / Cost Weight: 0.9 / Pop Ratio: inf
+- Batch Size: 2^18 / Max Node Size: 20M / Cost Weight: 0.9 / Expansion Margin: inf
 - Hardware: NVIDIA RTX 5090 GPU
 - Software: JAX 0.8.1
 - `(int8)` rows require the unquantized-head AQT fix: cuBLASLt has no int8 kernel for the non-4-aligned action-head GEMM on this GPU, crashing compilation otherwise

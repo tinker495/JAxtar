@@ -8,6 +8,7 @@ from puxle import Puzzle
 from helpers.jax_compile import compile_search_builder
 from JAxtar.annotate import KEY_DTYPE, MIN_BATCH_SIZE
 from JAxtar.search_build_spec import DEFAULT_SEARCH_BUILD_SPEC, SearchBuildSpec
+from JAxtar.stars.common import resolve_min_pop, select_best_solved_idx
 from JAxtar.stars.search_base_deferred import (
     DeferredSearchResult,
     LoopStateWithStates,
@@ -24,7 +25,7 @@ def _qstar_loop_builder(
     q_fn: QFunction,
     batch_size: int = 1024,
     max_nodes: int = int(1e6),
-    pop_ratio: float = jnp.inf,
+    expansion_margin: float = jnp.inf,
     cost_weight: float = 1.0 - 1e-6,
     look_ahead_pruning: bool = True,
     pessimistic_update: bool = True,
@@ -34,7 +35,7 @@ def _qstar_loop_builder(
     action_size = puzzle.action_size
 
     dist_sign = -1.0 if pessimistic_update else 1.0
-    min_pop = min(batch_size, MIN_BATCH_SIZE)
+    min_pop = resolve_min_pop(min(batch_size, MIN_BATCH_SIZE), expansion_margin)
 
     variable_q_batch_switcher = variable_batch_switcher_builder(
         q_fn.batched_q_value,
@@ -49,7 +50,7 @@ def _qstar_loop_builder(
             batch_size,
             max_nodes,
             action_size,
-            pop_ratio=pop_ratio,
+            expansion_margin=expansion_margin,
             min_pop=min_pop,
             emit_workload_signature=emit_workload_signature,
             is_reversible=puzzle.is_reversible,
@@ -174,7 +175,7 @@ def qstar_builder(
         q_fn,
         batch_size,
         max_nodes,
-        spec.pop_ratio,
+        spec.expansion_margin,
         spec.cost_weight,
         look_ahead_pruning,
         pessimistic_update,
@@ -200,7 +201,7 @@ def qstar_builder(
         solved = puzzle.batched_is_solved(solve_config, states)
         solved = jnp.logical_and(solved, filled)
         search_result.solved = solved.any()
-        search_result.solved_idx = current[jnp.argmax(solved)]
+        search_result.solved_idx = select_best_solved_idx(current, solved)
         return search_result
 
     return compile_search_builder(qstar, puzzle, spec.show_compile_time, spec.warmup_inputs)

@@ -32,7 +32,6 @@ The `id_qstar` command uses similar option groups to the `qstar` command.
 -   `-m, --max_node_size`: Max nodes to explore.
 -   `-b, --batch_size`: Batch size.
 -   `-w, --cost_weight`: Path cost weight.
--   `-pr, --pop_ratio`: Pop ratio.
 -   `-vm, --vmap_size`: Parallel solve size via vmap.
 -   `--debug`: Disable JIT.
 -   `--profile`: Enable profiling.

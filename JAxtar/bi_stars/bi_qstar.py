@@ -37,6 +37,7 @@ from JAxtar.bi_stars.bi_search_base import (
     stamp_bi_solved_from_meeting,
     build_bi_deferred_expand_direction,
 )
+from JAxtar.stars.common import resolve_min_pop
 from JAxtar.stars.search_base_deferred import DeferredSearchResult
 from JAxtar.utils.batch_switcher import variable_batch_switcher_builder
 from JAxtar.utils.chunked_eval import chunked_masked_eval
@@ -48,7 +49,7 @@ def _bi_qstar_loop_builder(
     q_fn: QFunction,
     batch_size: int = 1024,
     max_nodes: int = int(1e6),
-    pop_ratio: float = jnp.inf,
+    expansion_margin: float = jnp.inf,
     cost_weight: float = 1.0 - 1e-6,
     look_ahead_pruning: bool = True,
     pessimistic_update: bool = True,
@@ -65,7 +66,7 @@ def _bi_qstar_loop_builder(
         batch_size: Batch size for parallel processing
         max_nodes: Combined shared hash-table capacity for BOTH directions (forward and
             backward share one table; this is the total node budget, not per-direction)
-        pop_ratio: Ratio controlling beam width
+        expansion_margin: Additive score margin above the best candidate in a batch
         cost_weight: Weight for path cost in f = cost_weight * g + Q(s,a)
         look_ahead_pruning: Enable look-ahead pruning optimization
         pessimistic_update: Use max Q-value for duplicates (True) or min (False)
@@ -76,7 +77,8 @@ def _bi_qstar_loop_builder(
     statecls = puzzle.State
     action_size = puzzle.action_size
     dist_sign = -1.0 if pessimistic_update else 1.0
-    min_pop = min(batch_size, MIN_BATCH_SIZE)
+    base_min_pop = min(batch_size, MIN_BATCH_SIZE)
+    min_pop = resolve_min_pop(base_min_pop, expansion_margin)
 
     variable_q_batch_switcher = variable_batch_switcher_builder(
         q_fn.batched_q_value,
@@ -96,7 +98,10 @@ def _bi_qstar_loop_builder(
         backward_min_pop = 1
     elif backward_use_value_heuristic and look_ahead_pruning:
         estimated_successors = max(1, action_size - int(puzzle.is_reversible))
-        backward_min_pop = (min_pop + estimated_successors - 1) // estimated_successors
+        backward_min_pop = resolve_min_pop(
+            (base_min_pop + estimated_successors - 1) // estimated_successors,
+            expansion_margin,
+        )
     else:
         backward_min_pop = min_pop
 
@@ -114,7 +119,7 @@ def _bi_qstar_loop_builder(
                 batch_size,
                 max_nodes,
                 action_size,
-                pop_ratio,
+                expansion_margin,
                 is_reversible=puzzle.is_reversible,
             ),
             min_pop,
@@ -433,9 +438,8 @@ def bi_qstar_builder(
         batch_size: Number of states to process in parallel per direction
         max_nodes: Combined shared hash-table capacity for BOTH directions (forward and
             backward share one table; this is the total node budget, not per-direction)
-        pop_ratio: Ratio controlling beam width
-        cost_weight: Weight for path cost in f = cost_weight * g + Q(s,a)
-        show_compile_time: If True, displays compilation time
+        spec: Shared build-time tuning knobs for search construction (including
+            `expansion_margin` and `cost_weight`)
         look_ahead_pruning: Enable look-ahead pruning optimization
         pessimistic_update: Use max Q-value for duplicates (True) or min (False)
         backward_mode: Backward-direction scoring mode:
@@ -489,7 +493,7 @@ def bi_qstar_builder(
         q_fn,
         batch_size,
         max_nodes,
-        spec.pop_ratio,
+        spec.expansion_margin,
         spec.cost_weight,
         look_ahead_pruning,
         pessimistic_update,

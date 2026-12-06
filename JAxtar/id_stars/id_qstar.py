@@ -339,7 +339,12 @@ def _id_qstar_loop_builder(
 
         flat_valid = jnp.logical_and(flat_valid, flat_depth <= max_path_len)
 
-        q_vals = variable_q_parent_switcher(params, parents, valid_mask).astype(KEY_DTYPE)
+        # get_top_batch produces a tail-packed valid_mask; reverse to a prefix so
+        # variable_q_parent_switcher slices real parents instead of head padding.
+        rev_parents = jax.tree_util.tree_map(lambda a: a[::-1], parents)
+        q_vals = variable_q_parent_switcher(params, rev_parents, valid_mask[::-1])[::-1].astype(
+            KEY_DTYPE
+        )
         q_vals = jnp.where(valid_mask[:, None], q_vals, jnp.inf)
         q_vals = jnp.maximum(0.0, q_vals)
         q_vals = q_vals.transpose()

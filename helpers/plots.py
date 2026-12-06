@@ -46,7 +46,7 @@ def _palette_for_labels(labels: Sequence[str]) -> dict[str, Any]:
     return {label: cmap(idx) for idx, label in enumerate(unique)}
 
 
-def _format_pop_ratio(val: Any) -> str:
+def _format_expansion_margin(val: Any) -> str:
     if val is None or pd.isna(val):
         return "inf"
     fval = float(val)
@@ -306,23 +306,23 @@ def _draw_pareto_iqr(
 
 def _select_sweep_axes(summary_df: pd.DataFrame) -> tuple[str, str | None]:
     """Deterministic axis priority avoiding nunique()-tie axis flips."""
-    pr_vals = summary_df["pop_ratio"].map(_format_pop_ratio)
+    em_vals = summary_df["expansion_margin"].map(_format_expansion_margin)
     cw_vals = summary_df["cost_weight"].map(lambda v: f"{float(v):g}")
     bs_vals = summary_df["batch_size"].map(lambda v: str(int(v)))
 
-    n_pr = int(pr_vals.nunique())
+    n_em = int(em_vals.nunique())
     n_cw = int(cw_vals.nunique())
     n_bs = int(bs_vals.nunique())
 
-    varying = int(n_pr > 1) + int(n_cw > 1) + int(n_bs > 1)
+    varying = int(n_em > 1) + int(n_cw > 1) + int(n_bs > 1)
     if varying >= 3:
         return "config_id", None
-    if n_pr > 1:
+    if n_em > 1:
         if n_cw > 1:
-            return "pop_ratio", "cost_weight"
+            return "expansion_margin", "cost_weight"
         if n_bs > 1:
-            return "pop_ratio", "batch_size"
-        return "pop_ratio", None
+            return "expansion_margin", "batch_size"
+        return "expansion_margin", None
     if n_cw > 1:
         if n_bs > 1:
             return "cost_weight", "batch_size"
@@ -333,8 +333,8 @@ def _select_sweep_axes(summary_df: pd.DataFrame) -> tuple[str, str | None]:
 
 
 def _axis_display_value(col: str, val: Any) -> str:
-    if col == "pop_ratio":
-        return _format_pop_ratio(val)
+    if col == "expansion_margin":
+        return _format_expansion_margin(val)
     if col == "cost_weight":
         return f"{float(val):g}"
     if col == "batch_size":
