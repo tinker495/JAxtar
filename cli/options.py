@@ -26,7 +26,7 @@ from heuristic.neuralheuristic import NeuralHeuristic
 from neural_util.blueprint import Blueprint, resolve_blueprint_for_puzzle
 from neural_util.util import download_model, is_model_downloaded, resolve_model_path
 from qfunction.neuralq import NeuralQFunction
-from train_util.optimizer import OPTIMIZERS
+from train_util.optimizer import LRScheduleName, OPTIMIZERS
 
 
 def parse_bool(value: str) -> bool:
@@ -404,7 +404,7 @@ class TrainArgs:
         HumanFloat | None, tyro.conf.DisallowNone, tyro.conf.arg(aliases=["-lr"])
     ] = None
     lr_schedule: Annotated[
-        Literal["exponential", "constant"] | None,
+        LRScheduleName | None,
         tyro.conf.DisallowNone,
         tyro.conf.arg(help="Learning-rate schedule: 'exponential' (default) or 'constant'."),
     ] = None

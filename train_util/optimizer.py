@@ -19,7 +19,21 @@ OptimizerBuilder = Callable[
 _MIN_MUON_DIM = 4
 _MUON_EXCLUDED_SUBTREES = frozenset({"final_dense"})
 _MUON_PASSTHROUGH_KEYS = frozenset({"beta", "eps", "mu_dtype", "nesterov", "adaptive"})
-_DEFAULT_MAX_CONSECUTIVE_NONFINITE = 10
+_MUON_EXTRA_KEYS = frozenset(
+    {
+        "preconditioning",
+        "ns_coeffs",
+        "ns_steps",
+        "consistent_rms",
+        "adam_lr_ratio",
+        "adam_b1",
+        "adam_b2",
+        "adam_eps_root",
+        "adam_weight_decay",
+    }
+)
+_MUON_ALLOWED_KEYS = _MUON_PASSTHROUGH_KEYS | _MUON_EXTRA_KEYS
+_MAX_CONSECUTIVE_NONFINITE = 10
 
 
 @dataclass(frozen=True)
@@ -80,6 +94,13 @@ def _build_muon(
     wd_mask: optax.MaskOrFn,
     extra: Mapping[str, Any],
 ) -> optax.GradientTransformation:
+    unknown = sorted(set(extra) - _MUON_ALLOWED_KEYS)
+    if unknown:
+        raise ValueError(
+            f"Unsupported muon optimizer_args: {unknown}. "
+            f"Allowed keys: {sorted(_MUON_ALLOWED_KEYS)}"
+        )
+
     opts = dict(extra)
     preconditioning = opts.pop("preconditioning", "aol")
     ns_coeffs = opts.pop("ns_coeffs", "standard")
@@ -91,16 +112,9 @@ def _build_muon(
     adam_eps_root = float(opts.pop("adam_eps_root", 0.0))
     adam_weight_decay = float(opts.pop("adam_weight_decay", weight_decay))
 
-    unknown = sorted(set(opts) - _MUON_PASSTHROUGH_KEYS)
-    if unknown:
-        raise ValueError(
-            f"Unsupported muon optimizer_args: {unknown}. "
-            f"Allowed keys: {sorted(_MUON_PASSTHROUGH_KEYS | {'preconditioning', 'ns_coeffs', 'ns_steps', 'consistent_rms', 'adam_lr_ratio', 'adam_b1', 'adam_b2', 'adam_eps_root', 'adam_weight_decay'})}"
-        )
     if ns_coeffs == "dion" and ns_steps < 5:
         raise ValueError(
-            "optax 0.2.9 'dion' ns_coeffs preset requires ns_steps >= 5; "
-            f"got ns_steps={ns_steps}."
+            f"muon 'dion' ns_coeffs preset requires ns_steps >= 5; got ns_steps={ns_steps}."
         )
 
     adam_lr = (
@@ -108,7 +122,7 @@ def _build_muon(
         if not callable(learning_rate)
         else (lambda count: learning_rate(count) * adam_lr_ratio)
     )
-    # Route hidden 2D/4D kernels to Muon and output heads + 0D/1D parameters to masked NAdamW.
+    # Route hidden 2D/4D kernels to Muon and final_dense + 0D/1D parameters to masked NAdamW.
     # optax.contrib.muon's internal Adam branch applies adam_weight_decay unmasked.
     return optax.partition(
         {
@@ -334,7 +348,6 @@ def setup_optimizer(
     lr_schedule: LRScheduleName = "exponential",
     min_lr_ratio: float | None = None,
     agc_clip: float | None = None,
-    max_consecutive_nonfinite: int = _DEFAULT_MAX_CONSECUTIVE_NONFINITE,
     optimizer_args: Mapping[str, Any] | None = None,
 ) -> tuple[optax.GradientTransformation, optax.OptState]:
     if optimizer_name not in _OPTIMIZER_SPECS:
@@ -353,10 +366,6 @@ def setup_optimizer(
         raise ValueError(f"min_lr_ratio must be in [0, 1], got {min_lr_ratio}")
     if agc_clip is not None and agc_clip <= 0.0:
         raise ValueError(f"agc_clip must be positive when set, got {agc_clip}")
-    if max_consecutive_nonfinite <= 0:
-        raise ValueError(
-            f"max_consecutive_nonfinite must be positive, got {max_consecutive_nonfinite}"
-        )
 
     spec = _OPTIMIZER_SPECS[optimizer_name]
     peak_lr = 1.0 if spec.unit_base_lr else lr_init * num_devices
@@ -367,6 +376,11 @@ def setup_optimizer(
         else min(one_iter_size, max(1, int(total_grad_steps * 0.05)), total_grad_steps - 1)
     )
     effective_schedule: LRScheduleName = "constant" if spec.constant_schedule else lr_schedule
+    if effective_schedule == "constant" and min_lr_ratio is not None:
+        raise ValueError(
+            "min_lr_ratio is only supported with lr_schedule='exponential' "
+            f"(optimizer={optimizer_name!r}, lr_schedule={lr_schedule!r})."
+        )
     schedule = _build_lr_schedule(
         peak_lr=peak_lr,
         warmup_steps=warmup_steps,
@@ -384,7 +398,7 @@ def setup_optimizer(
 
     optimizer = optax.apply_if_finite(
         optax.inject_hyperparams(optimizer_fn)(schedule),
-        max_consecutive_errors=max_consecutive_nonfinite,
+        max_consecutive_errors=_MAX_CONSECUTIVE_NONFINITE,
     )
     opt_state = init_optimizer_state(optimizer, params)
 

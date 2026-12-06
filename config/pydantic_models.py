@@ -1,9 +1,10 @@
 from typing import Any, Callable, ClassVar, Dict, List, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from heuristic import EmptyHeuristic
 from qfunction import EmptyQFunction
+from train_util.optimizer import LRScheduleName
 
 
 class PuzzleOptions(BaseModel):
@@ -197,7 +198,7 @@ class DistTrainOptions(BaseModel):
     debug: bool = False
     multi_device: bool = True
     learning_rate: float = 1e-3
-    lr_schedule: Literal["exponential", "constant"] = Field(
+    lr_schedule: LRScheduleName = Field(
         "exponential",
         description=(
             "Learning-rate schedule over gradient steps: 'exponential' (default warmup + "
@@ -268,6 +269,12 @@ class DistTrainOptions(BaseModel):
             "'beam', 'qstar', 'qbeam'). If not provided, a sensible default is chosen per command."
         ),
     )
+
+    @model_validator(mode="after")
+    def _validate_schedule_options(self) -> "DistTrainOptions":
+        if self.lr_schedule == "constant" and self.min_lr_ratio is not None:
+            raise ValueError("min_lr_ratio is only supported with lr_schedule='exponential'.")
+        return self
 
 
 class PretrainedCheckpoint(BaseModel):
