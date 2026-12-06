@@ -93,12 +93,13 @@ commits and `.github/scripts/check_runtime_contracts.py` verifies default Linux
 CUDA packaging, export resolution, CLI entrypoints, and lockfile contracts in CI.
 A sibling editable checkout is not required.
 
-Run the existing lint/format hooks, Pyrefly new-diagnostics comparison, and CPU
+Run the existing lint/format hooks, ty new-diagnostics comparison, and CPU
 tests on each PR's latest commit as merge-required checks. Compare types against
 the actual PR target revision, including a stacked PR's parent. Existing errors
 remain visible: a passing new-diagnostics gate is distinct from a full type-check
 pass. Product code is the initial typing scope; tests and documentation examples
-are deferred.
+are deferred. Run `uv run ty check` for the full report and
+`uv run python .github/scripts/check_types.py --base origin/main` for the PR comparison.
 
 Performance benchmarks and GPU/kernel/compiler validation run manually when the
 user chooses, outside merge-required CI. For a performance experiment, agree on

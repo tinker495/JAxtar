@@ -67,9 +67,9 @@ tpu = [
 [dependency-groups]
 dev = [
     "pre-commit",
-    "pyrefly==1.4.0",
     "pytest",
     "ruff",
+    "ty==1.2.0",
 ]
 
 [tool.setuptools.packages.find]

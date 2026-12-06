@@ -30,7 +30,7 @@ def _require_cv2():  # pragma: no cover
             "Install a NumPy-compatible build (e.g., downgrade to `numpy<2` or reinstall `opencv-python-headless`)."
         ) from _CV2_IMPORT_ERROR
     try:
-        import cv2 as cv2_mod  # type: ignore
+        import cv2 as cv2_mod
     except (ImportError, ModuleNotFoundError, RuntimeError) as exc:
         _CV2_IMPORT_ERROR = exc
         raise ImportError(
@@ -41,7 +41,7 @@ def _require_cv2():  # pragma: no cover
     return cv2_mod
 
 
-cv2 = None  # type: ignore[assignment]
+cv2 = None
 _CV2_IMPORT_ERROR: Exception | None = None
 
 
