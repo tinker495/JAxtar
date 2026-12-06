@@ -926,6 +926,9 @@ def build_outer_loop(
             bound=new_bound,
             next_bound=jnp.array(jnp.inf, dtype=KEY_DTYPE),
             stack=sr.stack.replace(size=jnp.array(0, dtype=jnp.uint32)),
+            # The next threshold only needs the frontier prefix. A solved pass
+            # keeps its dynamic rows live until the final path reconstruction.
+            trace_ptr=jnp.where(sr.solved, sr.trace_ptr, sr.trace_prefix),
         )
 
         # Re-seed the same frontier for the next threshold; count_generated=False so
