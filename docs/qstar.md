@@ -5,7 +5,7 @@ The `qstar` command solves a puzzle using the Q\* search algorithm. Q\* is a var
 ## Search Correctness Notes
 
 - Deferred-style Q* queueing paths use a shared action-major batch insertion helper for consistent PQ insertion behavior across single and bidirectional variants.
-- Deferred pop selection applies `expansion_margin`/`min_pop` to the final merged key batch.
+- Finite `expansion_margin` enables Disjoint-Partition Batched Focal: `OPEN` enforces the unweighted `f = g + Q <= f_min + expansion_margin` safety envelope while `FOCAL` expands candidates inside that wave in `cost_weight` guidance order (`inf` runs single-heap fixed-batch search).
 - Path reconstruction consistency checks raise a structured diagnostic payload when monotonic-cost assumptions are violated.
 
 ## Usage

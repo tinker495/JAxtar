@@ -11,9 +11,11 @@ from typing import Any
 class SearchBuildSpec:
     """Shared build-time knobs accepted by every search builder."""
 
-    # Additive score tolerance above the batch's best candidate, in path-cost units.
-    # Candidates with `score <= best_score + expansion_margin` are expanded together
-    # (0.0 expands only the exact minimum-score tier; inf disables filtering).
+    # Additive score tolerance above the frontier lower bound, in path-cost units.
+    # For Stars/Bi-Stars, finite values activate Disjoint-Partition Batched Focal:
+    # OPEN tracks unweighted f = g + h <= f_min + expansion_margin while FOCAL expands
+    # inside that envelope in `cost_weight` guidance order. `inf` runs single-heap
+    # fixed-batch search with zero focal overhead.
     expansion_margin: float = inf
     # Keys are stored in KEY_DTYPE=float16, so cost_weight is rounded to float16 before it
     # multiplies g. Any value in ~[0.99976, 1.0] collapses to exactly 1.0 (the 1-1e-6 default

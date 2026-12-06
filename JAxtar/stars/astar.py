@@ -13,7 +13,7 @@ from JAxtar.search_build_spec import DEFAULT_SEARCH_BUILD_SPEC, SearchBuildSpec
 from JAxtar.stars.common import (
     Current,
     Parent,
-    insert_priority_queue_batches,
+    insert_focal_batches,
     resolve_min_pop,
     select_best_solved_idx,
 )
@@ -278,9 +278,11 @@ def _astar_loop_builder(
             action_size,
         )
         neighbour_keys = (cost_weight * vals.cost + neighbour_heurs).astype(KEY_DTYPE)
-        search_result = insert_priority_queue_batches(
+        unweighted_keys = (vals.cost + neighbour_heurs).astype(KEY_DTYPE)
+        search_result = insert_focal_batches(
             search_result,
             neighbour_keys,
+            unweighted_keys,
             vals,
             final_process_mask,
             prefix_rows=True,

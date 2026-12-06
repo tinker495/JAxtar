@@ -13,7 +13,7 @@ import jax
 import jax.numpy as jnp
 import xtructure.numpy as xnp
 from puxle import Puzzle
-from xtructure import base_dataclass
+from xtructure import BGPQ, HashIdx, base_dataclass
 
 from JAxtar.annotate import KEY_DTYPE
 from JAxtar.stars.common import (
@@ -21,11 +21,13 @@ from JAxtar.stars.common import (
     Current,
     SearchResult,
     insert_start,
+    merge_masked_batches,
     record_pq_pop,
     reinsert_refill_overflow,
     search_continues,
-    select_expansion_batch,
-    should_continue_refill,
+    select_open_promotion,
+    should_continue_queue_refill,
+    should_promote_from_open,
 )
 
 
@@ -77,53 +79,44 @@ class EagerSearchResult(SearchResult):
             emit_workload_signature,
         )
 
-    def pop_full(search_result) -> tuple["EagerSearchResult", Current, jax.Array]:
-        """
-        Removes and returns the minimum elements from the priority queue while maintaining
-        the heap property. This function handles batched operations efficiently,
-        respecting `expansion_margin` to control search width without losing nodes.
-
-        Args:
-            search_result (SearchResult): The current search state
-
-        Returns:
-            tuple: Contains:
-                - Updated SearchResult
-                - A batch of the best values to be processed
-                - A boolean mask indicating which entries in the batch are valid
-        """
-
-        # 1. Get an initial batch from the Priority Queue (PQ)
-        search_result.priority_queue, min_key, min_val = search_result.priority_queue.delete_mins()
+    def _pop_and_refill_queue(
+        search_result,
+        queue: BGPQ,
+        *,
+        limit_by_focal_bound: bool,
+        allow_wave_advance: jax.Array,
+        remaining_cap: jax.Array,
+    ) -> tuple[BGPQ, jax.Array, Current, jax.Array, jax.Array]:
+        """Pop and refill a single eager queue until filled or bounded by the active wave."""
+        batch_size = search_result.batch_size
+        queue, min_key, min_val = queue.delete_mins()
         delete_calls0 = jnp.array(1, dtype=jnp.int32)
         min_key = search_result.mask_unoptimal(min_key, min_val)
         popped0 = jnp.sum(jnp.isfinite(min_key)).astype(jnp.int32)
-        batch_size = search_result.batch_size
         buffer = jnp.full((batch_size,), jnp.inf, dtype=KEY_DTYPE)
         buffer_val = Current.default((batch_size,))
 
-        # 2. Loop to fill the batch if it's not full of valid nodes
         def _cond(state):
-            search_result, key, _, _, _, _, _ = state
-            return should_continue_refill(search_result, key)
+            q, key, _, _, _, _, _ = state
+            return should_continue_queue_refill(
+                search_result,
+                q,
+                key,
+                limit_by_focal_bound=limit_by_focal_bound,
+                allow_wave_advance=allow_wave_advance,
+                remaining_cap=remaining_cap,
+            )
 
         def _body(state):
-            search_result, key, val, _, _, delete_calls, popped_total = state
-            # Pop new nodes from PQ
-            (
-                search_result.priority_queue,
-                new_key,
-                new_val,
-            ) = search_result.priority_queue.delete_mins()
+            q, key, val, _, _, delete_calls, popped_total = state
+            q, new_key, new_val = q.delete_mins()
             new_key = search_result.mask_unoptimal(new_key, new_val)
             new_popped = jnp.sum(jnp.isfinite(new_key)).astype(jnp.int32)
-
-            # Merge current batch with new nodes, splitting into main and overflow
             main_keys, main_vals, overflow_keys, overflow_vals = _unique_sort_merge_and_split(
                 key, val, new_key, new_val, batch_size
             )
             return (
-                search_result,
+                q,
                 main_keys,
                 main_vals,
                 overflow_keys,
@@ -132,9 +125,8 @@ class EagerSearchResult(SearchResult):
                 popped_total + new_popped,
             )
 
-        # Run the loop until we have a full batch of the best available nodes
         (
-            search_result,
+            queue,
             min_key,
             min_val,
             overflow_keys,
@@ -144,25 +136,127 @@ class EagerSearchResult(SearchResult):
         ) = jax.lax.while_loop(
             _cond,
             _body,
-            (search_result, min_key, min_val, buffer, buffer_val, delete_calls0, popped0),
+            (queue, min_key, min_val, buffer, buffer_val, delete_calls0, popped0),
         )
+        queue = reinsert_refill_overflow(queue, overflow_keys, overflow_vals, delete_calls)
+        return queue, min_key, min_val, delete_calls, popped_total
 
-        search_result.priority_queue = reinsert_refill_overflow(
-            search_result.priority_queue, overflow_keys, overflow_vals, delete_calls
-        )
+    def pop_full(search_result) -> tuple["EagerSearchResult", Current, jax.Array]:
+        """
+        Removes and returns the next expansion batch.
 
-        next_queue, final_process_mask = select_expansion_batch(
-            search_result.priority_queue,
-            min_key,
-            min_val,
-            expansion_margin=search_result.expansion_margin,
-            min_pop=search_result.min_pop,
-            fixed_batch_pop=search_result.fixed_batch_pop,
-        )
+        When ``fixed_batch_pop`` is True (``expansion_margin = inf``), pops a full batch
+        directly from ``priority_queue``. Otherwise runs Disjoint-Partition Batched Focal:
+        expands full batches from ``focal_queue`` (guidance-ordered), tops up partial
+        batches within the same active wave from ``priority_queue`` (OPEN), and advances
+        to the next unweighted-f wave ``f <= f_min + margin`` only when ``focal_queue``
+        empties.
+        """
+        batch_size = search_result.batch_size
+        false_bool = jnp.array(False, dtype=jnp.bool_)
+        if search_result.fixed_batch_pop:
+            (
+                next_queue,
+                min_key,
+                min_val,
+                delete_calls,
+                popped_total,
+            ) = search_result._pop_and_refill_queue(
+                search_result.priority_queue,
+                limit_by_focal_bound=False,
+                allow_wave_advance=false_bool,
+                remaining_cap=jnp.array(batch_size, dtype=jnp.int32),
+            )
+            search_result.priority_queue = next_queue
+            final_process_mask = jnp.isfinite(min_key)
+        else:
+            assert search_result.focal_queue is not None
+            zero_i32 = jnp.array(0, dtype=jnp.int32)
+            empty_key = jnp.full((batch_size,), jnp.inf, dtype=KEY_DTYPE)
+            default_current = Current(
+                hashidx=HashIdx.default((batch_size,)),
+                cost=jnp.full((batch_size,), jnp.inf, dtype=KEY_DTYPE),
+            )
+
+            # 1. Pop from FOCAL when non-empty (0/1-trip fori_loop avoids lax.cond D2D copy).
+            def _pop_focal(_, carry):
+                fq, _, _, d_calls, p_total = carry
+                fq, fk, fv, fd, fp = search_result._pop_and_refill_queue(
+                    fq,
+                    limit_by_focal_bound=False,
+                    allow_wave_advance=false_bool,
+                    remaining_cap=jnp.array(batch_size, dtype=jnp.int32),
+                )
+                return fq, fk, fv, d_calls + fd, p_total + fp
+
+            (
+                focal_queue,
+                focal_key,
+                focal_val,
+                delete_calls,
+                popped_total,
+            ) = jax.lax.fori_loop(
+                0,
+                (search_result.focal_queue.size > 0).astype(jnp.int32),
+                _pop_focal,
+                (search_result.focal_queue, empty_key, default_current, zero_i32, zero_i32),
+            )
+            search_result.focal_queue = focal_queue
+
+            focal_filled = jnp.isfinite(focal_key)
+            focal_count, need_promote = should_promote_from_open(search_result, focal_filled)
+
+            # 2. When FOCAL drained, promote the active/next wave from OPEN.
+            def _promote_from_open(_, carry):
+                open_q, cur_bound, cur_val, cur_mask, d_calls, p_total = carry
+                rem_cap = jnp.array(batch_size, dtype=jnp.int32) - focal_count
+                open_q, o_key, o_val, o_del, o_pop = search_result._pop_and_refill_queue(
+                    open_q,
+                    limit_by_focal_bound=True,
+                    allow_wave_advance=focal_count == 0,
+                    remaining_cap=rem_cap,
+                )
+                open_q, next_bound, promoted = select_open_promotion(
+                    open_q,
+                    o_key,
+                    o_val,
+                    cur_bound=cur_bound,
+                    expansion_margin=search_result.expansion_margin,
+                    focal_count=focal_count,
+                    rem_cap=rem_cap,
+                )
+
+                merged_val, merged_mask = merge_masked_batches(
+                    cur_mask, cur_val, promoted, o_val, default_current
+                )
+                # Deduplicate across FOCAL + promoted OPEN so scatter indices stay unique.
+                merged_mask = xnp.unique_mask(merged_val.hashidx, merged_val.cost, merged_mask)
+                return open_q, next_bound, merged_val, merged_mask, d_calls + o_del, p_total + o_pop
+
+            (
+                next_open_q,
+                next_bound,
+                min_val,
+                final_process_mask,
+                delete_calls,
+                popped_total,
+            ) = jax.lax.fori_loop(
+                0,
+                need_promote.astype(jnp.int32),
+                _promote_from_open,
+                (
+                    search_result.priority_queue,
+                    search_result.focal_bound,
+                    focal_val,
+                    focal_filled,
+                    delete_calls,
+                    popped_total,
+                ),
+            )
+            search_result.priority_queue = next_open_q
+            search_result.focal_bound = next_bound
 
         search_result = record_pq_pop(search_result, final_process_mask, delete_calls, popped_total)
-
-        search_result.priority_queue = next_queue
 
         # Same scalar for every selected index, so duplicates cannot disagree.
         search_result.pop_generation = xnp.update_on_condition(

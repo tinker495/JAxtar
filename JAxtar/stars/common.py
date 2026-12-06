@@ -36,10 +36,12 @@ from JAxtar.solution_trace import (
     SolutionTrace,
     action_pad_int,
 )
+from JAxtar.utils.array_ops import stable_partition_three
 
 POP_BATCH_FILLED_RATIO = 0.99  # ratio of batch to be filled before popping
 
 SearchResultT = TypeVar("SearchResultT", bound="SearchResult")
+TreeT = TypeVar("TreeT")
 
 # Fields every search result keeps as static pytree metadata; families may add more.
 SEARCH_RESULT_STATIC_FIELDS = ("action_size", "fixed_batch_pop")
@@ -70,49 +72,126 @@ def select_best_solved_idx(current: "Current", solved: jax.Array) -> "Current":
     return current[jnp.argmin(solved_costs)]
 
 
-def should_continue_refill(search_result: "SearchResult", key: jax.Array) -> jax.Array:
-    """Return whether the PQ refill loop should pop another block before selection."""
-    pq_not_empty = search_result.priority_queue.size > 0
+def should_continue_queue_refill(
+    search_result: "SearchResult",
+    queue: BGPQ,
+    key: jax.Array,
+    *,
+    limit_by_focal_bound: bool,
+    allow_wave_advance: jax.Array,
+    remaining_cap: jax.Array,
+) -> jax.Array:
+    """Return whether a queue refill loop should pop another block before selection."""
+    pq_not_empty = queue.size > 0
     filled = jnp.isfinite(key)
     not_full_enough = jnp.mean(filled) < POP_BATCH_FILLED_RATIO
-    if search_result.fixed_batch_pop:
+    if not limit_by_focal_bound:
         return jnp.logical_and(pq_not_empty, not_full_enough)
 
-    # Stop refilling once min_pop valid candidates exist and every remaining key
-    # in the queue already exceeds the expansion margin.
     valid_count = jnp.sum(filled, dtype=jnp.int32)
-    best_key = jnp.min(jnp.where(filled, key, jnp.inf)).astype(jnp.float32)
-    threshold = best_key + search_result.expansion_margin.astype(jnp.float32) + 1e-6
-    pq_min = search_result.priority_queue.min_key.astype(jnp.float32)
-    need_more = jnp.logical_or(valid_count < search_result.min_pop, pq_min <= threshold)
+    cur_min = jnp.min(jnp.where(filled, key, jnp.inf)).astype(jnp.float32)
+    has_live = jnp.isfinite(cur_min)
+    can_advance = jnp.logical_and(
+        allow_wave_advance,
+        jnp.logical_and(has_live, cur_min > search_result.focal_bound + 1e-6),
+    )
+    eff_bound = jnp.where(
+        can_advance,
+        cur_min + search_result.expansion_margin.astype(jnp.float32),
+        search_result.focal_bound,
+    )
+    pq_min = queue.min_key.astype(jnp.float32)
+    # When opening a new wave (FOCAL empty), keep popping past all-stale blocks until at
+    # least one live entry sets eff_bound; otherwise refill strictly within eff_bound so
+    # next-wave blocks are never popped and immediately reinserted.
+    need_live = jnp.logical_and(allow_wave_advance, ~has_live)
+    need_more = jnp.logical_or(
+        need_live,
+        jnp.logical_and(valid_count < remaining_cap, pq_min <= eff_bound + 1e-6),
+    )
     return jnp.logical_and(pq_not_empty, jnp.logical_and(not_full_enough, need_more))
 
 
-def select_expansion_batch(
-    priority_queue: BGPQ,
-    key: jax.Array,
-    value: Xtructurable,
-    *,
-    expansion_margin: jax.Array,
-    min_pop: int,
-    fixed_batch_pop: bool,
-) -> tuple[BGPQ, jax.Array]:
-    """Select candidates within ``best_key + expansion_margin`` and reinsert rejected entries."""
-    filled = jnp.isfinite(key)
-    if fixed_batch_pop:
-        return priority_queue, filled
+def should_promote_from_open(
+    search_result: "SearchResult", focal_filled: jax.Array
+) -> tuple[jax.Array, jax.Array]:
+    """Return ``(focal_count, need_promote)`` for the FOCAL -> OPEN promotion check."""
+    focal_count = jnp.sum(focal_filled, dtype=jnp.int32)
+    focal_not_full = jnp.mean(focal_filled) < POP_BATCH_FILLED_RATIO
+    # Keep wave integrity: advance to a new wave only when FOCAL is completely
+    # empty; when FOCAL has room left in the batch, top up from OPEN only within
+    # the same active wave (f <= focal_bound).
+    same_wave_avail = (
+        search_result.priority_queue.min_key.astype(jnp.float32) <= search_result.focal_bound + 1e-6
+    )
+    need_promote = jnp.logical_and(
+        search_result.priority_queue.size > 0,
+        jnp.logical_or(
+            focal_count == 0,
+            jnp.logical_and(focal_not_full, same_wave_avail),
+        ),
+    )
+    return focal_count, need_promote
 
-    # Guard with `where(filled, key, inf)` so in-place invalidation or non-finite entries
-    # cannot corrupt the margin threshold. Compare in float32 so float16 ULP rounding and
-    # overflow cannot swallow small margins.
-    best_key = jnp.min(jnp.where(filled, key, jnp.inf)).astype(jnp.float32)
-    threshold = best_key + expansion_margin.astype(jnp.float32) + 1e-6
-    process_mask = jnp.less_equal(key.astype(jnp.float32), threshold)
-    min_pop_mask = jnp.cumsum(filled) <= min_pop
-    selected = filled & (process_mask | min_pop_mask)
-    rejected = filled & ~selected
-    next_queue = priority_queue.insert_sorted_masked(key, value, rejected)
-    return next_queue, selected
+
+def select_open_promotion(
+    open_q: BGPQ,
+    o_key: jax.Array,
+    o_val: Xtructurable,
+    *,
+    cur_bound: jax.Array,
+    expansion_margin: jax.Array,
+    focal_count: jax.Array,
+    rem_cap: jax.Array,
+) -> tuple[BGPQ, jax.Array, jax.Array]:
+    """Advance ``focal_bound`` when starting a wave, promote active entries, and reinsert rest."""
+    o_filled = jnp.isfinite(o_key)
+    open_min = jnp.min(jnp.where(o_filled, o_key, jnp.inf)).astype(jnp.float32)
+    has_live = jnp.isfinite(open_min)
+    can_advance_wave = jnp.logical_and(focal_count == 0, open_min > cur_bound + 1e-6)
+    next_bound = jnp.where(
+        jnp.logical_and(has_live, can_advance_wave),
+        open_min + expansion_margin.astype(jnp.float32),
+        cur_bound,
+    )
+    o_rank = jnp.cumsum(o_filled, dtype=jnp.int32)
+    # Enforce f <= next_bound strictly (open_min <= next_bound guarantees >= 1 entry when
+    # live) so admissible heuristics always satisfy C <= C* + expansion_margin.
+    o_within = jnp.less_equal(o_key.astype(jnp.float32), next_bound + 1e-6)
+    promoted = o_filled & o_within & (o_rank <= rem_cap)
+    rejected = o_filled & ~promoted
+    open_q = open_q.insert_sorted_masked(o_key, o_val, rejected)
+    return open_q, next_bound, promoted
+
+
+def merge_masked_batches(
+    first_mask: jax.Array,
+    first_tree: TreeT,
+    second_mask: jax.Array,
+    second_tree: TreeT,
+    default_tree: TreeT,
+) -> tuple[TreeT, jax.Array]:
+    """Pack active entries of ``first_tree`` followed by ``second_tree`` into one batch.
+
+    Requires ``sum(first_mask) + sum(second_mask) <= B``; callers cap ``second_mask``
+    to ``B - sum(first_mask)``. Returns a contiguous prefix-packed ``(tree, mask)``.
+    """
+    n = first_mask.shape[0]
+    lanes = jnp.arange(n, dtype=jnp.int32)
+    first_count = jnp.sum(first_mask, dtype=jnp.int32)
+    second_count = jnp.sum(second_mask, dtype=jnp.int32)
+    first_dest = jnp.cumsum(first_mask, dtype=jnp.int32) - 1
+    second_dest = first_count + jnp.cumsum(second_mask, dtype=jnp.int32) - 1
+    first_idx = jnp.where(first_mask, first_dest, n + lanes)
+    second_idx = jnp.where(second_mask, second_dest, n + lanes)
+
+    def _merge_leaf(default_leaf, first_leaf, second_leaf):
+        out = default_leaf.at[first_idx].set(first_leaf, mode="drop", unique_indices=True)
+        return out.at[second_idx].set(second_leaf, mode="drop", unique_indices=True)
+
+    merged_tree = jax.tree_util.tree_map(_merge_leaf, default_tree, first_tree, second_tree)
+    merged_mask = lanes < (first_count + second_count)
+    return merged_tree, merged_mask
 
 
 def insert_priority_queue_batches(
@@ -180,6 +259,95 @@ def insert_priority_queue_batches(
     return search_result
 
 
+def _insert_masked_partition(
+    pq: BGPQ,
+    flat_keys: jax.Array,
+    flat_vals: Xtructurable,
+    flat_mask: jax.Array,
+    action_size: int,
+    row_width: int,
+) -> tuple[BGPQ, jax.Array, jax.Array]:
+    """Pack active entries to prefix rows in O(A*B) and insert into a BGPQ."""
+    n_items = jnp.sum(flat_mask, dtype=jnp.int32)
+    n_rows = (n_items + row_width - 1) // row_width
+    perm = stable_partition_three(flat_mask, jnp.zeros_like(flat_mask, dtype=jnp.bool_))
+    packed_keys = jnp.where(flat_mask, flat_keys, jnp.inf)[perm].reshape(action_size, row_width)
+    packed_vals = flat_vals[perm].reshape((action_size, row_width))
+    pq = pq.insert_rows(packed_keys, packed_vals, n_rows)
+    return pq, n_rows, n_items
+
+
+def insert_focal_batches(
+    search_result: SearchResultT,
+    guidance_keys: jax.Array,
+    unweighted_keys: jax.Array,
+    vals: Xtructurable,
+    masks: jax.Array,
+    *,
+    presorted: bool = False,
+    prefix_rows: bool = False,
+) -> SearchResultT:
+    """Insert candidates into the single PQ (fixed batch) or disjoint OPEN/FOCAL heaps.
+
+    When ``fixed_batch_pop`` is True (``expansion_margin = inf``), forwards directly to
+    ``insert_priority_queue_batches`` on the single priority queue with zero overhead.
+    When ``fixed_batch_pop`` is False, candidates are disjointly partitioned by their
+    unweighted score ``f = g + h`` against ``search_result.focal_bound``:
+    - ``f <= focal_bound`` enters ``focal_queue`` keyed by ``guidance_keys`` (``w*g + h``).
+    - ``f > focal_bound`` enters ``priority_queue`` (OPEN) keyed by ``unweighted_keys``.
+    """
+    if search_result.fixed_batch_pop:
+        return insert_priority_queue_batches(
+            search_result,
+            guidance_keys,
+            vals,
+            masks,
+            presorted=presorted,
+            prefix_rows=prefix_rows,
+        )
+
+    assert search_result.focal_queue is not None
+    action_size, row_width = unweighted_keys.shape
+    flat_unweighted = unweighted_keys.reshape(-1)
+    flat_guidance = guidance_keys.reshape(-1)
+    flat_vals = vals.flatten()
+    flat_masks = masks.reshape(-1)
+
+    unweighted_f32 = flat_unweighted.astype(jnp.float32)
+    # Keep focal_bound monotone per wave: when Wave k opened from OPEN with FOCAL empty,
+    # open_min <= C* already held unconditionally for any admissible heuristic (consistent
+    # or not), so focal_bound = open_min + expansion_margin <= C* + expansion_margin stays
+    # valid for the entire wave. Tightening downward mid-wave on a single noisy child would
+    # collapse the wave under neural heuristics and thrash OPEN with tiny batches.
+    bound = search_result.focal_bound
+
+    in_focal = jnp.logical_and(flat_masks, unweighted_f32 <= bound + 1e-6)
+    in_open = jnp.logical_and(flat_masks, ~in_focal)
+
+    focal_q, n_focal_rows, n_focal = _insert_masked_partition(
+        search_result.focal_queue, flat_guidance, flat_vals, in_focal, action_size, row_width
+    )
+    open_q, n_open_rows, n_open = _insert_masked_partition(
+        search_result.priority_queue, flat_unweighted, flat_vals, in_open, action_size, row_width
+    )
+    search_result.focal_queue = focal_q
+    search_result.priority_queue = open_q
+
+    def _update_focal_insert(sr: SearchResultT):
+        return replace(
+            sr,
+            xtr_pq_insert_calls=sr.xtr_pq_insert_calls + n_focal_rows + n_open_rows,
+            xtr_pq_insert_items=sr.xtr_pq_insert_items + n_focal + n_open,
+        )
+
+    return jax.lax.cond(
+        search_result.xtr_enabled,
+        _update_focal_insert,
+        lambda sr: sr,
+        search_result,
+    )
+
+
 def record_pq_pop(
     search_result: SearchResultT,
     process_mask: jax.Array,
@@ -190,6 +358,11 @@ def record_pq_pop(
 
     def update(sr: SearchResultT) -> SearchResultT:
         processed = jnp.sum(process_mask).astype(jnp.int32)
+        heap_size = sr.priority_queue.heap_size.astype(jnp.int32)
+        buffer_size = sr.priority_queue.buffer_size.astype(jnp.int32)
+        if sr.focal_queue is not None:
+            heap_size = heap_size + sr.focal_queue.heap_size.astype(jnp.int32)
+            buffer_size = buffer_size + sr.focal_queue.buffer_size.astype(jnp.int32)
         return replace(
             sr,
             xtr_steps=sr.xtr_steps + jnp.array(1, dtype=jnp.int32),
@@ -197,10 +370,8 @@ def record_pq_pop(
             xtr_pq_popped_items=sr.xtr_pq_popped_items + popped_total,
             xtr_pq_processed_items=sr.xtr_pq_processed_items + processed,
             xtr_pq_requeued_items=sr.xtr_pq_requeued_items + (popped_total - processed),
-            xtr_pq_heap_size_sum=sr.xtr_pq_heap_size_sum
-            + sr.priority_queue.heap_size.astype(jnp.int32),
-            xtr_pq_buffer_size_sum=sr.xtr_pq_buffer_size_sum
-            + sr.priority_queue.buffer_size.astype(jnp.int32),
+            xtr_pq_heap_size_sum=sr.xtr_pq_heap_size_sum + heap_size,
+            xtr_pq_buffer_size_sum=sr.xtr_pq_buffer_size_sum + buffer_size,
             xtr_pq_size_samples=sr.xtr_pq_size_samples + jnp.array(1, dtype=jnp.int32),
         )
 
@@ -321,7 +492,9 @@ class SearchResult:
     """
 
     hashtable: HashTable  # hash table
-    priority_queue: BGPQ  # priority queue
+    priority_queue: BGPQ  # priority queue (OPEN: keyed by f = g + h in focal mode, else f_w)
+    focal_queue: BGPQ | None  # FOCAL queue (keyed by guidance f_w when expansion_margin < inf)
+    focal_bound: jax.Array  # active safety bound f_min + expansion_margin (float32)
     action_size: int  # number of actions available from each state
     expansion_margin: jax.Array  # additive candidate score slack above the best score
     min_pop: int  # minimum number of states to pop from the priority queue
@@ -394,7 +567,14 @@ class SearchResult:
         hashtable: HashTable = HashTable.build(
             statecls, seed, max_nodes, CUCKOO_TABLE_N, HASH_SIZE_MULTIPLIER
         )
+        fixed_batch_pop = math.isinf(margin_val)
         priority_queue = BGPQ.build(max_nodes, batch_size, queue_value, KEY_DTYPE)
+        focal_queue = (
+            None if fixed_batch_pop else BGPQ.build(max_nodes, batch_size, queue_value, KEY_DTYPE)
+        )
+        # Sentinel -inf starts with no active wave so root children flow into OPEN
+        # and initialize Wave 0 from OPEN's exact minimum f-value.
+        focal_bound = jnp.asarray(jnp.inf if fixed_batch_pop else -jnp.inf, dtype=jnp.float32)
 
         # Initialize arrays for tracking costs and state relationships
         # +1 for -1 index as a dummy node
@@ -411,10 +591,12 @@ class SearchResult:
         return family(
             hashtable=hashtable,
             priority_queue=priority_queue,
+            focal_queue=focal_queue,
+            focal_bound=focal_bound,
             action_size=action_size,
             expansion_margin=jnp.asarray(margin_val, dtype=jnp.float32),
             min_pop=min_pop,
-            fixed_batch_pop=math.isinf(margin_val),
+            fixed_batch_pop=fixed_batch_pop,
             cost=cost,
             dist=dist,
             parent=parent,

@@ -45,7 +45,7 @@ These options control the behavior of the search algorithm.
     -   Type: `Integer`
 -   `-w, --cost_weight`: The weight `w` for the path cost.
     -   Type: `Float`
--   `-em, --expansion-margin`: Additive score margin above the best candidate in a batch (cost units; `0` expands only minimum-score ties, `inf` disables filtering).
+-   `-em, --expansion-margin`: Additive margin in path-cost units (`inf` = single-heap fixed-batch; finite values activate Disjoint-Partition Batched Focal per direction with `0` = exact minimum-score tier).
     -   Type: `Float`
 -   `-vm, --vmap_size`: The number of different initial states to solve in parallel.
     -   Type: `Integer`

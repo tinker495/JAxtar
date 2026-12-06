@@ -4,7 +4,7 @@ The `astar_d` command solves a puzzle using the A\* Deferred search algorithm. T
 
 ## Search Correctness Notes
 
-- Deferred pop selection is computed from the merged final key batch, not from the pre-merge pop batch.
+- Finite `expansion_margin` activates Disjoint-Partition Batched Focal: `OPEN` enforces the unweighted `f = g + h <= f_min + expansion_margin` safety envelope while `FOCAL` expands candidates inside that wave in `cost_weight` guidance order (`inf` runs single-heap fixed-batch search).
 - Candidate insertion into the priority queue uses a shared action-major batch helper so deferred variants follow identical insertion semantics.
 - Path reconstruction failures raise a structured diagnostic message (`PATH_RECONSTRUCTION_DIAGNOSTIC`) with loop/cost-drop details.
 
@@ -54,7 +54,7 @@ These options control the behavior of the search algorithm.
 -   `-w, --cost_weight`: The weight `w` for the path cost.
     -   Type: `Float`
     -   Default: `0.9`
--   `-em, --expansion-margin`: Additive score margin above the best candidate in a batch (cost units; `0` expands only minimum-score ties, `inf` disables filtering).
+-   `-em, --expansion-margin`: Additive margin in path-cost units (`inf` = single-heap fixed-batch; finite values activate Disjoint-Partition Batched Focal with `0` = exact minimum-score tier).
     -   Type: `Float`
     -   Default: `inf`
 -   `-vm, --vmap_size`: The number of different initial states to solve in parallel.

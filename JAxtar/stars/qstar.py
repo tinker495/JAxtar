@@ -89,6 +89,8 @@ def _qstar_loop_builder(
 
         neighbour_keys = (cost_weight * costs + q_vals).astype(KEY_DTYPE)
         neighbour_keys = jnp.where(filled_tiles, neighbour_keys, jnp.inf)
+        unweighted_keys = (costs + q_vals).astype(KEY_DTYPE)
+        unweighted_keys = jnp.where(filled_tiles, unweighted_keys, jnp.inf)
 
         dists = q_vals.flatten()
 
@@ -133,6 +135,7 @@ def _qstar_loop_builder(
 
         return (
             neighbour_keys,
+            unweighted_keys,
             dists.reshape(action_size, sr_batch_size),
             optimal_mask.reshape(action_size, sr_batch_size),
         )

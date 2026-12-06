@@ -173,7 +173,7 @@ def _bi_astar_d_loop_builder(
             filled: chex.Array,
             look_ahead_pruning: bool,
             cost_weight: float,
-        ) -> tuple[chex.Array, chex.Array, chex.Array]:
+        ) -> tuple[chex.Array, chex.Array, chex.Array, chex.Array]:
             if enable_backward_value_lookahead:
                 # params is packed as (heuristic_params, forward_solve_config)
                 heuristic_params, forward_solve_config = params
@@ -285,6 +285,7 @@ def _bi_astar_d_loop_builder(
                 neighbour_keys = (cost_weight * look_a_head_costs + heuristic_vals).astype(
                     KEY_DTYPE
                 )
+                unweighted_keys = (look_a_head_costs + heuristic_vals).astype(KEY_DTYPE)
             else:
                 if use_heuristic:
                     heuristic_vals = variable_heuristic_batch_switcher(
@@ -299,10 +300,12 @@ def _bi_astar_d_loop_builder(
                     heuristic_vals = jnp.where(filled_tiles, heuristic_vals, jnp.inf)
 
                 neighbour_keys = (cost_weight * costs + heuristic_vals).astype(KEY_DTYPE)
+                unweighted_keys = (costs + heuristic_vals).astype(KEY_DTYPE)
                 optimal_mask = flattened_filled_tiles.reshape(action_size, sr_batch_size)
 
             neighbour_keys = jnp.where(filled_tiles, neighbour_keys, jnp.inf)
-            return neighbour_keys, heuristic_vals, optimal_mask
+            unweighted_keys = jnp.where(filled_tiles, unweighted_keys, jnp.inf)
+            return neighbour_keys, unweighted_keys, heuristic_vals, optimal_mask
 
         return _eval_deferred_heuristic
 
