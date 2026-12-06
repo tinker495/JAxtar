@@ -73,9 +73,7 @@ class BeamSearchResult:
     action_size: int
     cost: jax.Array
     dist: jax.Array
-    scores: jax.Array
     depth: jax.Array
-    parent_index: jax.Array
     beam: Xtructurable
     solved: jax.Array
     solved_idx: jax.Array
@@ -83,7 +81,6 @@ class BeamSearchResult:
     trace_parent: jax.Array
     trace_action: jax.Array
     trace_dist: jax.Array
-    trace_depth: jax.Array
     trace_state: Xtructurable
     active_trace: jax.Array
 
@@ -98,9 +95,7 @@ class BeamSearchResult:
         """Allocate fixed-size buffers for the beam."""
         cost = jnp.full((beam_width,), jnp.inf, dtype=KEY_DTYPE)
         dist = jnp.full((beam_width,), jnp.inf, dtype=KEY_DTYPE)
-        scores = jnp.full((beam_width,), jnp.inf, dtype=KEY_DTYPE)
         depth = jnp.array(0, dtype=jnp.int32)
-        parent_index = jnp.full((beam_width,), -1, dtype=jnp.int32)
         beam = statecls.default((beam_width,))
         solved = jnp.array(False)
         solved_idx = jnp.array(-1, dtype=jnp.int32)
@@ -110,7 +105,6 @@ class BeamSearchResult:
         trace_parent = jnp.full((trace_capacity,), TRACE_INVALID, dtype=TRACE_INDEX_DTYPE)
         trace_action = jnp.full((trace_capacity,), ACTION_PAD, dtype=ACTION_DTYPE)
         trace_dist = jnp.full((trace_capacity,), jnp.inf, dtype=KEY_DTYPE)
-        trace_depth = jnp.full((trace_capacity,), -1, dtype=jnp.int32)
         active_trace = jnp.full((beam_width,), TRACE_INVALID, dtype=TRACE_INDEX_DTYPE)
         trace_state = statecls.default((trace_capacity,))
 
@@ -120,9 +114,7 @@ class BeamSearchResult:
             action_size=action_size,
             cost=cost,
             dist=dist,
-            scores=scores,
             depth=depth,
-            parent_index=parent_index,
             beam=beam,
             solved=solved,
             solved_idx=solved_idx,
@@ -130,7 +122,6 @@ class BeamSearchResult:
             trace_parent=trace_parent,
             trace_action=trace_action,
             trace_dist=trace_dist,
-            trace_depth=trace_depth,
             trace_state=trace_state,
             active_trace=active_trace,
         )
@@ -217,15 +208,12 @@ class BeamSearchResult:
         dists, actions = jax.device_get((self.trace_dist[rows], self.trace_action[rows[1:]]))
         return [float(v) if math.isfinite(v) else None for v in dists], [int(a) for a in actions]
 
-    def seed_start(self, start: Puzzle.State, dist: jax.Array, score: jax.Array):
+    def seed_start(self, start: Puzzle.State, dist: jax.Array):
         self.beam = self.beam.at[0].set(start)
         self.cost = self.cost.at[0].set(0)
         self.dist = self.dist.at[0].set(dist)
-        self.scores = self.scores.at[0].set(score)
-        self.parent_index = self.parent_index.at[0].set(-1)
         self.active_trace = self.active_trace.at[0].set(0)
         self.trace_dist = self.trace_dist.at[0].set(dist)
-        self.trace_depth = self.trace_depth.at[0].set(0)
         self.trace_action = self.trace_action.at[0].set(ACTION_PAD)
         self.trace_state = self.trace_state.at[0].set(start)
         return self
@@ -235,7 +223,6 @@ class BeamSearchResult:
         selected_states: Xtructurable,
         selected_costs: jax.Array,
         selected_dists: jax.Array,
-        selected_scores: jax.Array,
         selected_actions: jax.Array,
         selected_parents: jax.Array,
         selected_valid: jax.Array,
@@ -256,14 +243,9 @@ class BeamSearchResult:
             selected_actions.astype(ACTION_DTYPE),
             jnp.full_like(selected_actions, ACTION_PAD),
         )
-        depth_fill = jnp.full((self.beam_width,), next_depth_idx, dtype=jnp.int32)
-        depth_default = -jnp.ones((self.beam_width,), dtype=jnp.int32)
-        trace_depths = jnp.where(selected_valid, depth_fill, depth_default)
-
         self.trace_parent = self.trace_parent.at[next_trace_ids].set(parent_trace_ids)
         self.trace_action = self.trace_action.at[next_trace_ids].set(trace_actions)
         self.trace_dist = self.trace_dist.at[next_trace_ids].set(selected_dists)
-        self.trace_depth = self.trace_depth.at[next_trace_ids].set(trace_depths)
         self.trace_state = self.trace_state.at[next_trace_ids].set(selected_states)
 
         invalid_trace = jnp.full_like(next_trace_ids, TRACE_INVALID)
@@ -271,10 +253,6 @@ class BeamSearchResult:
         self.beam = selected_states
         self.cost = selected_costs
         self.dist = selected_dists
-        self.scores = selected_scores
-        self.parent_index = jnp.where(
-            selected_valid, selected_parents, -jnp.ones_like(selected_parents)
-        )
         self.generated_size = self.generated_size + selected_valid.astype(jnp.int32).sum()
         self.depth = self.depth + 1
         return self
