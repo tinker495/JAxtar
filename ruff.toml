@@ -1,5 +1,11 @@
+line-length = 100
+
 [lint]
-select = ["E", "F", "W"]
+select = ["E", "F", "W", "TID251"]
+ignore = ["E501"]
 
 [lint.per-file-ignores]
 "__init__.py" = ["F401"]
+
+[lint.flake8-tidy-imports.banned-api]
+"optax.tree_utils".msg = "Use optax.tree instead of deprecated optax.tree_utils."

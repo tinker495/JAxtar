@@ -117,11 +117,17 @@ def _build_muon(
             f"muon 'dion' ns_coeffs preset requires ns_steps >= 5; got ns_steps={ns_steps}."
         )
 
-    adam_lr = (
-        learning_rate * adam_lr_ratio
-        if not callable(learning_rate)
-        else (lambda count: learning_rate(count) * adam_lr_ratio)
-    )
+    adam_lr: optax.ScalarOrSchedule
+    if adam_lr_ratio == 1.0:
+        adam_lr = learning_rate
+    elif isinstance(learning_rate, (int, float, jax.Array)):
+        adam_lr = learning_rate * adam_lr_ratio
+    else:
+        base_schedule = learning_rate
+
+        def adam_lr(count: jax.typing.ArrayLike) -> jax.Array:
+            return jnp.asarray(base_schedule(count)) * adam_lr_ratio
+
     # Route hidden 2D/4D kernels to Muon and final_dense + 0D/1D parameters to masked NAdamW.
     # optax.contrib.muon's internal Adam branch applies adam_weight_decay unmasked.
     return optax.partition(

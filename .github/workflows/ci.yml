@@ -29,7 +29,7 @@ jobs:
       - run: uv run --no-sync python .github/scripts/check_runtime_contracts.py --offline
 
   types:
-    name: Pyrefly new diagnostics
+    name: ty new diagnostics
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

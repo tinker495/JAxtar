@@ -375,9 +375,7 @@ class IDSearchResult:
     def solved_cost(self) -> jax.Array:
         return self.solution_cost
 
-    def get_top_batch(
-        self, batch_size: int
-    ) -> tuple[
+    def get_top_batch(self, batch_size: int) -> tuple[
         "IDSearchResult",
         Puzzle.State,
         jax.Array,

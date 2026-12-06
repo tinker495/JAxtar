@@ -129,7 +129,13 @@ def _id_astar_frontier_builder(
 
             neighbours, step_costs = puzzle.batched_get_neighbours(solve_config, states, valid)
 
-            (flat_states, flat_g, flat_depth, flat_trail, flat_valid,) = build_flat_children(
+            (
+                flat_states,
+                flat_g,
+                flat_depth,
+                flat_trail,
+                flat_valid,
+            ) = build_flat_children(
                 neighbours,
                 step_costs,
                 gs,
@@ -176,7 +182,12 @@ def _id_astar_frontier_builder(
                 flat_valid,
             )
 
-            (new_solved, new_sol_state, new_sol_cost, new_sol_actions,) = merge_frontier_solution(
+            (
+                new_solved,
+                new_sol_state,
+                new_sol_cost,
+                new_sol_actions,
+            ) = merge_frontier_solution(
                 frontier,
                 any_solved,
                 found_sol_state,
@@ -327,7 +338,13 @@ def _id_astar_loop_builder(
             step_costs,
         ) = sr.prepare_for_expansion(puzzle, solve_config, batch_size)
 
-        (flat_neighbours, flat_g, flat_depth, flat_trail, flat_valid,) = build_flat_children(
+        (
+            flat_neighbours,
+            flat_g,
+            flat_depth,
+            flat_trail,
+            flat_valid,
+        ) = build_flat_children(
             neighbours,
             step_costs,
             parent_costs,
