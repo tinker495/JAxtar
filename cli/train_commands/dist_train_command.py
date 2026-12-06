@@ -63,16 +63,37 @@ def _should_update_hard_target(
     return force_update or (regular_update and bool(loss <= loss_threshold))
 
 
-def _effective_update_interval(
-    update_interval: int,
-    *,
+def _resolve_per_device_batch_sizes(
+    dataset_batch_size: int,
+    train_minibatch_size: int,
     n_devices: int,
-) -> int:
-    return max(1, update_interval // n_devices)
+) -> tuple[int, int]:
+    """Shard global dataset and training minibatch sizes evenly across devices."""
+    if n_devices <= 0:
+        raise ValueError(f"n_devices must be positive, got {n_devices}.")
+    if dataset_batch_size <= 0 or dataset_batch_size % n_devices != 0:
+        raise ValueError(
+            f"dataset_batch_size ({dataset_batch_size}) must be a positive multiple of "
+            f"n_devices ({n_devices})."
+        )
+    if train_minibatch_size <= 0 or train_minibatch_size % n_devices != 0:
+        raise ValueError(
+            f"train_minibatch_size ({train_minibatch_size}) must be a positive multiple of "
+            f"n_devices ({n_devices})."
+        )
+    return dataset_batch_size // n_devices, train_minibatch_size // n_devices
 
 
-def _soft_update_tau(update_interval: int, *, n_devices: int) -> float:
-    return 1.0 - (1.0 - 1.0 / update_interval) ** n_devices
+def _should_sync_warmup_transition(
+    label: str,
+    iteration: int,
+    diffusion_warmup_steps: int,
+) -> bool:
+    return (
+        label == "warmup_td"
+        and diffusion_warmup_steps > 0
+        and iteration == diffusion_warmup_steps - 1
+    )
 
 
 _TARGET_MEAN_TAG = "Metrics/target/mean"
@@ -147,7 +168,6 @@ def _run_distance_training(
     target_keys: tuple[str, ...],
     dataset_builder: Callable,
     steps: int,
-    gradient_updates_per_iteration: int,
     config_title: str,
     config_key: str,
     logger_suffix: str,
@@ -163,24 +183,18 @@ def _run_distance_training(
         puzzle, puzzle_name, puzzle_opts, puzzle_bundle
     )
     n_devices = jax.local_device_count() if train_options.multi_device else 1
-    update_interval = _effective_update_interval(
-        train_options.update_interval,
-        n_devices=n_devices,
+    per_device_dataset_batch_size, per_device_train_minibatch_size = (
+        _resolve_per_device_batch_sizes(
+            train_options.dataset_batch_size,
+            train_options.train_minibatch_size,
+            n_devices,
+        )
     )
-    force_update_interval = _effective_update_interval(
-        train_options.force_update_interval,
-        n_devices=n_devices,
-    )
-
-    if n_devices > 1:
-        steps = steps // n_devices
-
-    total_gradient_updates = steps * gradient_updates_per_iteration * n_devices
-    soft_update_tau = (
-        _soft_update_tau(train_options.update_interval, n_devices=n_devices)
-        if train_options.use_soft_update
-        else 0.0
-    )
+    update_interval = train_options.update_interval
+    force_update_interval = train_options.force_update_interval
+    one_iter_size = math.ceil(per_device_dataset_batch_size / per_device_train_minibatch_size)
+    total_gradient_updates = steps * one_iter_size * train_options.replay_ratio
+    soft_update_tau = 1.0 / update_interval if train_options.use_soft_update else 0.0
 
     runtime_meta = search_model.runtime_metadata
     if runtime_meta.get("checkpoint_path"):
@@ -212,9 +226,9 @@ def _run_distance_training(
     derived_parameters: dict[str, Any] = {
         "training_loop_iterations": steps,
         "total_gradient_updates": total_gradient_updates,
-        "configured_update_interval_outer_iterations": train_options.update_interval,
+        "per_device_dataset_batch_size": per_device_dataset_batch_size,
+        "per_device_train_minibatch_size": per_device_train_minibatch_size,
         "update_interval_outer_iterations": update_interval,
-        "configured_force_update_interval_outer_iterations": (train_options.force_update_interval),
         "force_update_interval_outer_iterations": force_update_interval,
         "soft_update_tau": soft_update_tau,
         "n_devices": n_devices,
@@ -243,15 +257,12 @@ def _run_distance_training(
     model, optimizer, state = setup_train_state(
         search_model,
         train_options,
-        n_devices=n_devices,
         steps=steps,
-        one_iter_size=math.ceil(
-            train_options.dataset_batch_size / train_options.train_minibatch_size
-        ),
+        one_iter_size=one_iter_size,
     )
 
     train_fn = distance_train_builder(
-        minibatch_size=train_options.train_minibatch_size,
+        minibatch_size=per_device_train_minibatch_size,
         model=model,
         optimizer=optimizer,
         preproc_fn=search_model.pre_process,
@@ -281,7 +292,7 @@ def _run_distance_training(
         puzzle,
         search_model.pre_process,
         model,
-        train_options.dataset_batch_size,
+        per_device_dataset_batch_size,
         k_max,
         train_options.dataset_minibatch_size,
         train_options.using_hindsight_target,
@@ -377,7 +388,12 @@ def _run_distance_training(
             logger.log_histogram("Metrics/target/dist", target, i)
 
         target_updated = False
-        if train_options.use_soft_update:
+        if _should_sync_warmup_transition(train_options.label, i, diffusion_warmup_steps):
+            # Sync target weights to the final diffusion weights before TD bootstrapping begins.
+            state = hard_update_target(state, donate=n_devices == 1)
+            last_update_iteration = i
+            target_updated = True
+        elif train_options.use_soft_update:
             state = soft_update_target(state, soft_update_tau, donate=n_devices == 1)
             target_updated = True
         elif _should_update_hard_target(
@@ -469,7 +485,6 @@ def run_heuristic_training(
         target_keys=("distance",),
         dataset_builder=get_heuristic_dataset_builder,
         steps=steps,
-        gradient_updates_per_iteration=train_options.replay_ratio,
         config_title="Heuristic Training Configuration",
         config_key="heuristic_config",
         logger_suffix="dist-train",
@@ -504,7 +519,6 @@ def run_qfunction_training(
         target_keys=("distance", "action"),
         dataset_builder=get_qfunction_dataset_builder,
         steps=steps,
-        gradient_updates_per_iteration=1,
         config_title="Q-Function Training Configuration",
         config_key="q_config",
         logger_suffix="dist-q-train",

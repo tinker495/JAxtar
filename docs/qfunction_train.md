@@ -31,7 +31,7 @@ Key conventions and contracts:
 
 -   **Preset & overrides**: `-pre, --preset` (default: `qlearning`) loads defaults from `config/train_presets.py`; any explicit CLI flag overrides the preset.
 -   **Target labels**: `--label` selects `td` (default, Q-learning bootstrap capped by diffusion trajectory distance), `diffusion`, or `warmup_td` (uses `--warmup-ratio` of steps on diffusion targets before switching to `td`).
--   **Multi-device intervals**: `-ui, --update-interval` and `-fui, --force-update-interval` are specified in single-device-equivalent outer iterations and divided by active device count automatically.
+-   **Multi-device data parallelism**: `-db, --dataset-batch-size` and `-tmb, --train-minibatch-size` are global batch sizes sharded evenly across active devices with `pmean` gradient averaging, keeping `--steps`, `-ui, --update-interval`, `-fui, --force-update-interval`, and `--learning-rate` invariant across device counts.
 -   **Hindsight targets**: `-her, --using-hindsight-target` requires a random-goal (`*-random`) puzzle variant.
 -   **Model specification**: `-bp, --blueprint` (with repeatable `-bo, --blueprint-override`) starts fresh `float32` training; `--checkpoint` warm-starts weights with a fresh optimizer/LR and is mutually exclusive with `-bp`/`-bo`. See [Model Blueprints](./blueprint.md) for schema and omitted-goal rules.
 
