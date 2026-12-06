@@ -28,7 +28,7 @@ dependencies = [
     "numpy>=2.2.0",
     "omegaconf>=2.4",
     "opencv-python-headless",
-    "optax",
+    "optax>=0.2.9",
     "pandas",
     "puxle @ git+https://github.com/tinker495/PuXle.git@main",
     "pydantic",

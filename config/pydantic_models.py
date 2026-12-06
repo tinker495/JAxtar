@@ -1,9 +1,10 @@
 from typing import Any, Callable, ClassVar, Dict, List, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from heuristic import EmptyHeuristic
 from qfunction import EmptyQFunction
+from train_util.optimizer import LRScheduleName
 
 
 class PuzzleOptions(BaseModel):
@@ -197,9 +198,34 @@ class DistTrainOptions(BaseModel):
     debug: bool = False
     multi_device: bool = True
     learning_rate: float = 1e-3
+    lr_schedule: LRScheduleName = Field(
+        "exponential",
+        description=(
+            "Learning-rate schedule over gradient steps: 'exponential' (default warmup + "
+            "exponential decay) or 'constant' (warmup + constant LR)."
+        ),
+    )
+    min_lr_ratio: Optional[float] = Field(
+        None,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "Optional lower bound as a fraction of peak learning_rate for exponential decay "
+            "(defaults to unbounded when None)."
+        ),
+    )
     weight_decay_size: Optional[float] = 0.01
+    agc_clip: Optional[float] = Field(
+        None,
+        gt=0.0,
+        description="Optional Adaptive Gradient Clipping threshold (disabled when None).",
+    )
     opt_state_reset: bool = False
     optimizer: str = "muon"
+    optimizer_args: Dict[str, Any] = Field(
+        default_factory=dict,
+        description="Additional keyword arguments for the selected optimizer (JSON key/value).",
+    )
     temperature: float = 0.33
     replay_ratio: int = Field(
         1, description="Number of gradient updates per generated dataset. Default is 1."
@@ -243,6 +269,12 @@ class DistTrainOptions(BaseModel):
             "'beam', 'qstar', 'qbeam'). If not provided, a sensible default is chosen per command."
         ),
     )
+
+    @model_validator(mode="after")
+    def _validate_schedule_options(self) -> "DistTrainOptions":
+        if self.lr_schedule == "constant" and self.min_lr_ratio is not None:
+            raise ValueError("min_lr_ratio is only supported with lr_schedule='exponential'.")
+        return self
 
 
 class PretrainedCheckpoint(BaseModel):
