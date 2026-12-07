@@ -4,7 +4,7 @@ import xtructure.numpy as xnp
 from puxle import Puzzle
 
 from helpers.jax_compile import compile_search_builder
-from JAxtar.annotate import ACTION_DTYPE, KEY_DTYPE, MIN_BATCH_SIZE
+from JAxtar.annotate import ACTION_DTYPE, KEY_DTYPE, MIN_EVAL_BATCH_SIZE
 from JAxtar.search_build_spec import (
     DEFAULT_SEARCH_BUILD_SPEC,
     SearchBuildSpec,
@@ -41,7 +41,7 @@ def _qbeam_loop_builder(
     variable_q_batch_switcher = variable_batch_switcher_builder(
         q_fn.batched_q_value,
         max_batch_size=beam_width,
-        min_batch_size=MIN_BATCH_SIZE,
+        min_batch_size=MIN_EVAL_BATCH_SIZE,
         pad_value=jnp.inf,
     )
 

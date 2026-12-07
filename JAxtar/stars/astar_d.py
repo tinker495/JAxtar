@@ -7,9 +7,9 @@ from puxle import Puzzle
 
 from helpers.jax_compile import compile_search_builder
 from heuristic.heuristic_base import Heuristic
-from JAxtar.annotate import KEY_DTYPE, MIN_BATCH_SIZE
+from JAxtar.annotate import KEY_DTYPE, MIN_EVAL_BATCH_SIZE
 from JAxtar.search_build_spec import DEFAULT_SEARCH_BUILD_SPEC, SearchBuildSpec
-from JAxtar.stars.common import resolve_min_pop, select_best_solved_idx
+from JAxtar.stars.common import resolve_min_expand_states, select_best_solved_idx
 from JAxtar.stars.search_base_deferred import (
     DeferredSearchResult,
     LoopStateWithStates,
@@ -37,14 +37,12 @@ def _astar_d_loop_builder(
     variable_heuristic_batch_switcher = variable_batch_switcher_builder(
         heuristic.batched_distance,
         max_batch_size=batch_size,
-        min_batch_size=MIN_BATCH_SIZE,
+        min_batch_size=MIN_EVAL_BATCH_SIZE,
         pad_value=jnp.inf,
     )
-    base_min_pop = min(batch_size, MIN_BATCH_SIZE)
-    if look_ahead_pruning:
-        estimated_successors = max(1, action_size - int(puzzle.is_reversible))
-        base_min_pop = (base_min_pop + estimated_successors - 1) // estimated_successors
-    min_pop = resolve_min_pop(base_min_pop, expansion_margin)
+    min_expand_states = resolve_min_expand_states(
+        batch_size, action_size, puzzle.is_reversible, expansion_margin
+    )
 
     def init_loop_state(solve_config: Puzzle.SolveConfig, start: Puzzle.State, **kwargs):
         search_result = DeferredSearchResult.build(
@@ -53,7 +51,7 @@ def _astar_d_loop_builder(
             max_nodes,
             action_size,
             expansion_margin=expansion_margin,
-            min_pop=min_pop,
+            min_expand_states=min_expand_states,
             emit_workload_signature=emit_workload_signature,
             is_reversible=puzzle.is_reversible,
         )

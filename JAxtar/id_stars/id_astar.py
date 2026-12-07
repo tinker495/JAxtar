@@ -6,7 +6,7 @@ import xtructure.numpy as xnp
 from puxle import Puzzle
 
 from heuristic.heuristic_base import Heuristic
-from JAxtar.annotate import ACTION_DTYPE, ACTION_PAD, KEY_DTYPE, MIN_BATCH_SIZE
+from JAxtar.annotate import ACTION_DTYPE, ACTION_PAD, KEY_DTYPE, MIN_EVAL_BATCH_SIZE
 from JAxtar.search_build_spec import (
     DEFAULT_SEARCH_BUILD_SPEC,
     SearchBuildSpec,
@@ -88,7 +88,7 @@ def _id_astar_frontier_builder(
     variable_heuristic = variable_batch_switcher_builder(
         heuristic.batched_distance,
         max_batch_size=batch_size,
-        min_batch_size=MIN_BATCH_SIZE,
+        min_batch_size=MIN_EVAL_BATCH_SIZE,
         pad_value=jnp.inf,
     )
     trail_indices = jnp.arange(non_backtracking_steps, dtype=jnp.int32)
@@ -268,7 +268,7 @@ def _id_astar_loop_builder(
     variable_heuristic_batch_switcher = variable_batch_switcher_builder(
         heuristic.batched_distance,
         max_batch_size=batch_size,
-        min_batch_size=MIN_BATCH_SIZE,
+        min_batch_size=MIN_EVAL_BATCH_SIZE,
         pad_value=jnp.inf,
     )
 

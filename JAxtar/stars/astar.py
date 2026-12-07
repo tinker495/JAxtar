@@ -8,13 +8,13 @@ from puxle import Puzzle
 
 from helpers.jax_compile import compile_search_builder
 from heuristic.heuristic_base import Heuristic
-from JAxtar.annotate import ACTION_DTYPE, KEY_DTYPE, MIN_BATCH_SIZE
+from JAxtar.annotate import ACTION_DTYPE, KEY_DTYPE, MIN_EVAL_BATCH_SIZE
 from JAxtar.search_build_spec import DEFAULT_SEARCH_BUILD_SPEC, SearchBuildSpec
 from JAxtar.stars.common import (
     Current,
     Parent,
     insert_priority_queue_batches,
-    resolve_min_pop,
+    resolve_min_expand_states,
     select_best_solved_idx,
 )
 from JAxtar.stars.search_base_eager import (
@@ -47,8 +47,8 @@ def _row_heuristics(
     plus the batch switcher's lax.switch); the mixed row keeps the switcher while
     preserving cached ``dist`` values on non-new lanes; every other row reads the
     cached ``dist`` values. A row without new states must keep its cached values:
-    the switcher has no zero branch (``MIN_BATCH_SIZE``), so an all-False mask
-    would evaluate the first ``MIN_BATCH_SIZE`` entries and pad the rest with
+    the switcher has no zero branch (``MIN_EVAL_BATCH_SIZE``), so an all-False mask
+    would evaluate the first ``MIN_EVAL_BATCH_SIZE`` entries and pad the rest with
     ``inf``, dropping improved old candidates from the queue.
 
     Returns the updated ``dist`` cache and ``heurs`` of shape ``(action_size, batch_size)``.
@@ -78,7 +78,7 @@ def _row_heuristics(
     mixed = jnp.minimum(n_full, action_size - 1)
     mixed_mask = jnp.logical_and(new_states_mask[mixed], has_mixed_row)
     # Guard the switcher with has_mixed_row so an exact multiple of batch_size does not
-    # pay a wasted MIN_BATCH_SIZE evaluation; preserve cached dists on non-new lanes so
+    # pay a wasted MIN_EVAL_BATCH_SIZE evaluation; preserve cached dists on non-new lanes so
     # improved old states sharing the mixed row are never overwritten with +inf.
     mixed_heur = jax.lax.cond(
         has_mixed_row,
@@ -113,14 +113,12 @@ def _astar_loop_builder(
     variable_heuristic_batch_switcher = variable_batch_switcher_builder(
         heuristic.batched_distance,
         max_batch_size=batch_size,
-        min_batch_size=MIN_BATCH_SIZE,
+        min_batch_size=MIN_EVAL_BATCH_SIZE,
         pad_value=jnp.inf,
     )
-    estimated_successors = max(1, action_size - int(puzzle.is_reversible))
-    base_min_pop = (
-        min(batch_size, MIN_BATCH_SIZE) + estimated_successors - 1
-    ) // estimated_successors
-    min_pop = resolve_min_pop(base_min_pop, expansion_margin)
+    min_expand_states = resolve_min_expand_states(
+        batch_size, action_size, puzzle.is_reversible, expansion_margin
+    )
 
     def init_loop_state(solve_config: Puzzle.SolveConfig, start: Puzzle.State, **kwargs):
         search_result = EagerSearchResult.build(
@@ -129,7 +127,7 @@ def _astar_loop_builder(
             max_nodes,
             action_size,
             expansion_margin=expansion_margin,
-            min_pop=min_pop,
+            min_expand_states=min_expand_states,
             emit_workload_signature=emit_workload_signature,
         )
         heuristic_parameters = heuristic.prepare_heuristic_parameters(solve_config, **kwargs)

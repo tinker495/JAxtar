@@ -22,7 +22,7 @@ from puxle import Puzzle
 
 from helpers.jax_compile import compile_search_builder
 from heuristic.heuristic_base import Heuristic
-from JAxtar.annotate import KEY_DTYPE, MIN_BATCH_SIZE
+from JAxtar.annotate import KEY_DTYPE, MIN_EVAL_BATCH_SIZE
 from JAxtar.search_build_spec import (
     DEFAULT_SEARCH_BUILD_SPEC,
     SearchBuildSpec,
@@ -37,7 +37,7 @@ from JAxtar.bi_stars.bi_search_base import (
     stamp_bi_solved_from_meeting,
     build_bi_deferred_expand_direction,
 )
-from JAxtar.stars.common import resolve_min_pop
+from JAxtar.stars.common import resolve_min_expand_states
 from JAxtar.stars.search_base_deferred import DeferredSearchResult
 from JAxtar.utils.batch_switcher import variable_batch_switcher_builder
 from JAxtar.utils.chunked_eval import chunked_masked_eval
@@ -74,16 +74,14 @@ def _bi_astar_d_loop_builder(
     """
     statecls = puzzle.State
     action_size = puzzle.action_size
-    base_min_pop = min(batch_size, MIN_BATCH_SIZE)
-    if look_ahead_pruning:
-        estimated_successors = max(1, action_size - int(puzzle.is_reversible))
-        base_min_pop = (base_min_pop + estimated_successors - 1) // estimated_successors
-    min_pop = resolve_min_pop(base_min_pop, expansion_margin)
+    min_expand_states = resolve_min_expand_states(
+        batch_size, action_size, puzzle.is_reversible, expansion_margin
+    )
 
     variable_heuristic_batch_switcher = variable_batch_switcher_builder(
         heuristic.batched_distance,
         max_batch_size=batch_size,
-        min_batch_size=MIN_BATCH_SIZE,
+        min_batch_size=MIN_EVAL_BATCH_SIZE,
         pad_value=jnp.inf,
     )
 
@@ -102,10 +100,9 @@ def _bi_astar_d_loop_builder(
                 max_nodes,
                 action_size,
                 expansion_margin,
+                min_expand_states=min_expand_states,
                 is_reversible=puzzle.is_reversible,
             ),
-            min_pop,
-            min_pop if use_backward_heuristic else 1,
         )
 
         heuristic_params_forward = heuristic.prepare_heuristic_parameters(solve_config, **kwargs)

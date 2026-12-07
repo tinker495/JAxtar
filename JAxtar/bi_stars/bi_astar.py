@@ -26,7 +26,7 @@ from puxle import Puzzle
 
 from helpers.jax_compile import compile_search_builder
 from heuristic.heuristic_base import Heuristic
-from JAxtar.annotate import ACTION_DTYPE, KEY_DTYPE, MIN_BATCH_SIZE
+from JAxtar.annotate import ACTION_DTYPE, KEY_DTYPE, MIN_EVAL_BATCH_SIZE
 from JAxtar.search_build_spec import (
     DEFAULT_SEARCH_BUILD_SPEC,
     SearchBuildSpec,
@@ -43,7 +43,12 @@ from JAxtar.bi_stars.bi_search_base import (
     stamp_bi_solved_from_meeting,
     update_meeting_point,
 )
-from JAxtar.stars.common import Current, Parent, insert_priority_queue_batches, resolve_min_pop
+from JAxtar.stars.common import (
+    Current,
+    Parent,
+    insert_priority_queue_batches,
+    resolve_min_expand_states,
+)
 from JAxtar.stars.search_base_eager import EagerSearchResult
 from JAxtar.utils.array_ops import stable_partition_three
 from JAxtar.utils.batch_switcher import variable_batch_switcher_builder
@@ -80,14 +85,12 @@ def _bi_astar_loop_builder(
     variable_heuristic_batch_switcher = variable_batch_switcher_builder(
         heuristic.batched_distance,
         max_batch_size=batch_size,
-        min_batch_size=MIN_BATCH_SIZE,
+        min_batch_size=MIN_EVAL_BATCH_SIZE,
         pad_value=jnp.inf,
     )
-    estimated_successors = max(1, action_size - int(puzzle.is_reversible))
-    base_min_pop = (
-        min(batch_size, MIN_BATCH_SIZE) + estimated_successors - 1
-    ) // estimated_successors
-    min_pop = resolve_min_pop(base_min_pop, expansion_margin)
+    min_expand_states = resolve_min_expand_states(
+        batch_size, action_size, puzzle.is_reversible, expansion_margin
+    )
 
     def init_loop_state(
         solve_config: Puzzle.SolveConfig,
@@ -96,21 +99,17 @@ def _bi_astar_loop_builder(
     ) -> BiLoopState:
         """Initialize bidirectional search from start and goal states."""
 
-        def build_direction(direction_min_pop: int) -> EagerSearchResult:
+        def build_direction() -> EagerSearchResult:
             return EagerSearchResult.build(
                 statecls,
                 batch_size,
                 max_nodes,
                 action_size,
                 expansion_margin,
-                min_pop=direction_min_pop,
+                min_expand_states=min_expand_states,
             )
 
-        bi_result = build_bi_search_result(
-            build_direction,
-            min_pop,
-            min_pop if use_backward_heuristic else 1,
-        )
+        bi_result = build_bi_search_result(build_direction)
 
         heuristic_params_forward = heuristic.prepare_heuristic_parameters(solve_config, **kwargs)
         inverse_solveconfig = puzzle.hindsight_transform(solve_config, start)

@@ -6,9 +6,9 @@ import xtructure.numpy as xnp
 from puxle import Puzzle
 
 from helpers.jax_compile import compile_search_builder
-from JAxtar.annotate import KEY_DTYPE, MIN_BATCH_SIZE
+from JAxtar.annotate import KEY_DTYPE, MIN_EVAL_BATCH_SIZE
 from JAxtar.search_build_spec import DEFAULT_SEARCH_BUILD_SPEC, SearchBuildSpec
-from JAxtar.stars.common import resolve_min_pop, select_best_solved_idx
+from JAxtar.stars.common import resolve_min_expand_states, select_best_solved_idx
 from JAxtar.stars.search_base_deferred import (
     DeferredSearchResult,
     LoopStateWithStates,
@@ -35,12 +35,14 @@ def _qstar_loop_builder(
     action_size = puzzle.action_size
 
     dist_sign = -1.0 if pessimistic_update else 1.0
-    min_pop = resolve_min_pop(min(batch_size, MIN_BATCH_SIZE), expansion_margin)
+    min_expand_states = resolve_min_expand_states(
+        batch_size, action_size, puzzle.is_reversible, expansion_margin
+    )
 
     variable_q_batch_switcher = variable_batch_switcher_builder(
         q_fn.batched_q_value,
         max_batch_size=batch_size,
-        min_batch_size=MIN_BATCH_SIZE,
+        min_batch_size=MIN_EVAL_BATCH_SIZE,
         pad_value=jnp.inf,
     )
 
@@ -51,7 +53,7 @@ def _qstar_loop_builder(
             max_nodes,
             action_size,
             expansion_margin=expansion_margin,
-            min_pop=min_pop,
+            min_expand_states=min_expand_states,
             emit_workload_signature=emit_workload_signature,
             is_reversible=puzzle.is_reversible,
         )

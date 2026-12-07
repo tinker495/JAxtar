@@ -50,8 +50,15 @@ class EagerSearchResult(SearchResult):
     @staticmethod
     @partial(
         jax.jit,
-        static_argnums=(0, 1, 2, 3, 4),
-        static_argnames=("expansion_margin",),
+        static_argnums=(0, 1, 2, 3, 4, 5),
+        static_argnames=(
+            "statecls",
+            "batch_size",
+            "max_nodes",
+            "action_size",
+            "expansion_margin",
+            "min_expand_states",
+        ),
     )
     def build(
         statecls: Puzzle.State,
@@ -59,7 +66,7 @@ class EagerSearchResult(SearchResult):
         max_nodes: int,
         action_size: int,
         expansion_margin: float = jnp.inf,
-        min_pop: int = 1,
+        min_expand_states: int = 1,
         seed=42,
         emit_workload_signature: bool = False,
     ) -> "EagerSearchResult":
@@ -72,7 +79,7 @@ class EagerSearchResult(SearchResult):
             max_nodes,
             action_size,
             expansion_margin,
-            min_pop,
+            min_expand_states,
             seed,
             emit_workload_signature,
         )
@@ -156,7 +163,7 @@ class EagerSearchResult(SearchResult):
             min_key,
             min_val,
             expansion_margin=search_result.expansion_margin,
-            min_pop=search_result.min_pop,
+            min_expand_states=search_result.min_expand_states,
             fixed_batch_pop=search_result.fixed_batch_pop,
         )
 
