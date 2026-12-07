@@ -286,13 +286,11 @@ def _reconstruct_path_arrays(
 
 
 class Parent(Xtructurable):
-
     hashidx: Annotated[HashIdx, FieldDescriptor.scalar(dtype=HashIdx)]
     action: Annotated[jax.Array, FieldDescriptor.scalar(dtype=ACTION_DTYPE)]
 
 
 class Current(Xtructurable):
-
     hashidx: Annotated[HashIdx, FieldDescriptor.scalar(dtype=HashIdx)]
     cost: Annotated[jax.Array, FieldDescriptor.scalar(dtype=KEY_DTYPE)]
 
@@ -541,8 +539,7 @@ class SearchResult:
             drop_details = ""
             if first_drop_idx is not None:
                 drop_details = (
-                    f" | prev_cost={costs[first_drop_idx - 1]}"
-                    f" | next_cost={costs[first_drop_idx]}"
+                    f" | prev_cost={costs[first_drop_idx - 1]} | next_cost={costs[first_drop_idx]}"
                 )
             raise AssertionError(
                 "PATH_RECONSTRUCTION_DIAGNOSTIC | "

@@ -68,7 +68,7 @@ SEARCH_ALGORITHM_CATALOG: tuple[SearchAlgorithmEntry, ...] = (
         component_kind="heuristic",
         search_title="Bidirectional A* Search Configuration",
         eval_description=(
-            "Evaluate a heuristic-driven bidirectional A* search " "with optional parameter sweeps."
+            "Evaluate a heuristic-driven bidirectional A* search with optional parameter sweeps."
         ),
     ),
     SearchAlgorithmEntry(

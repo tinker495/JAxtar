@@ -1,4 +1,5 @@
 line-length = 100
+exclude = ["docs/source-app"]
 
 [lint]
 select = ["E", "F", "W", "TID251"]

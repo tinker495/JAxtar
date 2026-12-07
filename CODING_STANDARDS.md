@@ -10,10 +10,11 @@ Authoring and review criteria for `JAxtar`. Keep repository documentation in Eng
 
 ## Structural Review Criteria
 
-CI owns formatting and linting (`black`, `ruff`, `check_seam_leaks.py`, `check_types.py`); omit mechanical findings from code review. Review suggestions do not authorize changes to protected tests (`AGENTS.md`).
+CI owns formatting and linting (`ruff`, `ruff format`, `check_seam_leaks.py`, `check_types.py`); omit mechanical findings from code review. Review suggestions do not authorize changes to protected tests (`AGENTS.md`).
 
 - **Deep modules over shallow wrappers:** Flag duplicated concept ownership, shotgun surgery, delegation-only wrappers, and eroded stage boundaries. Prefer deleting code and narrowing interfaces over adding indirection.
 - **Eliminate speculative generality:** Flag single-implementation interfaces, unused configuration options, and standard-library reimplementations for deletion.
+- **Test invariants over config defaults:** Verify observable behavior and boundary validation (for example, rejecting invalid values) rather than echoing tunable configuration defaults (`Config().field == default`). Flag default-mirror assertions as redundant coupling that breaks when tuning defaults.
 - **Evidence-first ordering:** Present findings in severity order with concrete evidence, and re-review commits added after a reviewed SHA before merging.
 
 Use sanctioned public imports across packages and repositories. Run `.github/scripts/check_seam_leaks.py` for mechanical import violations.

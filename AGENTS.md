@@ -13,7 +13,8 @@ Before changing a call across repositories, including a helper built from existi
 public calls, identify the owner of the invariant and inspect its public API.
 Before brainstorming, planning, or changing training defaults, search policies, or
 CLI recipes, inspect recent open and closed PRs (`gh pr list --state all --search "<topic>"`)
-alongside `git log` so rejected experiment defaults are not reintroduced.
+alongside `git branch --list` and `git log` so rejected experiment defaults or local
+work-in-progress are not overlooked.
 Run `python .github/scripts/check_seam_leaks.py` in the affected checkout before
 benchmarking or submitting the change. Before sign-off, apply both the
 [intra-repository package boundary rules](CODING_STANDARDS.md#intra-repository-package-boundaries)
@@ -47,40 +48,12 @@ cycles.
 
 ## Test Ownership and Change Permissions
 
-Tests are executable product specifications owned by the user. Agents may read
-and run them. Creating, modifying, deleting, moving, or regenerating tests or
-acceptance assets requires explicit user authorization for the affected scope
-and expected behavior. A feature, bug fix, refactor, or request to make tests pass
-does not by itself grant that authorization.
-
-Every test must name its author, who must be the user rather than an agent, and
-include comments explaining in detail why the test was added.
-
-Protected assets include assertions, cases, parameters, expected values,
-fixtures, snapshots, golden data, reference results, independent validators and
-oracles, evaluation data, acceptance thresholds and tolerances, test collection,
-execution and exclusion settings, and CI validation steps. Internal unit tests,
-regression tests, and test enhancements receive the same protection.
-
-Agents may modify product implementations, propose test inputs and behavior
-with a basis for expected results, and create temporary reproduction code or
-observation logs outside formal test directories. Keep temporary validation
-code out of commits, CI, and formal tests. Passing temporary checks does not
-constitute user approval or satisfaction of acceptance criteria.
-
-Do not derive expected values from current implementation output, weaken
-assertions, widen tolerances, remove cases, add skip/xfail, change fixtures, or
-bypass validation to make tests pass. Do not detect test environments or specific
-inputs to hard-code answers or hide failures, violations, or omissions. Do not
-relax these protections for convenience.
-
-Investigate implementation defects first when tests fail. A failure alone does
-not prove a test is wrong; a test's existence alone does not prove the user
-approved it. If requirements conflict or expected behavior is uncertain, report
-the reproduction input, actual result, conflicting requirements, and the user's
-decision needed. Preserve the tests and pause only dependent changes. Do not
-preserve incorrect product behavior to satisfy a conflicting test. Implement
-new tests only after the user authorizes their scope and expected behavior.
+- **Ownership & authorization:** Tests are user-owned executable product specifications. Agents may read and run them, but creating, modifying, deleting, moving, or regenerating any test or acceptance asset requires explicit user authorization for the affected scope and expected behavior; a feature, bug fix, refactor, or "make tests pass" request does not grant it.
+- **Authorship & rationale:** Every test must name the user (never an agent) as its author and include comments explaining in detail why it was added.
+- **Protected assets:** All test code, assertions, cases, parameters, expected values, fixtures, snapshots, golden data, reference results, independent validators/oracles, evaluation data, acceptance thresholds/tolerances, test collection/execution/exclusion settings, and CI validation steps — including internal unit tests, regression tests, and test enhancements.
+- **Permitted:** Modify product implementations; propose test inputs, behavior, counterexamples, specification ambiguities, and the basis for expected results; keep temporary reproduction scripts and observation logs outside formal test directories, commits, and CI (passing them is not user approval or acceptance).
+- **Prohibited:** Derive expected values or snapshots from current implementation output; weaken assertions, widen tolerances, drop cases, add `skip`/`xfail`, edit fixtures, or bypass validation to pass; detect test environments/inputs to hard-code answers or hide failures/violations/omissions; relax these protections for convenience.
+- **Conflicts & reporting:** Investigate implementation defects first — failure alone does not prove a test wrong, and a test's existence alone does not prove user approval. On conflicting requirements or uncertain behavior, preserve tests, do not preserve incorrect product behavior, report reproduction input, actual result, conflict, and decision needed, and pause only dependent changes. Implement new tests only for user-authorized scope and behavior, and report tests actually run, unverified scope, remaining failures, and decisions needed.
 
 ## Public CLI changes
 
