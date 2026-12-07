@@ -34,6 +34,7 @@ Key conventions and contracts:
 -   **Multi-device intervals**: `-ui, --update-interval` and `-fui, --force-update-interval` are specified in single-device-equivalent outer iterations and divided by active device count automatically.
 -   **Hindsight targets**: `-her, --using-hindsight-target` requires a random-goal (`*-random`) puzzle variant.
 -   **Model specification**: `-bp, --blueprint` (with repeatable `-bo, --blueprint-override`) starts fresh `float32` training; `--checkpoint` warm-starts weights with a fresh optimizer/LR and is mutually exclusive with `-bp`/`-bo`. See [Model Blueprints](./blueprint.md) for schema and omitted-goal rules.
+-   **Logging identifiers**: `--logger-project` overrides the logger project/experiment name (W&B project, Aim experiment) and local `runs/` directory prefix (default: `<puzzle>-dist-q-train`); `-rn, --run-name` sets the W&B/Aim run display name and appends to the local `runs/` folder prefix.
 
 ## Training-Time Evaluation & Logging
 

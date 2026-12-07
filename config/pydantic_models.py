@@ -1,6 +1,7 @@
+import unicodedata
 from typing import Any, Callable, ClassVar, Dict, List, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from heuristic import EmptyHeuristic
 from qfunction import EmptyQFunction
@@ -243,6 +244,20 @@ class DistTrainOptions(BaseModel):
     logger: str = Field(
         "aim", description="Logger to use. Can be 'aim', 'tensorboard', 'wandb', or 'none'."
     )
+    logger_project: Optional[str] = Field(
+        None,
+        description=(
+            "Optional logger project/experiment name and local runs/ directory prefix "
+            "(defaults to '<puzzle>-<logger_suffix>')."
+        ),
+    )
+    run_name: Optional[str] = Field(
+        None,
+        description=(
+            "Optional display name for the training run (used by W&B/Aim and appended to "
+            "the local runs/ directory prefix)."
+        ),
+    )
     loss: str = Field(
         "mse",
         description=(
@@ -279,6 +294,26 @@ class DistTrainOptions(BaseModel):
             "'beam', 'qstar', 'qbeam'). If not provided, a sensible default is chosen per command."
         ),
     )
+
+    @field_validator("logger_project", "run_name")
+    @classmethod
+    def _validate_logger_label(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("must be a non-empty string.")
+        if (
+            stripped == "."
+            or "/" in stripped
+            or "\\" in stripped
+            or ".." in stripped
+            or any(unicodedata.category(ch) == "Cc" for ch in stripped)
+        ):
+            raise ValueError(
+                f"invalid logger identifier {value!r}: must not be '.', or contain path separators, '..', or control characters."
+            )
+        return stripped
 
     @model_validator(mode="after")
     def _validate_schedule_options(self) -> "DistTrainOptions":
