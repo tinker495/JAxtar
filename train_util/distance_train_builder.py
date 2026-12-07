@@ -61,16 +61,41 @@ def distance_train_builder(
     loss_type: str = "mse",
     loss_args: dict[str, Any] | None = None,
     replay_ratio: int = 1,
+    consistency_loss_weight: float = 0.0,
 ):
     """Build a train step. Single-device calls consume the supplied training state."""
+    if not math.isfinite(consistency_loss_weight) or consistency_loss_weight < 0.0:
+        raise ValueError(
+            "consistency_loss_weight must be finite and non-negative, got "
+            f"{consistency_loss_weight!r}."
+        )
+    use_consistency = consistency_loss_weight > 0.0
+    if use_consistency and minibatch_size % 2 != 0:
+        raise ValueError(
+            f"consistency_loss_weight > 0 requires an even minibatch_size, got {minibatch_size}."
+        )
+    has_valid_action_mask = use_consistency and ("action" in target_keys)
+    effective_target_keys = target_keys
+    if use_consistency:
+        effective_target_keys = target_keys + ("edge_cost", "edge_is_prev")
+        if has_valid_action_mask:
+            effective_target_keys = effective_target_keys + ("valid_action_mask",)
+
     train_loss = build_distance_train_loss(
-        model, preproc_fn, loss_type, loss_args, n_devices=n_devices
+        model,
+        preproc_fn,
+        loss_type,
+        loss_args,
+        n_devices=n_devices,
+        consistency_loss_weight=float(consistency_loss_weight),
+        num_base_targets=len(target_keys),
+        has_valid_action_mask=has_valid_action_mask,
     )
 
     def train(key: chex.PRNGKey, dataset: dict[str, chex.Array], state: TrainStateExtended):
         solve_configs = dataset["solve_config"]
         states = dataset["state"]
-        targets = tuple(dataset[name] for name in target_keys)
+        targets = tuple(dataset[name] for name in effective_target_keys)
         data_size = targets[0].shape[0]
         batch_size = math.ceil(data_size / minibatch_size)
 
@@ -135,6 +160,7 @@ def distance_train_builder(
                 batch_size=batch_size,
                 minibatch_size=minibatch_size,
                 key=key_replay,
+                paired_edges=use_consistency,
             )
 
             (state, _), (losses, log_infos, metrics) = jax.lax.scan(
