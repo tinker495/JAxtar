@@ -224,8 +224,7 @@ def _check_init_exports_parity(root: Path, init_path: Path) -> list[str]:
             missing = sorted(all_set - exports_keys)
             extra = sorted(exports_keys - all_set)
             return [
-                f"{rel} `_EXPORTS` keys drifted from `__all__` "
-                f"(missing={missing}, extra={extra})."
+                f"{rel} `_EXPORTS` keys drifted from `__all__` (missing={missing}, extra={extra})."
             ]
     return []
 
@@ -377,8 +376,7 @@ def check_runtime_imports_and_cli(root: Path) -> list[str]:
                     getattr(mod, export_name)
                 except Exception as exc:
                     errors.append(
-                        f"Failed to resolve `{mod_name}.{export_name}`: "
-                        f"{type(exc).__name__}: {exc}"
+                        f"Failed to resolve `{mod_name}.{export_name}`: {type(exc).__name__}: {exc}"
                     )
 
         for py_path in source_files:
