@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 import jax
 import jax.numpy as jnp
@@ -136,14 +137,17 @@ w1, w2 = float(state_1.params["w"]), float(state_2.params["w"])
 assert abs(w1 - w2) < 1e-6, f"w mismatch: 1-dev={w1} vs 2-dev={w2}"
 assert abs(float(loss_1) - float(loss_2)) < 1e-6, f"loss mismatch: {loss_1} vs {loss_2}"
 """
+    repo_root = Path(__file__).resolve().parents[1]
+    pythonpath = os.environ.get("PYTHONPATH")
     env = {
         **os.environ,
         "JAX_PLATFORMS": "cpu",
         "XLA_FLAGS": "--xla_force_host_platform_device_count=2",
+        "PYTHONPATH": (f"{repo_root}{os.pathsep}{pythonpath}" if pythonpath else str(repo_root)),
     }
     proc = subprocess.run(
         [sys.executable, "-c", script],
-        cwd=os.path.abspath("JAxtar"),
+        cwd=repo_root,
         env=env,
         capture_output=True,
         text=True,
