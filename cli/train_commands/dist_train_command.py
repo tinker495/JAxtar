@@ -34,6 +34,7 @@ from train_util.train_logs import (
     TrainLogInfo,
 )
 from train_util.train_state import hard_update_target, soft_update_target
+from train_util.util import resolve_backup_temperature
 
 from ..config_utils import enrich_config
 from .train_session import (
@@ -308,7 +309,12 @@ def _run_distance_training(
 
     print("warming up dataset + train function")
     dataset_key, train_key = jax.random.split(jax.random.PRNGKey(0))
-    compile_with_example(train_fn, train_key, get_datasets(state, dataset_key, 0), state)
+    compile_with_example(
+        train_fn,
+        train_key,
+        get_datasets(state, dataset_key, 0, backup_temperature=train_options.backup_temperature),
+        state,
+    )
 
     eval_interval = (
         max(1, steps // train_options.eval_count) if train_options.eval_count > 0 else steps
@@ -345,7 +351,14 @@ def _run_distance_training(
 
     for i in pbar:
         key, subkey = jax.random.split(key)
-        dataset = get_datasets(state, subkey, i)
+        step_backup_temp = resolve_backup_temperature(
+            step=i,
+            total_steps=steps,
+            start_temperature=train_options.backup_temperature,
+            end_temperature=train_options.backup_temperature_end,
+            warmup_steps=diffusion_warmup_steps,
+        )
+        dataset = get_datasets(state, subkey, i, backup_temperature=step_backup_temp)
         target = dataset["distance"]
         state, loss, log_infos, diagnostics = train_fn(key, dataset, state)
         del dataset
@@ -368,6 +381,8 @@ def _run_distance_training(
         step_scalars.update({name: float(value) for name, value in diagnostic_scalars.items()})
         step_scalars.update({name: float(value) for name, value in scalars.items()})
         step_scalars["Diagnostics/lr"] = float(lr)
+        if train_options.backup_temperature > 0.0:
+            step_scalars["Metrics/backup_temperature"] = step_backup_temp
 
         discription_logs: dict[str, np.ndarray | float] = {"lr": lr}
         if include_loss_in_progress:

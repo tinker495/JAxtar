@@ -21,7 +21,7 @@ from train_util.trajectory_dataset_adapter import (
     create_hindsight_target_triangular_shuffled_path,
     create_target_shuffled_path,
 )
-from train_util.util import boltzmann_action_selection
+from train_util.util import boltzmann_action_selection, boltzmann_min_backup
 
 
 def _get_datasets_with_policy(
@@ -39,6 +39,7 @@ def _get_datasets_with_policy(
     temperature: float = 1.0 / 3.0,
     use_double_dqn: bool = False,
     diffusion_cap_slack: float = 0.2,
+    backup_temperature: jax.typing.ArrayLike = 0.0,
 ):
     solve_configs = shuffled_path["solve_configs"]
     states = shuffled_path["states"]
@@ -116,24 +117,20 @@ def _get_datasets_with_policy(
             target_q_params, preproc_neighbors, training=False, rngs={"params": target_key}
         )  # [minibatch_size, action_shape]
         q = jnp.nan_to_num(q, posinf=1e6, neginf=-1e6)
-        # Invalidate actions that are not reachable from the next state.
-        valid_neighbor_cost = jnp.where(neighbor_valid_mask, neighbor_cost, jnp.inf)
-
-        # Modified for Q(s,a) = c(s,a) + min_a'(Q(s',a'))
-        q_next = jnp.where(neighbor_valid_mask, q, jnp.inf)
-
+        selection_q = None
         if use_double_dqn:
             q_online = q_model.apply(
                 q_params, preproc_neighbors, training=False, rngs={"params": online_key}
             )
-            q_online = jnp.nan_to_num(q_online, posinf=1e6, neginf=-1e6)
-            q_online = jnp.where(jnp.isfinite(valid_neighbor_cost), q_online, jnp.inf)
-            best_actions = jnp.argmin(q_online, axis=1)
-            min_next_q = jnp.take_along_axis(q_next, best_actions[:, jnp.newaxis], axis=1).squeeze(
-                1
-            )
-        else:
-            min_next_q = jnp.min(q_next, axis=1)
+            selection_q = jnp.nan_to_num(q_online, posinf=1e6, neginf=-1e6)
+
+        min_next_q = boltzmann_min_backup(
+            q,
+            neighbor_valid_mask,
+            backup_temperature,
+            axis=1,
+            selection_values=selection_q,
+        )
 
         # Ensure non-negative future cost
         min_next_q = jnp.maximum(min_next_q, 0.0)

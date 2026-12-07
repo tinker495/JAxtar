@@ -268,7 +268,32 @@ def wrap_dataset_runner(
             eval_params["batch_stats"] = state.batch_stats
         return target_params, eval_params
 
-    def build_runner(dataset_extractor: Callable):
+    def build_default_runner():
+        @jax.jit
+        def runner(
+            target_params: Any,
+            params: Any,
+            key: chex.PRNGKey,
+            backup_temperature: jax.Array,
+        ):
+            def scan_fn(scan_key, _):
+                scan_key, subkey = jax.random.split(scan_key)
+                paths = jited_create_shuffled_path(subkey)
+                return scan_key, paths
+
+            key_inner, paths = jax.lax.scan(scan_fn, key, None, length=steps)
+            paths = flatten_scanned_paths(paths, dataset_size)
+            return base_get_datasets(
+                target_params,
+                params,
+                paths,
+                key_inner,
+                backup_temperature=backup_temperature,
+            )
+
+        return runner
+
+    def build_diffusion_runner():
         @jax.jit
         def runner(target_params: Any, params: Any, key: chex.PRNGKey):
             def scan_fn(scan_key, _):
@@ -278,30 +303,53 @@ def wrap_dataset_runner(
 
             key_inner, paths = jax.lax.scan(scan_fn, key, None, length=steps)
             paths = flatten_scanned_paths(paths, dataset_size)
-            flatten_dataset = dataset_extractor(target_params, params, paths, key_inner)
-            return flatten_dataset
+            return diffusion_get_datasets(target_params, params, paths, key_inner)
 
         return runner
 
-    default_runner = build_runner(base_get_datasets)
-    diffusion_runner = build_runner(diffusion_get_datasets)
+    default_runner = build_default_runner()
+    diffusion_runner = build_diffusion_runner()
 
     if n_devices > 1:
-        pmap_default_runner = jax.pmap(default_runner, in_axes=(None, None, 0))
+        pmap_default_runner = jax.pmap(default_runner, in_axes=(None, None, 0, None))
         pmap_diffusion_runner = jax.pmap(diffusion_runner, in_axes=(None, None, 0))
 
-        def get_datasets(state: TrainStateExtended, key: chex.PRNGKey, step: int):
+        def get_datasets(
+            state: TrainStateExtended,
+            key: chex.PRNGKey,
+            step: int,
+            *,
+            backup_temperature: float = 0.0,
+        ):
             target_params, eval_params = _extract_params_from_state(state)
             keys = jax.random.split(key, n_devices)
-            runner = pmap_diffusion_runner if should_use_diffusion_fn(step) else pmap_default_runner
-            return runner(target_params, eval_params, keys)
+            if should_use_diffusion_fn(step):
+                return pmap_diffusion_runner(target_params, eval_params, keys)
+            return pmap_default_runner(
+                target_params,
+                eval_params,
+                keys,
+                jnp.asarray(backup_temperature, dtype=jnp.float32),
+            )
 
         return get_datasets
 
-    def single_device_get_datasets(state: TrainStateExtended, key: chex.PRNGKey, step: int):
+    def single_device_get_datasets(
+        state: TrainStateExtended,
+        key: chex.PRNGKey,
+        step: int,
+        *,
+        backup_temperature: float = 0.0,
+    ):
         target_params, eval_params = _extract_params_from_state(state)
-        runner = diffusion_runner if should_use_diffusion_fn(step) else default_runner
-        return runner(target_params, eval_params, key)
+        if should_use_diffusion_fn(step):
+            return diffusion_runner(target_params, eval_params, key)
+        return default_runner(
+            target_params,
+            eval_params,
+            key,
+            jnp.asarray(backup_temperature, dtype=jnp.float32),
+        )
 
     return single_device_get_datasets
 
