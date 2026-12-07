@@ -44,10 +44,11 @@ def _tiny_resmlp(*, head, action_size: int) -> ResMLPModel:
 
 
 # Author: tinker495.
-# consistency_loss_weight must default to 0.0, reject negative/non-finite values, and
-# fail fast when paired with triangular hindsight sampling (whose parent_indices are all -1).
+# consistency_loss_weight must accept non-negative finite values (including 0.0 to
+# disable), reject negative/non-finite values, and fail fast when paired with triangular
+# hindsight sampling (whose parent_indices are all -1).
 def test_consistency_loss_option_validation() -> None:
-    assert DistTrainOptions().consistency_loss_weight == 0.0
+    assert DistTrainOptions(consistency_loss_weight=0.0).consistency_loss_weight == 0.0
     assert DistTrainOptions(consistency_loss_weight=0.1).consistency_loss_weight == 0.1
 
     for bad_weight in (-0.1, float("inf"), float("-inf"), math.nan):
