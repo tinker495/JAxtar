@@ -33,3 +33,9 @@ repos:
         language: python
         pass_filenames: false
         files: \.py$
+      - id: check-skills
+        name: Check .agents/skills frontmatter, links, and code fences
+        entry: python .github/scripts/check_skills.py
+        language: python
+        pass_filenames: false
+        files: ^\.agents/skills/.*\.md$

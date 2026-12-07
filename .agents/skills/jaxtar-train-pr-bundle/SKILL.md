@@ -1,0 +1,67 @@
+---
+name: jaxtar-train-pr-bundle
+description: Bundle JAxtar training PRs or branches into one experimental Draft PR with a preset-first W&B training command matrix.
+disable-model-invocation: true
+---
+
+# Bundle Training PRs into an Experimental Draft PR
+
+Combine multiple JAxtar training PRs or branches onto a single non-mergeable `[DO NOT MERGE]` Draft PR branch so a GPU/TPU run can check out one revision and execute a unified W&B training matrix. Follow `JAxtar/AGENTS.md` (keep tracked repos clean, preserve protected tests, write GitHub PR bodies in Korean) and `JAxtar/CODING_STANDARDS.md` (package boundaries and cross-repository ownership).
+
+- **Reference:** Read [`references/matrix-and-template.md`](references/matrix-and-template.md) for cohort inclusion criteria (§1), conflict classification (§2), preset-first compact-blueprint matrix and naming rules (§3), and the Korean Draft PR body template (§4).
+
+## 1. Scope Cohort and Confirm Plan
+
+1. **Sync remotes and list candidates:** run `git fetch origin` inside `JAxtar/`, record the exact `origin/main` SHA, and inspect open PRs (`gh pr list --state open --limit 30 --json number,title,isDraft,headRefName,baseRefName,headRefOid,files`) plus any user-supplied local or remote branches.
+2. **Filter cohort and pick mode (`create` vs `refresh`):** apply the inclusion/exclusion rules in [`references/matrix-and-template.md`](references/matrix-and-template.md) §1 (use the exact user-specified set when provided; detect refresh mode when an open bundle Draft PR already exists for the target branch/topic).
+3. **Inspect diffs and PR descriptions** (`gh pr view <num>` / `git diff origin/main...<ref>`) to extract added CLI flags, opt-in vs always-on behavior, boundary-validator incompatibilities, and affected tracks (`heuristic`, `qfunction`, or both).
+4. **Confirm before mutating branches or GitHub:** unless the user already supplied a fixed list of PRs/branches, present the proposed cohort (refs, pinned HEAD SHAs, mode, merge order, exclusions) and wait for approval.
+
+**Done when:** `origin/main` SHA, every target PR/branch ref and pinned HEAD SHA, mode (`create` or `refresh`), and merge order are confirmed.
+
+## 2. Synthesize or Refresh Integration Branch in an Isolated Worktree
+
+1. **Create an isolated worktree off `origin/main`** under Git-excluded local storage (e.g., workspace `runs/train-pr-bundle-wt-<slug>`) so tracked `JAxtar/` stays untouched; in refresh mode, reset cleanly from latest `origin/main` so dropped PRs leave zero residue:
+   ```bash
+   git -C JAxtar worktree add -B "exp/train-pr-bundle-<slug>" "<tmp_worktree_dir>" origin/main
+   ```
+2. **Merge each pinned SHA sequentially** with `git merge --no-ff --no-edit <head_sha>` so `git log --first-parent` records each bundled PR cleanly.
+3. **Handle conflicts per [`references/matrix-and-template.md`](references/matrix-and-template.md) §2:** resolve and log trivial additive conflicts while keeping every PR's logic intact; pause and ask the user on any semantic conflict.
+4. Keep the bundle branch strictly code-only; store temporary worktrees, logs, and PR body files outside the commit history.
+
+**Done when:** Every confirmed PR/branch SHA is merged onto `origin/main` with zero conflict markers and all conflict resolutions are recorded.
+
+## 3. Build the Preset-First, Compact-Blueprint Shell Matrix
+
+Inspect `config/train_presets.py` and `neural_util/blueprints/` **inside `<tmp_worktree_dir>`** (capturing any presets or blueprints added by bundled PRs), then draft the copy-pasteable `uv run distance_train ...` command list and arm summary table strictly following [`references/matrix-and-template.md`](references/matrix-and-template.md) §3 (preset-first `-pre`, smallest representative blueprint `-bp`, unified `--logger wandb --logger-project <project> --run-name <arm>`, balanced arm density, and explicit notes for always-on PRs and skipped incompatible pairs).
+
+**Done when:** Every bundled PR is accounted for (by an explicit arm or global-invariant note), every arm has a unique path-safe `--run-name` under one shared `--logger-project`, and the full command list is drafted for Step 4 validation.
+
+## 4. Run Fast CPU Pre-Publish Gates
+
+Execute all gates with `cwd=<tmp_worktree_dir>` using workspace `<root>/.venv` and `PYTHONPATH=.` so editable `.venv` entrypoints (`distance_train` resolves via `JAxtar/entrypoints.py` back to tracked `JAxtar/`) cannot shadow the worktree:
+
+1. **Seam, lint, and type gates:**
+   ```bash
+   (cd "<tmp_worktree_dir>" && "<root>/.venv/bin/python" .github/scripts/check_seam_leaks.py)
+   (cd "<tmp_worktree_dir>" && "<root>/.venv/bin/ruff" check .)
+   (cd "<tmp_worktree_dir>" && "<root>/.venv/bin/python" .github/scripts/check_types.py --base origin/main)
+   ```
+2. **Bundled test suite:** run `(cd "<tmp_worktree_dir>" && timeout 180 env JAX_PLATFORMS=cpu PYTHONPATH=. "<root>/.venv/bin/pytest" tests)` while leaving protected tests untouched.
+3. **Matrix CLI & 1-step CPU smoke:** validate every command drafted in Step 3 against the merged `cli/options.py` via `cli.train_commands.distance_train` (`timeout 180 env JAX_PLATFORMS=cpu PYTHONPATH=. "<root>/.venv/bin/python" -c "from cli.train_commands import distance_train; distance_train()"`) with CPU smoke overrides (`-s 1 -db 64 -dmb 64 -tmb 32 -ec 0 --accuracy-eval-count 0 --logger none`) on representative single-PR and combined arms so typos, validator rejections, or hung SDK teardowns fail fast before publication. Keep validation runs on `--logger none` (avoid initializing Aim inside self-deleting temporary directories).
+4. Fix merge-integration or matrix mistakes directly; if a failure comes from a genuine defect inside an upstream PR, report it to the user and decide whether to exclude that PR before publishing.
+
+**Done when:** Seam guard, lint, type-diff, pytest, and matrix CLI validation pass on the exact commit and commands to be published.
+
+## 5. Push and Publish (or Refresh) the Korean Draft PR
+
+1. **Push the integration branch:**
+   - Create mode: `git -C "<tmp_worktree_dir>" push -u origin "exp/train-pr-bundle-<slug>"`
+   - Refresh mode: confirm the target branch is strictly an `exp/train-pr-bundle-*` branch owned by the open Draft PR, then run `git -C "<tmp_worktree_dir>" push --force-with-lease origin "exp/train-pr-bundle-<slug>"`.
+2. **Render the Korean Draft PR body** using [`references/matrix-and-template.md`](references/matrix-and-template.md) §4 into a temporary file under `$HOME` (compatible with snap `gh`), omitting all local `runs/` and `/home/` paths.
+3. **Create or update the Draft PR** (keep Draft; never mark Ready for Review):
+   - Create mode: `gh pr create --repo tinker495/JAxtar --draft --base main --head "exp/train-pr-bundle-<slug>" --title "[DO NOT MERGE] exp(train): <short Korean summary>" --body-file "<body_file>"`
+   - Refresh mode: `gh pr edit <pr_num> --repo tinker495/JAxtar --body-file "<body_file>"` (confirm `isDraft == true`).
+4. **Clean up local temporaries:** remove `<tmp_worktree_dir>` (`git -C JAxtar worktree remove --force "<tmp_worktree_dir>"`), delete `<body_file>`, and verify `git -C JAxtar status --short` is empty.
+
+**Done when:** The `[DO NOT MERGE]` Draft PR is published or refreshed with pinned SHAs, conflict notes, CPU gate results, and the verified W&B shell matrix, the Draft PR URL is reported to the user, and tracked repos are clean.

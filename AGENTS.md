@@ -61,6 +61,12 @@ Prefer existing commands for feature verification. Add a top-level command, comm
 group, or standalone CLI entry point only when the user explicitly requests or
 approves that interface.
 
+When running CLI commands inside an isolated `git worktree` or overlay under a
+shared editable `.venv`, avoid `.venv/bin/<cmd>`: `JAxtar/entrypoints.py` prepends
+the editable package checkout root to `sys.path[0]` and shadows the worktree. Invoke
+`PYTHONPATH=. <root>/.venv/bin/python -c "from cli.<module> import <fn>; <fn>()"`
+from the worktree directory instead.
+
 ## Repository Independence and Validation
 
 This repository owns its dependency updates and CI configuration. Git dependencies

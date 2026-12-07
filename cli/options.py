@@ -490,6 +490,21 @@ class TrainArgs:
         tyro.conf.DisallowNone,
         tyro.conf.arg(help="Logger to use."),
     ] = None
+    logger_project: Annotated[
+        str | None,
+        tyro.conf.DisallowNone,
+        tyro.conf.arg(
+            help="Override logger project/experiment name and local runs/ directory prefix."
+        ),
+    ] = None
+    run_name: Annotated[
+        str | None,
+        tyro.conf.DisallowNone,
+        tyro.conf.arg(
+            aliases=["-rn"],
+            help="Optional display name for the training run (W&B/Aim run name and local runs/ folder label).",
+        ),
+    ] = None
     preset: Annotated[
         str,
         tyro.conf.arg(aliases=["-pre"], help="Training configuration preset."),
