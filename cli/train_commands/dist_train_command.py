@@ -272,6 +272,7 @@ def _run_distance_training(
         "label": train_options.label,
         "diffusion_warmup_steps": diffusion_warmup_steps,
         "non_backtracking_steps": train_options.sampling_non_backtracking_steps,
+        "diffusion_cap_slack": train_options.diffusion_cap_slack,
     }
     if dataset_extra_kwargs:
         dataset_kwargs.update(dataset_extra_kwargs)
