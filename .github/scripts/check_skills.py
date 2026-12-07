@@ -8,9 +8,43 @@ import re
 from pathlib import Path
 
 FENCE_RE = re.compile(r"^[ ]{0,3}(`{3,}|~{3,})(.*)$")
-INLINE_CODE_RE = re.compile(r"`+[^`]*`+")
 LINK_RE = re.compile(r"(?<!!)\[[^\]]+\]\(([^)]+)\)")
 SKIP_SCHEMES = ("http://", "https://", "mailto:", "file://", "conversation://", "sidecar://")
+
+
+def _scrub_inline_code(line: str) -> str:
+    """Replace matched backtick code spans with placeholder text without stripping link labels."""
+    out: list[str] = []
+    i = 0
+    n = len(line)
+    while i < n:
+        if line[i] != "`":
+            out.append(line[i])
+            i += 1
+            continue
+        j = i
+        while j < n and line[j] == "`":
+            j += 1
+        ticks = line[i:j]
+        search = j
+        close_pos = -1
+        while search < n:
+            pos = line.find(ticks, search)
+            if pos == -1:
+                break
+            before_ok = pos == j or line[pos - 1] != "`"
+            after_ok = pos + len(ticks) == n or line[pos + len(ticks)] != "`"
+            if before_ok and after_ok:
+                close_pos = pos
+                break
+            search = pos + 1
+        if close_pos == -1:
+            out.append(ticks)
+            i = j
+        else:
+            out.append("code")
+            i = close_pos + len(ticks)
+    return "".join(out)
 
 
 def _strip_quotes(raw: str) -> str:
@@ -98,8 +132,8 @@ def _check_markdown_body(md_path: Path, repo_root: Path, lines: list[str]) -> tu
 
         # Replace inline code with placeholder text so code-styled link labels like
         # [`references/doc.md`](references/doc.md) remain valid links while literal
-        # `[x](y)` examples inside backticks are ignored.
-        scrubbed = INLINE_CODE_RE.sub("code", line)
+        # `[x](y)` examples inside single- or multi-backtick spans are ignored.
+        scrubbed = _scrub_inline_code(line)
         for link_match in LINK_RE.finditer(scrubbed):
             raw_target = link_match.group(1).strip()
             if not raw_target or raw_target.startswith("#"):

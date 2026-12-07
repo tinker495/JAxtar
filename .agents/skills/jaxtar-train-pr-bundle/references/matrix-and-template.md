@@ -34,7 +34,7 @@ Always inspect the merged worktree's `config/train_presets.py` and `neural_util/
    - `heuristic`: `-pre diffusion_distance_warmup_davi`
    - `qfunction`: `-pre diffusion_distance_warmup_qlearning`
 2. Override `-pre` only when a bundled PR specifically tests another preset (e.g., pure `davi`, `qlearning`, `diffusion_distance`) or introduces a new preset in `config/train_presets.py`.
-3. Never repeat options already set by the chosen preset (`-s`, `-db`, `-dmb`, `-ui`, `--label`, `--warmup-ratio`); pass only the experimental delta flags.
+3. Omit options whose values already match the chosen preset (`-s`, `-db`, `-dmb`, `-ui`, `--label`, `--warmup-ratio`); pass only flags that introduce or override a different value (for example, an explicit `--warmup-ratio 0.2` arm when ablating warmup ratio).
 
 ### Puzzle (`-p`) and Compact Blueprint (`-bp`) Selection
 1. Default puzzle is `rubikscube`. Add an extra puzzle track only when a bundled PR targets a puzzle property absent in `rubikscube` (for example, directed/dead-end transitions such as `sokoban`, or random-goal `-her` variants `*-random`).

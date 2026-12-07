@@ -110,9 +110,15 @@ class BaseLogger(ABC):
     def _create_log_dir(self, log_dir_base: str, run_name: str | None = None) -> str:
         timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         prefix = f"{log_dir_base}_{run_name}" if run_name is not None else log_dir_base
-        log_dir = os.path.join("runs", f"{prefix}_{timestamp}")
-        os.makedirs(log_dir, exist_ok=True)
-        return log_dir
+        base_dir = os.path.join("runs", f"{prefix}_{timestamp}")
+        for attempt in range(1000):
+            candidate = base_dir if attempt == 0 else f"{base_dir}_{attempt}"
+            try:
+                os.makedirs(candidate, exist_ok=False)
+                return candidate
+            except FileExistsError:
+                continue
+        raise RuntimeError(f"Could not create unique log directory for prefix {base_dir!r}")
 
     def _log_hyperparameters(self):
         config_str = "\n".join([f"{key}: {value}" for key, value in self.config.items()])
