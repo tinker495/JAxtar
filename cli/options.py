@@ -395,7 +395,7 @@ class TrainArgs:
         tyro.conf.arg(
             help=(
                 "Additive noise slack on the diffusion upper-bound cap for TD targets "
-                "(min(td_target, diffusion + slack)); default 0.0."
+                "(min(td_target, diffusion + slack)); default 0.2."
             )
         ),
     ] = None

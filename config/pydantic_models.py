@@ -197,12 +197,12 @@ class DistTrainOptions(BaseModel):
         description="Fraction of training steps using diffusion targets when label='warmup_td'.",
     )
     diffusion_cap_slack: float = Field(
-        0.0,
+        0.2,
         ge=0.0,
         allow_inf_nan=False,
         description=(
             "Additive noise slack added to the diffusion upper-bound cap on TD targets "
-            "(min(td_target, diffusion + slack)). Default 0.0 matches exact diffusion capping."
+            "(min(td_target, diffusion + slack)). Default 0.2."
         ),
     )
     debug: bool = False

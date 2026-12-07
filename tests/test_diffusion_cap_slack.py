@@ -52,10 +52,11 @@ def _dummy_state() -> TrainStateExtended:
 
 
 # Author: tinker495.
-# diffusion_cap_slack must default to 0.0 for backward compatibility and reject negative
-# or non-finite values at the configuration boundary so invalid caps fail fast.
+# diffusion_cap_slack must accept non-negative finite values (including 0.0 to disable
+# slack) and reject negative or non-finite values at the configuration boundary so
+# invalid caps fail fast.
 def test_diffusion_cap_slack_option_validation() -> None:
-    assert DistTrainOptions().diffusion_cap_slack == 0.0
+    assert DistTrainOptions(diffusion_cap_slack=0.0).diffusion_cap_slack == 0.0
     assert DistTrainOptions(diffusion_cap_slack=0.5).diffusion_cap_slack == 0.5
 
     for bad_value in (-0.1, float("inf"), float("-inf"), math.nan):

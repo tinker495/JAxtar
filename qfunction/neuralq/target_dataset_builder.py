@@ -38,7 +38,7 @@ def _get_datasets_with_policy(
     k_max: int,
     temperature: float = 1.0 / 3.0,
     use_double_dqn: bool = False,
-    diffusion_cap_slack: float = 0.0,
+    diffusion_cap_slack: float = 0.2,
 ):
     solve_configs = shuffled_path["solve_configs"]
     states = shuffled_path["states"]
@@ -318,7 +318,7 @@ def get_qfunction_dataset_builder(
     label: str = "td",
     diffusion_warmup_steps: int = 0,
     non_backtracking_steps: int = 3,
-    diffusion_cap_slack: float = 0.0,
+    diffusion_cap_slack: float = 0.2,
 ):
     if label not in ("td", "diffusion", "warmup_td"):
         raise ValueError(f"Unknown training label: {label!r}")
