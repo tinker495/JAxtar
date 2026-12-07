@@ -85,7 +85,7 @@ Comma-separated sweep syntax is supported on `--batch-size`, `--cost-weight`, an
 
 Neural inference is enabled by default on `benchmark`. Specify a registered pretrained alias or a local checkpoint path:
 
-- `--model` (`str`): Registered pretrained model alias (e.g. `default`, `4M`, `hlg`, `conv`) or local checkpoint path (`.pkl`). When omitted, uses the benchmark's default alias (e.g. `conv` for `slide15-deepcubea` heuristic, `default` otherwise).
+- `--model` (`str`): Registered pretrained model alias (e.g. `default`, `4M`, `hlg`, `conv`), `hf://` URI, or local checkpoint path (`.safetensors`/`.pkl`). When omitted, uses the benchmark's default alias (e.g. `conv` for `slide15-deepcubea` heuristic, `default` otherwise).
 - `-q, --use-quantize` (`flag`): Enable AQT quantized neural inference (defaults to `int8`).
 - `--quant-type` (`Choice`): AQT quantization configuration (`int8`, `int4`, `int4_w8a`, `int8_w_only`).
 - `--output-dir` (`Path`): Directory for the 5-file Eval Unit (defaults to `runs/<puzzle>_<algo>_<timestamp>`).

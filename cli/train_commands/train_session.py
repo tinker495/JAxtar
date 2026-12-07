@@ -233,10 +233,10 @@ def finalize_training(
 ) -> None:
     """Save final checkpoint, run closing eval in ``evaluation/final/``, and close logger."""
     ctx.search_model.params = state.get_full_eval_params()
-    backup_path = os.path.join(logger.log_dir, f"{save_prefix}_final.pkl")
+    backup_path = os.path.join(logger.log_dir, f"{save_prefix}_final.safetensors")
     ctx.search_model.save_model(path=backup_path)
     print(f"Saved final checkpoint to: {backup_path}")
-    logger.log_artifact(backup_path, f"{save_prefix}_final", "model")
+    logger.log_artifact(backup_path, f"{save_prefix}_final.safetensors", "model")
 
     ran_final_search_eval = ctx.train_options.eval_count > 0 and eval_options.num_eval != 0
     if ran_final_search_eval:

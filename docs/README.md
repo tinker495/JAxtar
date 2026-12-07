@@ -28,6 +28,7 @@ These commands are used to train neural network models for heuristic search.
 -   [**`distance_train heuristic`**](./heuristic_train.md): Trains a neural network to act as a heuristic function by predicting the distance to the goal.
 -   [**`distance_train qfunction`**](./qfunction_train.md): Trains a neural network to serve as a Q-function for estimating action costs.
 -   [**Model Blueprints**](./blueprint.md): Describes neural encoder/backbone/head presets, `-bp`/`-bo` overrides, `--checkpoint` warm-starting, and `--model` resolution.
+-   [**Contributing Checkpoints**](./contributing_checkpoints.md): Covers `.safetensors` export, `hf upload`, `hf://` URIs, and `checkpoint_manifest.json` PR submissions.
 
 Interactive puzzle play and world-model training are provided by the `PuXle` CLI;
 JAxtar only selects PuXle's zero-argument trained-model factories for search.

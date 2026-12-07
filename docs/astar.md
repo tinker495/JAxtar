@@ -64,7 +64,7 @@ These options determine which heuristic function guides the search.
 
 -   `-nn, --neural`: Use the default neural network heuristic (shorthand for `--model default`).
     -   Type: `Flag`
--   `--model`: Registered pretrained model alias (e.g. `default`, `4M`, `hlg`, `conv`) or local checkpoint path (`.pkl`). Activates neural mode automatically.
+-   `--model`: Registered pretrained model alias (e.g. `default`, `4M`, `hlg`, `conv`), `hf://` URI, or local checkpoint path (`.safetensors`/`.pkl`). Activates neural mode automatically.
     -   Type: `String`
 -   `-q, --use-quantize`: Enable AQT quantized neural inference (requires `-nn` or `--model`).
     -   Type: `Flag`
