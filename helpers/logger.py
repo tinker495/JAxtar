@@ -102,16 +102,23 @@ def _normalize_wandb_table_rows(
 
 
 class BaseLogger(ABC):
-    def __init__(self, log_dir_base: str, config: dict):
+    def __init__(self, log_dir_base: str, config: dict, run_name: str | None = None):
         self.config = config
-        self.log_dir = self._create_log_dir(log_dir_base)
+        self.log_dir = self._create_log_dir(log_dir_base, run_name=run_name)
         print(f"Log directory: {self.log_dir}")
 
-    def _create_log_dir(self, log_dir_base: str) -> str:
+    def _create_log_dir(self, log_dir_base: str, run_name: str | None = None) -> str:
         timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        log_dir = os.path.join("runs", f"{log_dir_base}_{timestamp}")
-        os.makedirs(log_dir, exist_ok=True)
-        return log_dir
+        prefix = f"{log_dir_base}_{run_name}" if run_name is not None else log_dir_base
+        base_dir = os.path.join("runs", f"{prefix}_{timestamp}")
+        for attempt in range(1000):
+            candidate = base_dir if attempt == 0 else f"{base_dir}_{attempt}"
+            try:
+                os.makedirs(candidate, exist_ok=False)
+                return candidate
+            except FileExistsError:
+                continue
+        raise RuntimeError(f"Could not create unique log directory for prefix {base_dir!r}")
 
     def _log_hyperparameters(self):
         config_str = "\n".join([f"{key}: {value}" for key, value in self.config.items()])
@@ -209,8 +216,8 @@ class BaseLogger(ABC):
 
 
 class TensorboardLogger(BaseLogger):
-    def __init__(self, log_dir_base: str, config: dict):
-        super().__init__(log_dir_base, config)
+    def __init__(self, log_dir_base: str, config: dict, run_name: str | None = None):
+        super().__init__(log_dir_base, config, run_name=run_name)
         tensorboardX = importlib.import_module("tensorboardX")
         self.writer = tensorboardX.SummaryWriter(self.log_dir)
         print(f"Tensorboard log directory: {self.log_dir}")
@@ -268,13 +275,15 @@ class TensorboardLogger(BaseLogger):
 
 
 class AimLogger(BaseLogger):
-    def __init__(self, log_dir_base: str, config: dict):
-        super().__init__(log_dir_base, config)
+    def __init__(self, log_dir_base: str, config: dict, run_name: str | None = None):
+        super().__init__(log_dir_base, config, run_name=run_name)
         self.aim_run = None
         self._aim: ModuleType
         try:
             self._aim = importlib.import_module("aim")
             self.aim_run = self._aim.Run(experiment=log_dir_base)
+            if run_name is not None:
+                self.aim_run.name = run_name
             print(f"Aim logging enabled. Repo: {self.aim_run.repo.path}")
             print(f"Aim run hash: {self.aim_run.hash}")
         except (ImportError, ConnectionError, ValueError, RuntimeError) as e:
@@ -367,8 +376,8 @@ class AimLogger(BaseLogger):
 
 
 class WandbLogger(BaseLogger):
-    def __init__(self, log_dir_base: str, config: dict):
-        super().__init__(log_dir_base, config)
+    def __init__(self, log_dir_base: str, config: dict, run_name: str | None = None):
+        super().__init__(log_dir_base, config, run_name=run_name)
         self.wandb_run = None
         self._wandb: ModuleType
         # Coalesce multiple log calls targeting the same step into one wandb.log commit.
@@ -376,22 +385,18 @@ class WandbLogger(BaseLogger):
         self._pending_payload: dict[str, Any] = {}
         try:
             self._wandb = importlib.import_module("wandb")
-            init_kwargs = {
+            init_kwargs: dict[str, Any] = {
                 "project": log_dir_base,
                 "config": convert_to_serializable_dict(config),
                 "dir": self.log_dir,
                 "reinit": "finish_previous",
             }
-
-            if "run_name" in config:
-                init_kwargs["name"] = config["run_name"]
-            if "wandb_group" in config:
-                init_kwargs["group"] = config["wandb_group"]
-            if "wandb_job_type" in config:
-                init_kwargs["job_type"] = config["wandb_job_type"]
+            if run_name is not None:
+                init_kwargs["name"] = run_name
 
             self.wandb_run = self._wandb.init(**init_kwargs)
-            print(f"Wandb logging enabled. Project: {log_dir_base}")
+            run_suffix = f", Run: {run_name}" if run_name is not None else ""
+            print(f"Wandb logging enabled. Project: {log_dir_base}{run_suffix}")
             print(f"Wandb run URL: {self.wandb_run.url}")
         except (ImportError, ConnectionError, ValueError, RuntimeError) as e:
             print(f"Could not initialize Wandb, disabling Wandb logging. Error: {e}")
@@ -523,9 +528,9 @@ class WandbLogger(BaseLogger):
 
 
 class NoOpLogger(BaseLogger):
-    def __init__(self, log_dir_base: str, config: dict):
+    def __init__(self, log_dir_base: str, config: dict, run_name: str | None = None):
         # Keep the BaseLogger contract (log_dir) so checkpoint saving still works.
-        super().__init__(log_dir_base, config)
+        super().__init__(log_dir_base, config, run_name=run_name)
         print("Logging is disabled.")
 
     def _log_hyperparameters(self):
@@ -570,14 +575,20 @@ class NoOpLogger(BaseLogger):
         pass
 
 
-def create_logger(logger_type: str, log_dir_base: str, config: dict) -> BaseLogger:
+def create_logger(
+    logger_type: str,
+    log_dir_base: str,
+    config: dict,
+    *,
+    run_name: str | None = None,
+) -> BaseLogger:
     if logger_type == "aim":
-        return AimLogger(log_dir_base, config)
+        return AimLogger(log_dir_base, config, run_name=run_name)
     elif logger_type == "tensorboard":
-        return TensorboardLogger(log_dir_base, config)
+        return TensorboardLogger(log_dir_base, config, run_name=run_name)
     elif logger_type == "wandb":
-        return WandbLogger(log_dir_base, config)
+        return WandbLogger(log_dir_base, config, run_name=run_name)
     elif logger_type == "none":
-        return NoOpLogger(log_dir_base, config)
+        return NoOpLogger(log_dir_base, config, run_name=run_name)
     else:
         raise ValueError(f"Unknown logger type: {logger_type}")

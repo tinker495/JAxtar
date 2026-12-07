@@ -232,7 +232,13 @@ def _run_distance_training(
         "derived_parameters": derived_parameters,
     }
     print_config(config_title, enrich_config(config))
-    logger = create_logger(train_options.logger, f"{puzzle_name}-{logger_suffix}", config)
+    log_dir_base = train_options.logger_project or f"{puzzle_name}-{logger_suffix}"
+    logger = create_logger(
+        train_options.logger,
+        log_dir_base,
+        config,
+        run_name=train_options.run_name,
+    )
     reporter = EvalReporter(logger)
     key = init_train_key(train_options)
     key, _ = jax.random.split(key)

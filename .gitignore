@@ -140,3 +140,9 @@ world_model_puzzle/model/params
 
 #ignore personal test scripts
 *.sh
+
+# Keep tracked repository skills visible even when a global gitignore ignores dotfiles
+!.agents/
+.agents/*
+!.agents/skills/
+!.agents/skills/**
