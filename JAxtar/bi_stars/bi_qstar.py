@@ -190,7 +190,7 @@ def _bi_qstar_loop_builder(
             filled: chex.Array,
             look_ahead_pruning: bool,
             cost_weight: float,
-        ) -> tuple[chex.Array, chex.Array, chex.Array]:
+        ) -> tuple[chex.Array, chex.Array, chex.Array, chex.Array]:
             sr_batch_size = search_result.batch_size
             flattened_filled_tiles = filled_tiles.flatten()
 
@@ -241,6 +241,7 @@ def _bi_qstar_loop_builder(
                     dists = jnp.where(this_seen, old_dists, computed_heuristic_vals)
                     dists = jnp.where(filled_tiles, dists, jnp.inf).astype(KEY_DTYPE)
                     neighbour_keys = (cost_weight * look_ahead_costs + dists).astype(KEY_DTYPE)
+                    unweighted_keys = (look_ahead_costs + dists).astype(KEY_DTYPE)
                 else:
                     if use_q:
                         q_vals = variable_q_batch_switcher(q_params, states, filled)
@@ -297,6 +298,7 @@ def _bi_qstar_loop_builder(
 
                     dists = dists_flat.reshape(action_size, sr_batch_size).astype(KEY_DTYPE)
                     neighbour_keys = (cost_weight * costs + q_vals).astype(KEY_DTYPE)
+                    unweighted_keys = (costs + q_vals).astype(KEY_DTYPE)
             else:
                 if use_value_heuristic:
                     q_vals = variable_q_batch_switcher(q_params, states, filled)
@@ -315,9 +317,11 @@ def _bi_qstar_loop_builder(
 
                 optimal_mask = flattened_filled_tiles.reshape(action_size, sr_batch_size)
                 neighbour_keys = (cost_weight * costs + dists).astype(KEY_DTYPE)
+                unweighted_keys = (costs + dists).astype(KEY_DTYPE)
 
             neighbour_keys = jnp.where(filled_tiles, neighbour_keys, jnp.inf)
-            return neighbour_keys, dists, optimal_mask
+            unweighted_keys = jnp.where(filled_tiles, unweighted_keys, jnp.inf)
+            return neighbour_keys, unweighted_keys, dists, optimal_mask
 
         return _eval_deferred_q
 

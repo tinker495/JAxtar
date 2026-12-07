@@ -139,6 +139,7 @@ def _astar_d_loop_builder(
             heuristic_vals = jnp.where(filled_tiles, heuristic_vals, jnp.inf).astype(KEY_DTYPE)
 
             neighbour_keys = (cost_weight * look_a_head_costs + heuristic_vals).astype(KEY_DTYPE)
+            unweighted_keys = (look_a_head_costs + heuristic_vals).astype(KEY_DTYPE)
         else:
             heuristic_vals = variable_heuristic_batch_switcher(params, states, filled)
             heuristic_vals = jnp.where(filled, heuristic_vals, jnp.inf)
@@ -148,8 +149,9 @@ def _astar_d_loop_builder(
 
             optimal_mask = flattened_filled_tiles.reshape(action_size, sr_batch_size)
             neighbour_keys = (cost_weight * costs + heuristic_vals).astype(KEY_DTYPE)
+            unweighted_keys = (costs + heuristic_vals).astype(KEY_DTYPE)
 
-        return neighbour_keys, heuristic_vals, optimal_mask
+        return neighbour_keys, unweighted_keys, heuristic_vals, optimal_mask
 
     loop_body = build_deferred_loop_body(
         puzzle, look_ahead_pruning, cost_weight, eval_fn, use_heuristic=True

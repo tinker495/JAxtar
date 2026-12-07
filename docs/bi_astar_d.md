@@ -5,7 +5,7 @@ The `bi_astar_d` command solves a puzzle using the Bidirectional A\* Deferred se
 ## Search Correctness Notes
 
 - Both directions use the same action-major batch insertion helper before deferred popping.
-- Deferred pop selection is based on the merged final key batch, so `expansion_margin` and `min_pop` apply to the actual post-merge frontier.
+- Finite `expansion_margin` enables Disjoint-Partition Batched Focal per direction (`OPEN` tracks unweighted `f = g + h <= f_min + expansion_margin`; `FOCAL` orders expansion within the active wave by `cost_weight`).
 - Path reconstruction diagnostics are standardized via `PATH_RECONSTRUCTION_DIAGNOSTIC` payloads.
 
 ## Usage

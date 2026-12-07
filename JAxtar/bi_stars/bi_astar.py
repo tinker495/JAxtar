@@ -43,7 +43,7 @@ from JAxtar.bi_stars.bi_search_base import (
     stamp_bi_solved_from_meeting,
     update_meeting_point,
 )
-from JAxtar.stars.common import Current, Parent, insert_priority_queue_batches, resolve_min_pop
+from JAxtar.stars.common import Current, Parent, insert_focal_batches, resolve_min_pop
 from JAxtar.stars.search_base_eager import EagerSearchResult
 from JAxtar.utils.array_ops import stable_partition_three
 from JAxtar.utils.batch_switcher import variable_batch_switcher_builder
@@ -350,16 +350,18 @@ def _bi_astar_loop_builder(
                 new_states_mask,
             )
             neighbour_key = (cost_weight * vals.cost + neighbour_heur).astype(KEY_DTYPE)
-            return sr, neighbour_key
+            unweighted_key = (vals.cost + neighbour_heur).astype(KEY_DTYPE)
+            return sr, (neighbour_key, unweighted_key)
 
-        search_result, neighbour_keys = jax.lax.scan(
+        search_result, (neighbour_keys, unweighted_keys) = jax.lax.scan(
             _scan,
             search_result,
             (vals, neighbours_reshaped, new_states_mask),
         )
-        search_result = insert_priority_queue_batches(
+        search_result = insert_focal_batches(
             search_result,
             neighbour_keys,
+            unweighted_keys,
             vals,
             final_process_mask_reshaped,
         )

@@ -40,6 +40,7 @@ from JAxtar.stars.common import (
     Parent,
     SearchResult,
     SearchResultT,
+    insert_focal_batches,
     insert_priority_queue_batches,
 )
 from JAxtar.stars.search_base_deferred import DeferredEdge, DeferredSearchResult
@@ -543,8 +544,17 @@ def get_min_f_value(
 
     # Mask out invalid entries
     f_values = jnp.where(filled, f_values, jnp.inf)
+    batch_min_f = jnp.min(f_values)
+    if sr.fixed_batch_pop:
+        return batch_min_f
 
-    return jnp.min(f_values)
+    # In focal mode, OPEN is keyed by unweighted f = g + h and FOCAL by weighted f_w.
+    # Bound unexpanded weighted f_w from below across current, FOCAL, and OPEN so
+    # terminate_on_first_solution=False never terminates early while better states wait.
+    assert sr.focal_queue is not None
+    focal_min_f = sr.focal_queue.min_key.astype(jnp.float32)
+    open_min_f = sr.priority_queue.min_key.astype(jnp.float32) * min(float(cost_weight), 1.0)
+    return jnp.minimum(batch_min_f.astype(jnp.float32), jnp.minimum(focal_min_f, open_min_f))
 
 
 def common_bi_loop_condition(
@@ -736,9 +746,10 @@ def build_bi_deferred_expand_direction(
         Stars-parity contract:
 
         `eval_fn(puzzle, search_result, solve_config, params, states, costs, filled_tiles, filled,`
-        `        look_ahead_pruning, cost_weight) -> (neighbour_keys, dists, optimal_mask)`
+        `        look_ahead_pruning, cost_weight) -> (neighbour_keys, unweighted_keys, dists, optimal_mask)`
 
         - neighbour_keys: (action_size, batch), KEY_DTYPE
+        - unweighted_keys: (action_size, batch), KEY_DTYPE
         - dists: (action_size, batch), KEY_DTYPE
         - optimal_mask: (action_size, batch), bool
 
@@ -778,7 +789,7 @@ def build_bi_deferred_expand_direction(
         filled_tiles = jnp.tile(filled[jnp.newaxis, :], (action_size, 1))
 
         # Step 1: Evaluation Callback (algorithm-owned pruning/unique/optimal_mask)
-        neighbour_keys, dists, optimal_mask = eval_fn(
+        neighbour_keys, unweighted_keys, dists, optimal_mask = eval_fn(
             puzzle,
             search_result,
             current_solve_config,
@@ -792,31 +803,41 @@ def build_bi_deferred_expand_direction(
         )
 
         # Step 2: Priority Queue Insertion
-        flattened_vals = DeferredEdge(
-            parent=Parent(hashidx=idx_tiles.flatten(), action=action.flatten()),
-            dist=dists.flatten(),
+        vals_matrix = DeferredEdge(
+            parent=Parent(hashidx=idx_tiles, action=action),
+            dist=dists,
         )
-        flattened_keys = neighbour_keys.flatten()
-        flattened_optimal_mask = optimal_mask.flatten()
-        flattened_neighbour_keys = jnp.where(flattened_optimal_mask, flattened_keys, jnp.inf)
+        if search_result.fixed_batch_pop:
+            flattened_vals = vals_matrix.flatten()
+            flattened_keys = neighbour_keys.flatten()
+            flattened_optimal_mask = optimal_mask.flatten()
+            flattened_neighbour_keys = jnp.where(flattened_optimal_mask, flattened_keys, jnp.inf)
 
-        sorted_key, sorted_idx = jax.lax.sort_key_val(
-            flattened_neighbour_keys, jnp.arange(flat_size)
-        )
-        sorted_vals = flattened_vals[sorted_idx]
-        sorted_optimal_mask = flattened_optimal_mask[sorted_idx]
+            sorted_key, sorted_idx = jax.lax.sort_key_val(
+                flattened_neighbour_keys, jnp.arange(flat_size)
+            )
+            sorted_vals = flattened_vals[sorted_idx]
+            sorted_optimal_mask = flattened_optimal_mask[sorted_idx]
 
-        neighbour_keys_reshaped = sorted_key.reshape(action_size, sr_batch_size)
-        vals_reshaped = sorted_vals.reshape((action_size, sr_batch_size))
-        optimal_mask_reshaped = sorted_optimal_mask.reshape(action_size, sr_batch_size)
+            neighbour_keys_reshaped = sorted_key.reshape(action_size, sr_batch_size)
+            vals_reshaped = sorted_vals.reshape((action_size, sr_batch_size))
+            optimal_mask_reshaped = sorted_optimal_mask.reshape(action_size, sr_batch_size)
 
-        search_result = insert_priority_queue_batches(
-            search_result,
-            neighbour_keys_reshaped,
-            vals_reshaped,
-            optimal_mask_reshaped,
-            presorted=True,
-        )
+            search_result = insert_priority_queue_batches(
+                search_result,
+                neighbour_keys_reshaped,
+                vals_reshaped,
+                optimal_mask_reshaped,
+                presorted=True,
+            )
+        else:
+            search_result = insert_focal_batches(
+                search_result,
+                neighbour_keys,
+                unweighted_keys,
+                vals_matrix,
+                optimal_mask,
+            )
 
         # Step 3: Pop and commit into the shared hash table. The returned hashidxs are
         # shared-table slots, so meeting detection needs no extra hash probe.
