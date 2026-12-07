@@ -12,7 +12,12 @@ Combine multiple JAxtar training PRs or branches onto a single non-mergeable `[D
 
 ## 1. Scope Cohort and Confirm Plan
 
-1. **Sync remotes and list candidates:** run `git fetch origin` inside `JAxtar/`, record the exact `origin/main` SHA, and inspect open PRs (`gh pr list --state open --limit 30 --json number,title,isDraft,headRefName,baseRefName,headRefOid,files`) plus any user-supplied local or remote branches.
+1. **Sync remotes and list candidates:** run `git fetch origin` inside `JAxtar/`, record the exact `origin/main` SHA (`<base_main_sha>`), and list open PRs compactly with `--jq` (avoiding 25+ KB file-diff dumps), plus any user-supplied local or remote branches:
+   ```bash
+   gh pr list --repo tinker495/JAxtar --state open --limit 30 \
+     --json number,title,isDraft,headRefName,baseRefName,headRefOid,mergeable,files \
+     --jq '.[] | "#\(.number) [\(.mergeable)] draft=\(.isDraft) \(.headRefName) (\(.headRefOid[0:8])) files=\([.files[].path] | join(",")) — \(.title)"'
+   ```
 2. **Filter cohort and pick mode (`create` vs `refresh`):** apply the inclusion/exclusion rules in [`references/matrix-and-template.md`](references/matrix-and-template.md) §1 (use the exact user-specified set when provided; detect refresh mode when an open bundle Draft PR already exists for the target branch/topic).
 3. **Inspect diffs and PR descriptions** (`gh pr view <num>` / `git diff origin/main...<ref>`) to extract added CLI flags, opt-in vs always-on behavior, boundary-validator incompatibilities, and affected tracks (`heuristic`, `qfunction`, or both).
 4. **Confirm before mutating branches or GitHub:** unless the user already supplied a fixed list of PRs/branches, present the proposed cohort (refs, pinned HEAD SHAs, mode, merge order, exclusions) and wait for approval.
@@ -53,8 +58,17 @@ Execute all gates with `cwd=<abs_worktree_dir>` using workspace `<root>/.venv` a
    (cd "<abs_worktree_dir>" && "<root>/.venv/bin/python" .github/scripts/check_types.py --base "<base_main_sha>")
    ```
 2. **Bundled test suite:** run `(cd "<abs_worktree_dir>" && timeout --foreground 180 env JAX_PLATFORMS=cpu PYTHONPATH=. "<root>/.venv/bin/pytest" tests)` while leaving protected tests untouched.
-3. **Matrix CLI & 1-step CPU smoke:** validate every command drafted in Step 3 against the merged `cli/options.py` via `cli.train_commands.distance_train` (`timeout --foreground 180 env JAX_PLATFORMS=cpu PYTHONPATH=. "<root>/.venv/bin/python" -c "from cli.train_commands import distance_train; distance_train()"`) with CPU smoke overrides (`-s 1 -db 64 -dmb 64 -tmb 32 -ec 0 --accuracy-eval-count 0 --logger none`) on representative single-PR and combined arms so typos, validator rejections, or hung SDK teardowns fail fast before publication. Keep validation runs on `--logger none` (avoid initializing Aim inside self-deleting temporary directories).
-4. **Commit integration fixes before re-gating:** if a merge-integration error requires edits inside `<abs_worktree_dir>`, commit the fix onto the bundle branch and re-run the affected gates on that exact commit before pushing. If a failure comes from a genuine defect inside an upstream PR, report it to the user and decide whether to exclude that PR before publishing.
+3. **Matrix CLI & 1-step CPU smoke:** validate representative single-PR and combined commands drafted in Step 3 from a temporary `cwd` outside `<abs_worktree_dir>` (so `runs/` never dirties the worktree) with `PYTHONPATH="<abs_worktree_dir>"` and explicit subcommand, matrix flags, and CPU smoke overrides after `-c`:
+   ```bash
+   (mkdir -p "<root>/runs/_bundle_smoke_cwd" && cd "<root>/runs/_bundle_smoke_cwd" && \
+     timeout --foreground 180 env JAX_PLATFORMS=cpu PYTHONPATH="<abs_worktree_dir>" \
+     "<root>/.venv/bin/python" -c "from cli.train_commands import distance_train; distance_train()" \
+     heuristic -p rubikscube -pre diffusion_distance_warmup_davi -bp rubikscube/resmlp-4m \
+     -s 1 -db 64 -dmb 64 -tmb 32 -ec 0 --accuracy-eval-count 0 \
+     --logger none --logger-project "<project>" --run-name "<arm>" <delta-flags>)
+   ```
+   Remove `<root>/runs/_bundle_smoke_cwd` afterward; keep validation runs on `--logger none` (avoid initializing Aim inside self-deleting temporary directories).
+4. **Commit integration fixes and handle cross-PR test mock drift:** if a merge-integration error requires edits inside `<abs_worktree_dir>`, commit the fix onto the bundle branch and re-run the affected gates on that exact commit before pushing. When two individually valid PRs fail only because one PR's test monkeypatch lacks a new optional keyword argument added by another PR, confirm production behavior via CPU smoke, leave protected tests untouched unless the user explicitly authorizes adapting the mock on the bundle branch, and document the merge-order note in the Draft PR body. If a failure comes from a genuine defect inside an upstream PR, report it to the user and decide whether to exclude that PR before publishing.
 
 **Done when:** Worktree has a clean `git status` on the exact commit to be pushed, and seam guard, lint/format, type-diff, pytest, and matrix CLI validation all pass on that commit.
 

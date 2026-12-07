@@ -9,6 +9,9 @@ from pathlib import Path
 
 FENCE_RE = re.compile(r"^[ ]{0,3}(`{3,}|~{3,})(.*)$")
 LINK_RE = re.compile(r"(?<!!)\[[^\]]+\]\(([^)]+)\)")
+TIMEOUT_CMD_RE = re.compile(
+    r"(?:^|[;&|(\s`])timeout\s+((?:(?:--[A-Za-z0-9-]+(?:=\S+)?|-[ks]\s+\S+|-[A-Za-z])\s+)*)(\d+(?:\.\d+)?[smhd]?)\b"
+)
 SKIP_SCHEMES = ("http://", "https://", "mailto:", "file://", "conversation://", "sidecar://")
 
 
@@ -126,6 +129,13 @@ def _check_markdown_body(md_path: Path, repo_root: Path, lines: list[str]) -> tu
                             "on the outer fence)"
                         )
             continue
+
+        for tmatch in TIMEOUT_CMD_RE.finditer(line):
+            if "--foreground" not in tmatch.group(1).split():
+                errors.append(
+                    f"{rel_display}:{line_no}: bare 'timeout' without '--foreground' "
+                    "(causes PTY SIGTTOU stops in agent shells; use 'timeout --foreground')"
+                )
 
         if open_fence is not None:
             continue
