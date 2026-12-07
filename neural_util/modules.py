@@ -138,7 +138,6 @@ def get_resblock_fn(resblock_name_or_fn=None):
 
 # Multi-layer Perceptron
 class MLP(nn.Module):
-
     hidden_dim: int = 1000
     norm_fn: Callable[[], nn.Module] | None = DEFAULT_NORM_FN
     activation: Callable[[jax.Array], jax.Array] = nn.relu

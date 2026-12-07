@@ -10,7 +10,7 @@ Authoring and review criteria for `JAxtar`. Keep repository documentation in Eng
 
 ## Structural Review Criteria
 
-CI owns formatting and linting (`black`, `ruff`, `check_seam_leaks.py`, `check_types.py`); omit mechanical findings from code review. Review suggestions do not authorize changes to protected tests (`AGENTS.md`).
+CI owns formatting and linting (`ruff`, `ruff format`, `check_seam_leaks.py`, `check_types.py`); omit mechanical findings from code review. Review suggestions do not authorize changes to protected tests (`AGENTS.md`).
 
 - **Deep modules over shallow wrappers:** Flag duplicated concept ownership, shotgun surgery, delegation-only wrappers, and eroded stage boundaries. Prefer deleting code and narrowing interfaces over adding indirection.
 - **Eliminate speculative generality:** Flag single-implementation interfaces, unused configuration options, and standard-library reimplementations for deletion.

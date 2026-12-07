@@ -14,7 +14,7 @@ def _run(module_name: str, command_name: str) -> None:
         or not (project_root_path / "cli" / "main.py").is_file()
     ):
         raise SystemExit(
-            "JAxtar CLI commands are checkout-only; " "run them from a JAxtar source checkout."
+            "JAxtar CLI commands are checkout-only; run them from a JAxtar source checkout."
         )
 
     project_root = str(project_root_path)
