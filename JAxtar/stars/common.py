@@ -59,11 +59,6 @@ def reinsert_refill_overflow(
     )
 
 
-def resolve_min_pop(base_min_pop: int, expansion_margin: float) -> int:
-    """Keep exact minimum-score expansion unpolluted when ``expansion_margin == 0``."""
-    return 1 if float(expansion_margin) == 0.0 else base_min_pop
-
-
 def select_best_solved_idx(current: "Current", solved: jax.Array) -> "Current":
     """Return the solved candidate in the batch with minimum path cost (g-value)."""
     solved_costs = jnp.where(solved, current.cost, jnp.inf)
@@ -78,14 +73,15 @@ def should_continue_refill(search_result: "SearchResult", key: jax.Array) -> jax
     if search_result.fixed_batch_pop:
         return jnp.logical_and(pq_not_empty, not_full_enough)
 
-    # Stop refilling once min_pop valid candidates exist and every remaining key
-    # in the queue already exceeds the expansion margin.
+    # Keep refilling until at least `min_expand_states` valid candidates exist, or while
+    # the batch still has room and the queue minimum remains within the expansion margin.
     valid_count = jnp.sum(filled, dtype=jnp.int32)
     best_key = jnp.min(jnp.where(filled, key, jnp.inf)).astype(jnp.float32)
     threshold = best_key + search_result.expansion_margin.astype(jnp.float32) + 1e-6
     pq_min = search_result.priority_queue.min_key.astype(jnp.float32)
-    need_more = jnp.logical_or(valid_count < search_result.min_pop, pq_min <= threshold)
-    return jnp.logical_and(pq_not_empty, jnp.logical_and(not_full_enough, need_more))
+    below_floor = valid_count < search_result.min_expand_states
+    within_margin = jnp.logical_and(not_full_enough, pq_min <= threshold)
+    return jnp.logical_and(pq_not_empty, jnp.logical_or(below_floor, within_margin))
 
 
 def select_expansion_batch(
@@ -94,7 +90,7 @@ def select_expansion_batch(
     value: Xtructurable,
     *,
     expansion_margin: jax.Array,
-    min_pop: int,
+    min_expand_states: int | jax.Array,
     fixed_batch_pop: bool,
 ) -> tuple[BGPQ, jax.Array]:
     """Select candidates within ``best_key + expansion_margin`` and reinsert rejected entries."""
@@ -108,8 +104,8 @@ def select_expansion_batch(
     best_key = jnp.min(jnp.where(filled, key, jnp.inf)).astype(jnp.float32)
     threshold = best_key + expansion_margin.astype(jnp.float32) + 1e-6
     process_mask = jnp.less_equal(key.astype(jnp.float32), threshold)
-    min_pop_mask = jnp.cumsum(filled) <= min_pop
-    selected = filled & (process_mask | min_pop_mask)
+    min_expand_mask = jnp.cumsum(filled, dtype=jnp.int32) <= min_expand_states
+    selected = filled & (process_mask | min_expand_mask)
     rejected = filled & ~selected
     next_queue = priority_queue.insert_sorted_masked(key, value, rejected)
     return next_queue, selected
@@ -312,7 +308,8 @@ class SearchResult:
         expansion_margin (jax.Array): Additive score slack above the best candidate in a
                 batch (in path-cost units). One pop processes candidates scoring up to
                 `best_score + expansion_margin`.
-        min_pop (int): Minimum number of states to pop from the priority queue
+        min_expand_states (jax.Array): Minimum number of states selected to expand per
+                search step under finite `expansion_margin`.
         cost (jax.Array): Cost array tracking path costs to each state (g value)
         dist (jax.Array): Distance array storing calculated heuristic or Q values
         parent (Parent): Array storing parent state indices for path reconstruction
@@ -324,7 +321,7 @@ class SearchResult:
     priority_queue: BGPQ  # priority queue
     action_size: int  # number of actions available from each state
     expansion_margin: jax.Array  # additive candidate score slack above the best score
-    min_pop: int  # minimum number of states to pop from the priority queue
+    min_expand_states: jax.Array  # minimum states selected to expand per step
     fixed_batch_pop: bool  # process every valid candidate without a margin limit
     cost: jax.Array  # cost array - g value
     dist: jax.Array  # distance array - calculated heuristic or Q value
@@ -361,7 +358,7 @@ class SearchResult:
         max_nodes: int,
         action_size: int,
         expansion_margin: float,
-        min_pop: int,
+        min_expand_states: int,
         seed: int,
         emit_workload_signature: bool,
     ) -> SearchResultT:
@@ -384,13 +381,19 @@ class SearchResult:
                 - `expansion_margin = 0`: Expands only the exact minimum-score tier.
                 - `expansion_margin > 0`: Expands candidates within `+expansion_margin`.
                 - `expansion_margin = inf`: Fixed-batch expansion without margin filtering.
-            min_pop (int): Minimum number of nodes to pop from the priority queue.
+            min_expand_states (int): Minimum number of states selected to expand per
+                step when `expansion_margin` is finite (`1 <= min_expand_states <= batch_size`).
             seed (int): Random seed for hash function initialization
             emit_workload_signature (bool): Enables the xtr_* workload counters
         """
         margin_val = float(expansion_margin)
         if math.isnan(margin_val) or margin_val < 0.0:
             raise ValueError(f"expansion_margin must be >= 0 or inf, got {expansion_margin!r}.")
+        min_expand_val = int(min_expand_states)
+        if min_expand_val < 1 or min_expand_val > batch_size:
+            raise ValueError(
+                f"min_expand_states must be in [1, {batch_size}], got {min_expand_states!r}."
+            )
         hashtable: HashTable = HashTable.build(
             statecls, seed, max_nodes, CUCKOO_TABLE_N, HASH_SIZE_MULTIPLIER
         )
@@ -413,7 +416,7 @@ class SearchResult:
             priority_queue=priority_queue,
             action_size=action_size,
             expansion_margin=jnp.asarray(margin_val, dtype=jnp.float32),
-            min_pop=min_pop,
+            min_expand_states=jnp.asarray(min_expand_val, dtype=jnp.int32),
             fixed_batch_pop=math.isinf(margin_val),
             cost=cost,
             dist=dist,

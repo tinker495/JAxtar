@@ -21,7 +21,7 @@ import xtructure.numpy as xnp
 from puxle import Puzzle
 
 from helpers.jax_compile import compile_search_builder
-from JAxtar.annotate import KEY_DTYPE, MIN_BATCH_SIZE
+from JAxtar.annotate import KEY_DTYPE, MIN_EVAL_BATCH_SIZE
 from JAxtar.search_build_spec import (
     DEFAULT_SEARCH_BUILD_SPEC,
     SearchBuildSpec,
@@ -36,7 +36,6 @@ from JAxtar.bi_stars.bi_search_base import (
     stamp_bi_solved_from_meeting,
     build_bi_deferred_expand_direction,
 )
-from JAxtar.stars.common import resolve_min_pop
 from JAxtar.stars.search_base_deferred import DeferredSearchResult
 from JAxtar.utils.batch_switcher import variable_batch_switcher_builder
 from JAxtar.utils.chunked_eval import chunked_masked_eval
@@ -76,13 +75,12 @@ def _bi_qstar_loop_builder(
     statecls = puzzle.State
     action_size = puzzle.action_size
     dist_sign = -1.0 if pessimistic_update else 1.0
-    base_min_pop = min(batch_size, MIN_BATCH_SIZE)
-    min_pop = resolve_min_pop(base_min_pop, expansion_margin)
+    min_expand_states = 1
 
     variable_q_batch_switcher = variable_batch_switcher_builder(
         q_fn.batched_q_value,
         max_batch_size=batch_size,
-        min_batch_size=MIN_BATCH_SIZE,
+        min_batch_size=MIN_EVAL_BATCH_SIZE,
         pad_value=jnp.inf,
     )
     has_inverse_action_map = puzzle.is_reversible
@@ -93,16 +91,6 @@ def _bi_qstar_loop_builder(
         backward_mode == "value_v" or (backward_mode == "auto" and (not has_inverse_action_map))
     )
     backward_use_q = backward_use_edge_q or backward_use_value_heuristic
-    if not backward_use_q:
-        backward_min_pop = 1
-    elif backward_use_value_heuristic and look_ahead_pruning:
-        estimated_successors = max(1, action_size - int(puzzle.is_reversible))
-        backward_min_pop = resolve_min_pop(
-            (base_min_pop + estimated_successors - 1) // estimated_successors,
-            expansion_margin,
-        )
-    else:
-        backward_min_pop = min_pop
 
     def init_loop_state(
         solve_config: Puzzle.SolveConfig,
@@ -119,10 +107,9 @@ def _bi_qstar_loop_builder(
                 max_nodes,
                 action_size,
                 expansion_margin,
+                min_expand_states=min_expand_states,
                 is_reversible=puzzle.is_reversible,
             ),
-            min_pop,
-            backward_min_pop,
         )
 
         q_params_forward = q_fn.prepare_q_parameters(solve_config, **kwargs)
