@@ -99,7 +99,7 @@ def check(root: Path, interpreter: Path) -> list[Diagnostic]:
 
 def target_interpreter(target: Path) -> Path:
     manifest = tomllib.loads((target / "pyproject.toml").read_text())
-    command = ["uv", "sync", "--project", str(target), "--python", sys.executable]
+    command = ["uv", "sync", "--quiet", "--project", str(target), "--python", sys.executable]
     if (target / "uv.lock").is_file():
         command.append("--locked")
         print("Target dependencies: using the target revision's uv.lock", flush=True)
