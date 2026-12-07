@@ -56,12 +56,13 @@ class _StateSumHeuristicModel:
 
 
 # Author: tinker495.
-# backup_temperature and backup_temperature_end must default to disabled (0.0 / None)
-# and fail fast on negative, non-finite, cooling-inverted, or end-without-start configs.
+# backup_temperature and backup_temperature_end must accept valid static/cooling configs
+# (including 0.0 to disable Boltzmann backup) and fail fast on negative, non-finite,
+# cooling-inverted, or end-without-start configs.
 def test_backup_temperature_option_validation() -> None:
-    opts = DistTrainOptions()
-    assert opts.backup_temperature == 0.0
-    assert opts.backup_temperature_end is None
+    disabled = DistTrainOptions(backup_temperature=0.0)
+    assert disabled.backup_temperature == 0.0
+    assert disabled.backup_temperature_end is None
 
     valid_dbs = DistTrainOptions(backup_temperature=0.5, backup_temperature_end=0.0)
     assert valid_dbs.backup_temperature == 0.5
