@@ -12,10 +12,12 @@ class SlidePuzzleHeuristic(Heuristic):
     def __init__(self, puzzle: SlidePuzzle):
         super().__init__(puzzle)
         x = jnp.tile(
-            jnp.arange(self.puzzle.size)[:, jnp.newaxis, jnp.newaxis], (1, self.puzzle.size, 1)
+            jnp.arange(self.puzzle.size)[:, jnp.newaxis, jnp.newaxis],
+            (1, self.puzzle.size, 1),
         )
         y = jnp.tile(
-            jnp.arange(self.puzzle.size)[jnp.newaxis, :, jnp.newaxis], (self.puzzle.size, 1, 1)
+            jnp.arange(self.puzzle.size)[jnp.newaxis, :, jnp.newaxis],
+            (self.puzzle.size, 1, 1),
         )
         self.base_xy = jnp.stack([x, y], axis=2).reshape(-1, 2)
 
