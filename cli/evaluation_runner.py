@@ -181,13 +181,17 @@ class SearchSweepEvaluator:
                 raise ValueError("num_eval must be non-negative when no benchmark is provided.")
             return list(range(limit))
 
-        available_ids = list(self.benchmark.sample_ids())
+        sample_ids = self.benchmark.sample_ids()
+        available_ids = sample_ids if isinstance(sample_ids, range) else list(sample_ids)
         if not available_ids:
             raise ValueError(f"Benchmark '{self.benchmark_name}' provided no sample ids.")
 
         self._benchmark_total_samples = len(available_ids)
         if self.benchmark_sample_ids is not None:
-            selected = [sid for sid in self.benchmark_sample_ids if sid in available_ids]
+            available_lookup = (
+                available_ids if isinstance(available_ids, range) else set(available_ids)
+            )
+            selected = [sid for sid in self.benchmark_sample_ids if sid in available_lookup]
             if not selected:
                 raise ValueError(
                     "None of the provided sample IDs were found in the benchmark dataset."
@@ -196,11 +200,9 @@ class SearchSweepEvaluator:
             limit = self.benchmark_sample_limit
             if limit is None or limit < 0:
                 limit = self.eval_options.num_eval
-            selected = (
-                available_ids
-                if (limit is None or limit < 0)
-                else available_ids[: min(limit, len(available_ids))]
-            )
+            selected = available_ids if limit is None or limit < 0 else available_ids[:limit]
+            if isinstance(selected, range):
+                selected = list(selected)
 
         self._selected_benchmark_ids = selected
         return selected
