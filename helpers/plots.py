@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from itertools import repeat
 from typing import Any
 
 import matplotlib
@@ -356,30 +357,34 @@ def _draw_config_summary_bars(
         _draw_placeholder(ax, f"Config Summary ({y_label})", "No summary rows")
         return
 
-    df = summary_df.copy()
     if x_col_override is not None:
         x_col, hue_col = x_col_override, None
     else:
-        x_col, hue_col = _select_sweep_axes(df)
+        x_col, hue_col = _select_sweep_axes(summary_df)
 
-    df["_x_label"] = df[x_col].map(lambda v: _axis_display_value(x_col, v))
-    x_categories = list(dict.fromkeys(df["_x_label"].tolist()))
+    x_labels = summary_df[x_col].map(lambda v: _axis_display_value(x_col, v))
+    x_categories = list(dict.fromkeys(x_labels))
     x_positions = np.arange(len(x_categories), dtype=np.float64)
 
     if hue_col is not None:
-        df["_hue_label"] = df[hue_col].map(lambda v: _axis_display_value(hue_col, v))
-        hue_categories = list(dict.fromkeys(df["_hue_label"].tolist()))
+        hue_labels = summary_df[hue_col].map(lambda v: _axis_display_value(hue_col, v))
+        hue_categories = list(dict.fromkeys(hue_labels))
     else:
-        df["_hue_label"] = ""
+        hue_labels = repeat("", len(summary_df))
         hue_categories = [""]
+
+    # Colliding display labels use the first matching row, even with a non-unique index.
+    first_positions: dict[tuple[str, str], int] = {}
+    for pos, labels in enumerate(zip(x_labels, hue_labels, strict=True)):
+        first_positions.setdefault(labels, pos)
 
     palette = _palette_for_labels(hue_categories)
     num_hues = len(hue_categories)
     bar_width = 0.78 / max(1, num_hues)
 
     max_finite_y = 0.0
-    if y_col in df.columns:
-        finite_y = pd.to_numeric(df[y_col], errors="coerce").dropna()
+    if y_col in summary_df.columns:
+        finite_y = pd.to_numeric(summary_df[y_col], errors="coerce").dropna()
         if not finite_y.empty:
             max_finite_y = float(np.max(np.abs(finite_y.to_numpy(dtype=np.float64))))
     placeholder_height = (max_finite_y * 0.04) if max_finite_y > 0.0 else 0.05
@@ -393,10 +398,10 @@ def _draw_config_summary_bars(
         legend_label = f"{hue_col}={hue_val}" if hue_col is not None else None
         labeled = False
         for x_idx, x_val in enumerate(x_categories):
-            match = df[(df["_x_label"] == x_val) & (df["_hue_label"] == hue_val)]
-            if match.empty:
+            pos = first_positions.get((x_val, hue_val))
+            if pos is None:
                 continue
-            row = match.iloc[0]
+            row = summary_df.iloc[pos]
             rate = float(row.get("success_rate", 0.0))
             raw_y = row.get(y_col)
             y_val = float(raw_y) if raw_y is not None and pd.notna(raw_y) else float("nan")
