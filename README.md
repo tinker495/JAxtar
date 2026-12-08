@@ -110,7 +110,7 @@ You can easily test it yourself with the colab link below.
 ```bash
 $ uv run astar
 ╭─────────────── Seed 0 ────────────────╮
-│    Start State        Target State    │
+│    Start State            Goal        │
 │ ┏━━━┳━━━┳━━━┳━━━┓   ┏━━━┳━━━┳━━━┳━━━┓ │
 │ ┃ 9 ┃ E ┃ 6 ┃ 8 ┃   ┃ 1 ┃ 2 ┃ 3 ┃ 4 ┃ │
 │ ┣━━━╋━━━╋━━━╋━━━┫   ┣━━━╋━━━╋━━━╋━━━┫ │
@@ -129,8 +129,8 @@ $ uv run astar
 │ Status        │ Solution Found │
 │ Cost          │           50.0 │
 │ Search Time   │         0.04 s │
-│ Search States │           738K │
-│ States/s      │          17.8M │
+│ Search States │           737K │
+│ States/s      │          16.7M │
 └───────────────┴────────────────┘
 ```
 
@@ -170,9 +170,9 @@ $ uv run astar --vmap_size 20
 ┏━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━┓
 ┃ Metric          ┃                  Value ┃
 ┡━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━┩
-│ Search Time     │       3.18s (x26.5/20) │
-│ Search States   │ 14.8M (4.64M states/s) │
-│ Speedup         │                   x0.8 │
+│ Search Time     │       0.76s (x17.3/20) │
+│ Search States   │ 14.7M (19.3M states/s) │
+│ Speedup         │                   x1.2 │
 │ Solutions Found │                100.00% │
 └─────────────────┴────────────────────────┘
 ```
@@ -190,9 +190,9 @@ $ uv run astar -nn -h -p rubikscube -w 0.2
 ┡━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━┩    ┡━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━┩
 │ Status        │ Solution Found │    │ Status        │ Solution Found │
 │ Cost          │           22.0 │    │ Cost          │           22.0 │
-│ Search Time   │         0.36 s │    │ Search Time   │         0.31 s │
+│ Search Time   │         0.37 s │    │ Search Time   │         0.31 s │
 │ Search States │          1.85M │    │ Search States │          1.85M │
-│ States/s      │          5.12M │    │ States/s      │          5.94M │
+│ States/s      │             5M │    │ States/s      │          5.91M │
 └───────────────┴────────────────┘    └───────────────┴────────────────┘
 ```
 
@@ -211,7 +211,7 @@ $ uv run qstar -nn -h -p rubikscube -w 0.2
 │ Cost          │           20.0 │    │ Cost          │           20.0 │
 │ Search Time   │         0.06 s │    │ Search Time   │         0.05 s │
 │ Search States │          1.88M │    │ Search States │          1.88M │
-│ States/s      │          33.2M │    │ States/s      │          36.7M │
+│ States/s      │          33.3M │    │ States/s      │          37.5M │
 └───────────────┴────────────────┘    └───────────────┴────────────────┘
 ```
 
@@ -228,9 +228,9 @@ $ uv run qstar -p rubikscube_world_model_optimized -nn -w 0.6
 ┡━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━┩
 │ Status        │ Solution Found │
 │ Cost          │           22.0 │
-│ Search Time   │         0.08 s │
-│ Search States │           2.1M │
-│ States/s      │          27.7M │
+│ Search Time   │         0.07 s │
+│ Search States │          2.09M │
+│ States/s      │          28.2M │
 └───────────────┴────────────────┘
 ```
 
