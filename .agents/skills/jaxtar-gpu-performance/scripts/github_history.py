@@ -1,11 +1,19 @@
-"""Read GitHub PR history through the authenticated gh CLI."""
+"""Read GitHub PR history through the authenticated gh CLI with TLS-safe urllib fallback."""
 
 import json
+import os
 import re
 import subprocess
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
 
 # Reserve the last result on a single search page to detect a capped report.
 MAX_LIMIT = 99
+_RETRYABLE_HTTP_CODES = (500, 502, 503, 504)
+_TLS_ERROR_MARKERS = ("unknown authority", "x509", "certificate")
 
 
 def _check_repo(repo: str) -> None:
@@ -14,20 +22,75 @@ def _check_repo(repo: str) -> None:
         raise ValueError(f"Expected owner/repo, got {repo!r}")
 
 
+def _load_github_token() -> str | None:
+    for env_key in ("GH_TOKEN", "GITHUB_TOKEN"):
+        value = os.environ.get(env_key, "").strip()
+        if value:
+            return value
+    creds_path = Path.home() / ".git-credentials"
+    if not creds_path.is_file():
+        return None
+    for line in creds_path.read_text(encoding="utf-8").splitlines():
+        if "github.com" not in line:
+            continue
+        parsed = urllib.parse.urlparse(line.strip())
+        if parsed.password:
+            return parsed.password
+    return None
+
+
+def _get_via_urllib(endpoint: str, **params):
+    url = f"https://api.github.com/{endpoint.lstrip('/')}"
+    if params:
+        url = f"{url}?{urllib.parse.urlencode(params)}"
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": "jaxtar-pr-history"}
+    token = _load_github_token()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    for attempt in range(4):
+        req = urllib.request.Request(url, headers=headers, method="GET")
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            if exc.code in _RETRYABLE_HTTP_CODES and attempt < 3:
+                time.sleep(1.5 * (attempt + 1))
+                continue
+            raise RuntimeError(f"GitHub GET {endpoint}: HTTP {exc.code}") from exc
+        except (OSError, json.JSONDecodeError) as exc:
+            raise RuntimeError(f"GitHub GET {endpoint}: {exc}") from exc
+    raise RuntimeError(f"GitHub GET {endpoint}: retry budget exhausted")
+
+
+def _should_retry_gh(stderr: str) -> bool:
+    return any(f"HTTP {code}" in stderr for code in _RETRYABLE_HTTP_CODES)
+
+
 def _get(endpoint: str, **params):
     command = ["gh", "api", "--hostname", "github.com", "--method", "GET", endpoint]
     for key, value in params.items():
         command.extend(["--raw-field", f"{key}={value}"])
-    try:
-        result = subprocess.run(command, capture_output=True, encoding="utf-8", timeout=60)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise RuntimeError(f"gh GET {endpoint}: {exc}") from exc
-    if result.returncode:
-        raise RuntimeError(f"gh GET {endpoint}: {result.stderr.strip() or result.returncode}")
-    try:
-        return json.loads(result.stdout)
-    except json.JSONDecodeError as exc:
-        raise RuntimeError(f"gh GET {endpoint}: invalid JSON response") from exc
+    for attempt in range(4):
+        try:
+            result = subprocess.run(command, capture_output=True, encoding="utf-8", timeout=60)
+        except FileNotFoundError:
+            return _get_via_urllib(endpoint, **params)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise RuntimeError(f"gh GET {endpoint}: {exc}") from exc
+        if result.returncode == 0:
+            try:
+                return json.loads(result.stdout)
+            except json.JSONDecodeError as exc:
+                raise RuntimeError(f"gh GET {endpoint}: invalid JSON response") from exc
+        stderr = result.stderr.strip()
+        if any(marker in stderr.lower() for marker in _TLS_ERROR_MARKERS):
+            # Snap-confined gh cannot read sandbox proxy certs in /tmp; Python urllib honors SSL_CERT_FILE.
+            return _get_via_urllib(endpoint, **params)
+        if _should_retry_gh(stderr) and attempt < 3:
+            time.sleep(1.5 * (attempt + 1))
+            continue
+        raise RuntimeError(f"gh GET {endpoint}: {stderr or result.returncode}")
+    raise RuntimeError(f"gh GET {endpoint}: retry budget exhausted")
 
 
 def search(repo: str, topic: str, limit: int) -> tuple[list[int], bool]:
