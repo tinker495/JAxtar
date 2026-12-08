@@ -47,15 +47,16 @@ def _is_quantizable_kernel(leaf: Any) -> bool:
     return getattr(leaf, "ndim", 0) >= 2 and ("float" in dtype_key or "bfloat" in dtype_key)
 
 
-def _leaf_stats(tree: Any, kernel_itemsize: float | None = None) -> Tuple[int, int]:
+def _leaf_stats(tree: Any, kernel_itemsize: float | None = None) -> Tuple[int, int, int]:
     """
-    Sum (total_params, total_bytes) over a pytree.
+    Sum (total_params, original_bytes, serving_bytes) over a pytree.
 
     kernel_itemsize, if given, overrides the storage size of quantizable
     kernels (see _is_quantizable_kernel); other leaves use their real dtype.
     """
     total_params = 0
     total_bytes = 0
+    saved_bytes = 0
     for leaf in jax.tree_util.tree_leaves(tree):
         if leaf is None or not hasattr(leaf, "size") or not hasattr(leaf, "dtype"):
             continue
@@ -65,11 +66,12 @@ def _leaf_stats(tree: Any, kernel_itemsize: float | None = None) -> Tuple[int, i
             logger.debug("Skipping leaf with non-integer size: %r", leaf)
             continue
         itemsize = int(getattr(leaf.dtype, "itemsize", 0))
-        if kernel_itemsize is not None and _is_quantizable_kernel(leaf):
-            itemsize = kernel_itemsize
+        leaf_bytes = n * itemsize
         total_params += n
-        total_bytes += int(n * itemsize)
-    return total_params, total_bytes
+        total_bytes += leaf_bytes
+        if kernel_itemsize is not None and _is_quantizable_kernel(leaf):
+            saved_bytes += leaf_bytes - int(n * kernel_itemsize)
+    return total_params, total_bytes, total_bytes - saved_bytes
 
 
 def jax_param_stats(params: Any, aqt_cfg: str | None = None) -> Dict[str, Any]:
@@ -91,22 +93,19 @@ def jax_param_stats(params: Any, aqt_cfg: str | None = None) -> Dict[str, Any]:
         isinstance(params, (dict, FrozenDict)) and "params" in params and "aqt" in params
     )
 
+    base = {col: tree for col, tree in params.items() if col != "aqt"} if is_frozen_aqt else params
+    kernel_itemsize = 0 if is_frozen_aqt else _quant_itemsize(aqt_cfg)
+    total_params, orig_bytes, serving_bytes = _leaf_stats(base, kernel_itemsize)
+
     if is_frozen_aqt:
-        base = {col: tree for col, tree in params.items() if col != "aqt"}
-        total_params, orig_bytes = _leaf_stats(base)
-        _, base_serving_bytes = _leaf_stats(base, kernel_itemsize=0)
-        _, aqt_bytes = _leaf_stats(params["aqt"])
-        serving_bytes = base_serving_bytes + aqt_bytes
-    else:
-        total_params, orig_bytes = _leaf_stats(params)
-        quant_itemsize = _quant_itemsize(aqt_cfg)
-        if quant_itemsize is None:
-            return {
-                "total_params": human_format(total_params),
-                "total_bytes": human_format(orig_bytes),
-                "total_size": _format_bytes(orig_bytes),
-            }
-        _, serving_bytes = _leaf_stats(params, kernel_itemsize=quant_itemsize)
+        _, aqt_bytes, _ = _leaf_stats(params["aqt"])
+        serving_bytes += aqt_bytes
+    elif kernel_itemsize is None:
+        return {
+            "total_params": human_format(total_params),
+            "total_bytes": human_format(orig_bytes),
+            "total_size": _format_bytes(orig_bytes),
+        }
 
     return {
         "total_params": human_format(total_params),
