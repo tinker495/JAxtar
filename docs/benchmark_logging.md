@@ -48,7 +48,7 @@ One row per search configuration (`config_id = em_<em>_cw_<cw>_bs_<bs>`), with `
 
 - Always present: `config_id`, `is_representative`, `expansion_margin`, `cost_weight`, `batch_size`, `n_requested`, `n_attempted`, `n_solved`, `early_stopped`, `success_rate`, `nodes_median`, `nodes_mean`, `time_s_median`, `time_s_mean`, `path_cost`.
 - Benchmark datasets with optimal metadata: `n_optimal`, `optimal_rate`, `cost_gap`.
-- Comparison Reports prepend `run_id` and append `source_tier`, `accuracy_mae`, `accuracy_bias`, `accuracy_overest_rate`, `accuracy_overest_p95`, `accuracy_spearman`, `accuracy_consistency_violation`, and `accuracy_q_action_regret`.
+- Comparison Reports prepend `run_id` and append `source_tier`, `accuracy_mae`, `accuracy_bias`, `accuracy_overest_rate`, `accuracy_overest_p95`, `accuracy_spearman`, `accuracy_r_squared`, `accuracy_ccc`, `accuracy_consistency_violation`, and `accuracy_q_action_regret`.
 
 ### `results.csv`
 
@@ -75,7 +75,7 @@ In Comparison Reports (`mode: "compare"`), compatible runs (matching `puzzle_key
 
 During training (`jaxtar distance-train`), `BaseLogger` (`tensorboard`, `aim`, `wandb`, `none`) emits metrics under one flat 3-tier namespace:
 
-- **Scalars — `Eval/accuracy/*`**: `mae`, `bias`, `overest_rate`, `overest_p95`, `spearman`, `consistency_violation` (plus `q_action_regret` for Q-functions). Logged on every periodic JIT accuracy step (`--accuracy-eval-count`, starting at step `0`) and reused on overlapping search evaluation steps without double-logging.
+- **Scalars — `Eval/accuracy/*`**: `mae`, `bias`, `overest_rate`, `overest_p95`, `spearman`, `r_squared`, `ccc`, `consistency_violation` (plus `q_action_regret` for Q-functions). Logged on every periodic JIT accuracy step (`--accuracy-eval-count`, starting at step `0`) and reused on overlapping search evaluation steps without double-logging.
 - **Scalars — `Eval/search/*`**: `success_rate`, `nodes_median`, `time_s_median`, `path_cost` (plus `optimal_rate` and `cost_gap` when benchmark optimal metadata is present) from the representative search configuration (`is_representative=True`).
 - **Tables — `Eval/tables/summary`**: Full multi-configuration `summary.csv` table logged at each search evaluation step.
 - **Figures — `Eval/plots/summary`**: The `eval_summary.png` figure logged at each search evaluation step.
@@ -102,6 +102,8 @@ For heuristics, the distance estimate is `h(s)`. For Q-functions, the distance e
 - **`overest_rate`**: Fraction of states with `y_pred - y_true > 1e-3`.
 - **`overest_p95`**: 95th percentile of `max(y_pred - y_true, 0)`.
 - **`spearman`**: Spearman rank correlation between `y_true` and `y_pred`.
+- **`r_squared`**: Coefficient of determination `1 - sum((y_true - y_pred)^2) / sum((y_true - mean(y_true))^2)` measuring explained variance against reference distances.
+- **`ccc`**: Lin's Concordance Correlation Coefficient measuring both correlation and agreement with the `y_pred = y_true` identity line.
 - **`consistency_violation`**: Mean positive Bellman/triangle-inequality violation `mean(max(V(s) - (c(s, a) + V(s')), 0))` over canonical eval-set edges (including direct goal transitions `V(goal) = 0`).
 - **`q_action_regret`** (Q-functions on `benchmark_optimal` only): Mean excess Q-value `mean(max(Q(s, a*) - min_{a in valid(s)} Q(s, a), 0))` on the known optimal forward action `a*` (zero whenever `a*` is tied for minimum Q-value). Omitted on `trajectory_upper_bound` because random-walk inverse steps are not guaranteed optimal forward actions.
 

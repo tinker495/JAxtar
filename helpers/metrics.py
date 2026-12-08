@@ -23,6 +23,8 @@ ACCURACY_SCALAR_KEYS_HEURISTIC: tuple[str, ...] = (
     "overest_rate",
     "overest_p95",
     "spearman",
+    "r_squared",
+    "ccc",
     "consistency_violation",
 )
 ACCURACY_SCALAR_KEYS_QFUNCTION: tuple[str, ...] = (
@@ -69,6 +71,8 @@ COMPARE_ACCURACY_COLUMNS: tuple[str, ...] = (
     "accuracy_overest_rate",
     "accuracy_overest_p95",
     "accuracy_spearman",
+    "accuracy_r_squared",
+    "accuracy_ccc",
     "accuracy_consistency_violation",
     "accuracy_q_action_regret",
 )
@@ -288,12 +292,37 @@ def compute_distance_accuracy_metrics(
     yp = pred_arr[valid_row]
     diff = yp - yt
 
+    mean_true = float(np.mean(yt))
+    ss_total = float(np.sum((yt - mean_true) ** 2))
+    ss_residual = float(np.sum(diff**2))
+    if ss_total > 0.0:
+        r_squared = float(1.0 - (ss_residual / ss_total))
+    else:
+        r_squared = 1.0 if ss_residual == 0.0 else 0.0
+
+    mean_pred = float(np.mean(yp))
+    std_true = float(np.std(yt))
+    std_pred = float(np.std(yp))
+    if std_true == 0.0 or std_pred == 0.0:
+        pearson_corr = 1.0 if std_true == std_pred else 0.0
+    else:
+        corr = float(np.corrcoef(yt, yp)[0, 1])
+        pearson_corr = corr if math.isfinite(corr) else 0.0
+    ccc_denominator = std_true**2 + std_pred**2 + (mean_true - mean_pred) ** 2
+    ccc = (
+        float(2.0 * pearson_corr * std_true * std_pred / ccc_denominator)
+        if ccc_denominator > 0.0
+        else 1.0
+    )
+
     metrics: dict[str, float] = {
         "mae": float(np.mean(np.abs(diff))),
         "bias": float(np.mean(diff)),
         "overest_rate": float(np.mean(diff > OVERESTIMATION_EPS)),
         "overest_p95": float(np.quantile(np.maximum(0.0, diff), 0.95)),
         "spearman": _compute_spearman(yt, yp),
+        "r_squared": r_squared,
+        "ccc": ccc,
     }
 
     if edge_dst_idx is not None and edge_step_cost is not None:
