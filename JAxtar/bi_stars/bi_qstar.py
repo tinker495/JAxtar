@@ -76,9 +76,7 @@ def _bi_qstar_loop_builder(
     statecls = puzzle.State
     action_size = puzzle.action_size
     dist_sign = -1.0 if pessimistic_update else 1.0
-    min_expand_states = resolve_min_expand_states(
-        batch_size, action_size, puzzle.is_reversible, expansion_margin
-    )
+    min_expand_states = resolve_min_expand_states(batch_size, action_size, puzzle.is_reversible)
 
     variable_q_batch_switcher = variable_batch_switcher_builder(
         q_fn.batched_q_value,

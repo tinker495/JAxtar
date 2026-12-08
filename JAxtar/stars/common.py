@@ -64,7 +64,6 @@ def resolve_min_expand_states(
     batch_size: int,
     action_size: int,
     is_reversible: bool,
-    expansion_margin: float,
 ) -> int:
     """Compute the minimum states to expand so one step refills ~1 BGPQ insert block.
 
@@ -77,11 +76,8 @@ def resolve_min_expand_states(
     (passing ``look_ahead_pruning=False`` queues up to ``k * action_size`` entries
     and still meets this block target). Capped at
     ``max(1, int(POP_BATCH_FILLED_RATIO * batch_size))`` so the floor stays aligned
-    with the refill target, and kept at ``1`` when ``expansion_margin == 0`` to avoid
-    expanding beyond the exact minimum-score tier.
+    with the refill target across every finite ``expansion_margin >= 0``.
     """
-    if float(expansion_margin) == 0.0:
-        return 1
     estimated_successors = max(1, action_size - int(is_reversible))
     raw_floor = (batch_size + estimated_successors - 1) // estimated_successors
     refill_cap = max(1, int(POP_BATCH_FILLED_RATIO * batch_size))
@@ -407,8 +403,9 @@ class SearchResult:
             expansion_margin (float): Additive score slack above the best candidate in a
                 batch (in path-cost units). Candidates scoring up to
                 `best_score + expansion_margin` are expanded together:
-                - `expansion_margin = 0`: Expands only the exact minimum-score tier.
-                - `expansion_margin > 0`: Expands candidates within `+expansion_margin`.
+                - `expansion_margin >= 0` (finite): Expands candidates within
+                  `+expansion_margin`, always expanding at least `min_expand_states`
+                  when available.
                 - `expansion_margin = inf`: Fixed-batch expansion without margin filtering.
             min_expand_states (int): Minimum number of states selected to expand per
                 step when `expansion_margin` is finite (`1 <= min_expand_states <= batch_size`).

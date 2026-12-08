@@ -74,9 +74,7 @@ def _bi_astar_d_loop_builder(
     """
     statecls = puzzle.State
     action_size = puzzle.action_size
-    min_expand_states = resolve_min_expand_states(
-        batch_size, action_size, puzzle.is_reversible, expansion_margin
-    )
+    min_expand_states = resolve_min_expand_states(batch_size, action_size, puzzle.is_reversible)
 
     variable_heuristic_batch_switcher = variable_batch_switcher_builder(
         heuristic.batched_distance,

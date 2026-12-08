@@ -88,9 +88,7 @@ def _bi_astar_loop_builder(
         min_batch_size=MIN_EVAL_BATCH_SIZE,
         pad_value=jnp.inf,
     )
-    min_expand_states = resolve_min_expand_states(
-        batch_size, action_size, puzzle.is_reversible, expansion_margin
-    )
+    min_expand_states = resolve_min_expand_states(batch_size, action_size, puzzle.is_reversible)
 
     def init_loop_state(
         solve_config: Puzzle.SolveConfig,
