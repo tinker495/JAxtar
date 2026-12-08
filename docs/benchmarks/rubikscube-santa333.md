@@ -6,31 +6,32 @@
 # DeepCubeA Configuration
 - Batch Size: 10K / Max Node Size: 20M / Cost Weight: 0.6 / Expansion Margin: inf
 - Hardware: NVIDIA GeForce RTX 4080 SUPER
-- Software: JAX 0.11.2 / JAxtar `903d5cd6` / PuXle `bdeab19` / Xtructure `bb0c0b9`
-- Avg Nodes is `generated_size`: hash-table usage for eager A* / Beam, and expansions × branching factor for the deferred family (A* Deferred, Q*), so the column is comparable across both families
+- Software: JAX 0.12.1 / JAxtar v0.1.2 (`2db26ceb`) / PuXle v0.2.1 (`1dbf502`) / Xtructure v0.1.5 (`8854157`)
+- Avg Nodes is `generated_size`: hash-table usage for eager A* / Beam slots for Beam Search & Q-Beam Search, and expansions × branching factor for the deferred family (A* Deferred, Q*), so the column is comparable across both families
+- Accuracy metrics (`MAE`, `Spearman ρ`, `R²`, `CCC`) are evaluated in Stage 1 on the frozen `trajectory_upper_bound` eval set (`n=18,555`; `h(s)` for heuristic models, `min_a Q(s, a)` for Q-functions)
 
-| Algorithm | Model | Success Rate | Avg Time (s) | Avg Nodes | Avg Path Cost | R² (Heuristic) | CCC (Heuristic) | Notes |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| A* | Diffusion Distance - 14.7M params | 100% | 1.290s | 2.6M | 20.27 | 0.937 | 0.972 | - |
-| A* | Diffusion Distance - 14.7M params(int8) | 100% | 0.918s | 2.6M | 20.29 | 0.943 | 0.974 | - |
-| A* | Diffusion Distance - 4M params | 100% | 0.426s | 2.67M | 20.66 | 0.948 | 0.976 | - |
-| A* | Diffusion Distance - 4M params(int8) | 100% | 0.336s | 2.68M | 20.71 | 0.951 | 0.977 | - |
-| A* Deferred | Diffusion Distance - 14.7M params | 100% | 1.237s | 3.01M | 20.29 | 0.939 | 0.972 | - |
-| A* Deferred | Diffusion Distance - 14.7M params(int8) | 100% | 0.912s | 3.01M | 20.29 | 0.943 | 0.974 | - |
-| A* Deferred | Diffusion Distance - 4M params | 100% | 0.416s | 3.07M | 20.66 | 0.948 | 0.976 | - |
-| A* Deferred | Diffusion Distance - 4M params(int8) | 100% | 0.330s | 3.07M | 20.71 | 0.950 | 0.977 | - |
-| Q* | Diffusion Distance warmup - 14.7M params | 100% | 0.175s | 3.04M | 20.49 | 0.940 | 0.973 | - |
-| Q* | Diffusion Distance warmup - 14.7M params(int8) | 100% | 0.157s | 3.04M | 20.51 | 0.942 | 0.973 | - |
-| Q* | Diffusion Distance warmup - 4M params | 100% | 0.114s | 3.11M | 20.90 | 0.940 | 0.971 | - |
-| Q* | Diffusion Distance warmup - 4M params(int8) | 100% | 0.111s | 3.13M | 21.02 | 0.941 | 0.971 | - |
-| Beam Search | Diffusion Distance - 14.7M params | 100% | 1.225s | 177K | 20.27 | 0.942 | 0.974 | - |
-| Beam Search | Diffusion Distance - 14.7M params(int8) | 100% | 0.877s | 177K | 20.29 | 0.947 | 0.976 | - |
-| Beam Search | Diffusion Distance - 4M params | 100% | 0.350s | 181K | 20.66 | 0.953 | 0.978 | - |
-| Beam Search | Diffusion Distance - 4M params(int8) | 100% | 0.265s | 181K | 20.71 | 0.955 | 0.979 | - |
-| Q-Beam Search | Diffusion Distance warmup - 14.7M params | 100% | 0.080s | 133K | 20.68 | 0.455 | 0.742 | - |
-| Q-Beam Search | Diffusion Distance warmup - 14.7M params(int8) | 100% | 0.059s | 133K | 20.71 | 0.454 | 0.741 | - |
-| Q-Beam Search | Diffusion Distance warmup - 4M params | 100% | 0.041s | 136K | 21.10 | 0.460 | 0.736 | - |
-| Q-Beam Search | Diffusion Distance warmup - 4M params(int8) | 100% | 0.024s | 137K | 21.17 | 0.459 | 0.734 | - |
+| Algorithm | Model | Success Rate | Avg Time (s) | Avg Nodes | Avg Path Cost | MAE | Spearman ρ | R² | CCC | Notes |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| A* | Diffusion Distance - 14.7M params | 100% | 1.206s | 2.61M | 20.32 | 2.074 | 0.902 | 0.830 | 0.905 | - |
+| A* | Diffusion Distance - 14.7M params(int8) | 100% | 0.945s | 2.6M | 20.27 | 2.097 | 0.902 | 0.829 | 0.904 | - |
+| A* | Diffusion Distance - 4M params | 100% | 0.377s | 2.67M | 20.68 | 2.154 | 0.897 | 0.819 | 0.898 | - |
+| A* | Diffusion Distance - 4M params(int8) | 100% | 0.306s | 2.66M | 20.59 | 2.173 | 0.896 | 0.818 | 0.897 | - |
+| A* Deferred | Diffusion Distance - 14.7M params | 100% | 1.244s | 3.01M | 20.32 | 2.074 | 0.902 | 0.830 | 0.905 | - |
+| A* Deferred | Diffusion Distance - 14.7M params(int8) | 100% | 0.918s | 3M | 20.27 | 2.097 | 0.902 | 0.829 | 0.904 | - |
+| A* Deferred | Diffusion Distance - 4M params | 100% | 0.380s | 3.06M | 20.66 | 2.154 | 0.897 | 0.819 | 0.898 | - |
+| A* Deferred | Diffusion Distance - 4M params(int8) | 100% | 0.276s | 3.05M | 20.59 | 2.173 | 0.896 | 0.818 | 0.897 | - |
+| Q* | Diffusion Distance warmup - 14.7M params | 100% | 0.130s | 3.03M | 20.46 | 2.148 | 0.901 | 0.810 | 0.893 | - |
+| Q* | Diffusion Distance warmup - 14.7M params(int8) | 100% | 0.111s | 3.03M | 20.44 | 2.151 | 0.901 | 0.810 | 0.892 | - |
+| Q* | Diffusion Distance warmup - 4M params | 100% | 0.080s | 3.11M | 20.90 | 2.253 | 0.892 | 0.794 | 0.883 | - |
+| Q* | Diffusion Distance warmup - 4M params(int8) | 100% | 0.075s | 3.12M | 20.98 | 2.262 | 0.891 | 0.793 | 0.882 | - |
+| Beam Search | Diffusion Distance - 14.7M params | 100% | 1.219s | 177K | 20.32 | 2.074 | 0.902 | 0.830 | 0.905 | - |
+| Beam Search | Diffusion Distance - 14.7M params(int8) | 100% | 0.893s | 177K | 20.27 | 2.097 | 0.902 | 0.829 | 0.904 | - |
+| Beam Search | Diffusion Distance - 4M params | 100% | 0.340s | 181K | 20.68 | 2.154 | 0.897 | 0.819 | 0.898 | - |
+| Beam Search | Diffusion Distance - 4M params(int8) | 100% | 0.236s | 180K | 20.59 | 2.173 | 0.896 | 0.818 | 0.897 | - |
+| Q-Beam Search | Diffusion Distance warmup - 14.7M params | 100% | 0.088s | 180K | 20.61 | 2.148 | 0.901 | 0.810 | 0.893 | - |
+| Q-Beam Search | Diffusion Distance warmup - 14.7M params(int8) | 100% | 0.087s | 180K | 20.59 | 2.151 | 0.901 | 0.810 | 0.892 | - |
+| Q-Beam Search | Diffusion Distance warmup - 4M params | 100% | 0.036s | 185K | 21.05 | 2.253 | 0.892 | 0.794 | 0.883 | - |
+| Q-Beam Search | Diffusion Distance warmup - 4M params(int8) | 100% | 0.033s | 185K | 21.15 | 2.262 | 0.891 | 0.793 | 0.882 | - |
 
 # CayleyPy Batch Size Configuration
 - Batch Size: 2^18 / Max Node Size: 20M / Cost Weight: 0.9 / Expansion Margin: inf

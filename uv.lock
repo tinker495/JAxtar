@@ -1155,7 +1155,7 @@ wheels = [
 
 [[package]]
 name = "jaxtar"
-version = "0.1.1"
+version = "0.1.2"
 source = { editable = "." }
 dependencies = [
     { name = "aim" },
@@ -2040,7 +2040,7 @@ wheels = [
 [[package]]
 name = "puxle"
 version = "0.2.0"
-source = { git = "https://github.com/tinker495/PuXle.git?rev=main#1b369ea11e6b862a91f34f07a2878ad22b84b6fc" }
+source = { git = "https://github.com/tinker495/PuXle.git?rev=main#1dbf502c37a5a0da883a572c97f0e3c93d4f8a13" }
 dependencies = [
     { name = "aqtp" },
     { name = "cayleypy" },
@@ -2741,7 +2741,7 @@ wheels = [
 [[package]]
 name = "xtructure"
 version = "0.1.4"
-source = { git = "https://github.com/tinker495/xtructure.git?rev=main#45b442c96c8a9ca8500911f4c84348799ad5737f" }
+source = { git = "https://github.com/tinker495/xtructure.git?rev=main#8854157063ea119747f9eb7f8f89f18302a75301" }
 dependencies = [
     { name = "absl-py" },
     { name = "chex" },

@@ -24,35 +24,36 @@ The following model configurations are used throughout the benchmark results. Ea
 # DeepCubeA Configuration
 - Batch Size: 10K / Max Node Size: 20M / Cost Weight: 0.6 / Expansion Margin: inf
 - Hardware: NVIDIA GeForce RTX 4080 SUPER
-- Software: JAX 0.11.2 / JAxtar `903d5cd6` / PuXle `bdeab19` / Xtructure `bb0c0b9`
-- Avg Nodes is `generated_size`: hash-table usage for eager A* / Beam, and expansions × branching factor for the deferred family (A* Deferred, Q*), so the column is comparable across both families
-- DAVI / Q-learning rows are from the previous run (JAxtar `97d1bc72` / PuXle `b522d057` / Xtructure `b1844d4c`); timings are not directly comparable to the diffusion rows.
+- Software: JAX 0.12.1 / JAxtar v0.1.2 (`2db26ceb`) / PuXle v0.2.1 (`1dbf502`) / Xtructure v0.1.5 (`8854157`)
+- Avg Nodes is `generated_size`: hash-table usage for eager A* / Beam slots for Beam Search & Q-Beam Search, and expansions × branching factor for the deferred family (A* Deferred, Q*), so the column is comparable across both families
+- Accuracy metrics (`MAE`, `Spearman ρ`, `R²`, `CCC`) are evaluated in Stage 1 on the frozen `benchmark_optimal` eval set (`n=18,344`; `h(s)` for heuristic models, `min_a Q(s, a)` for Q-functions)
+- DAVI / Q-learning rows are from the previous run (JAxtar `97d1bc72` / PuXle `b522d057` / Xtructure `b1844d4c`); timings and path-based R²/CCC are not directly comparable to the Stage 1 diffusion rows.
 
-| Algorithm | Model | Success Rate / Optimal Rate | Avg Time (s) | Avg Nodes | Avg Path Cost | R² (Heuristic) | CCC (Heuristic) | Notes |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| A* | DAVI loss thresholded(0.1) - 14.7M params | 99.80% / 70.24% | 6.812s | 7.67M | 21.23 | 0.797 | 0.872 | Use 50M max nodes |
-| A* | Diffusion Distance - 14.7M params | 100% / 57.90% | 0.857s | 1.81M | 21.53 | 0.897 | 0.954 | |
-| A* | Diffusion Distance - 14.7M params(int8) | 100% / 57.20% | 0.636s | 1.81M | 21.54 | 0.894 | 0.953 | |
-| A* | Diffusion Distance - 4M params | 100% / 47.70% | 0.296s | 1.84M | 21.77 | 0.886 | 0.949 | |
-| A* | Diffusion Distance - 4M params(int8) | 100% / 47.70% | 0.235s | 1.84M | 21.78 | 0.887 | 0.949 | |
-| A* Deferred | DAVI loss thresholded(0.1) - 14.7M params | 100.00% / 70.20% | 7.362s | 764K | 21.24 | 0.797 | 0.872 | |
-| A* Deferred | Diffusion Distance - 14.7M params | 100% / 57.90% | 0.904s | 2.05M | 21.53 | 0.897 | 0.954 | |
-| A* Deferred | Diffusion Distance - 14.7M params(int8) | 100% / 57.20% | 0.637s | 2.05M | 21.54 | 0.894 | 0.953 | |
-| A* Deferred | Diffusion Distance - 4M params | 100% / 47.70% | 0.307s | 2.08M | 21.77 | 0.886 | 0.949 | |
-| A* Deferred | Diffusion Distance - 4M params(int8) | 100% / 47.60% | 0.240s | 2.08M | 21.78 | 0.887 | 0.949 | |
-| Q* | Q-learning loss thresholded(0.1) - 14.7M params | 100% / 28.60% | 1.236s | 264K | 22.39 | 0.871 | 0.923 | |
-| Q* | Diffusion Distance warmup - 14.7M params | 100% / 52.20% | 0.159s | 2.06M | 21.65 | 0.918 | 0.962 | |
-| Q* | Diffusion Distance warmup - 14.7M params(int8) | 100% / 52.00% | 0.135s | 2.06M | 21.66 | 0.917 | 0.961 | |
-| Q* | Diffusion Distance warmup - 4M params | 100% / 42.20% | 0.103s | 2.09M | 21.93 | 0.911 | 0.958 | |
-| Q* | Diffusion Distance warmup - 4M params(int8) | 100% / 40.20% | 0.099s | 2.09M | 21.97 | 0.909 | 0.958 | |
-| Beam Search | Diffusion Distance - 14.7M params | 100% / 57.50% | 0.800s | 187K | 21.55 | 0.897 | 0.954 | |
-| Beam Search | Diffusion Distance - 14.7M params(int8) | 100% / 56.90% | 0.559s | 187K | 21.56 | 0.894 | 0.953 | |
-| Beam Search | Diffusion Distance - 4M params | 100% / 47.60% | 0.228s | 189K | 21.78 | 0.886 | 0.949 | |
-| Beam Search | Diffusion Distance - 4M params(int8) | 100% / 46.60% | 0.176s | 189K | 21.81 | 0.887 | 0.949 | |
-| Q-Beam Search | Diffusion Distance warmup - 14.7M params | 100% / 49.40% | 0.095s | 137K | 21.72 | 0.918 | 0.962 | |
-| Q-Beam Search | Diffusion Distance warmup - 14.7M params(int8) | 100% / 48.90% | 0.061s | 137K | 21.73 | 0.917 | 0.961 | |
-| Q-Beam Search | Diffusion Distance warmup - 4M params | 100% / 37.80% | 0.028s | 138K | 22.06 | 0.911 | 0.958 | |
-| Q-Beam Search | Diffusion Distance warmup - 4M params(int8) | 100% / 38.30% | 0.024s | 138K | 22.04 | 0.909 | 0.958 | |
+| Algorithm | Model | Success Rate / Optimal Rate | Avg Time (s) | Avg Nodes | Avg Path Cost | MAE | Spearman ρ | R² | CCC | Notes |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| A* | DAVI loss thresholded(0.1) - 14.7M params | 99.80% / 70.24% | 6.812s | 7.67M | 21.23 | - | - | 0.797 | 0.872 | Use 50M max nodes |
+| A* | Diffusion Distance - 14.7M params | 100% / 58.30% | 0.865s | 1.81M | 21.52 | 1.434 | 0.944 | 0.834 | 0.927 | |
+| A* | Diffusion Distance - 14.7M params(int8) | 100% / 57.40% | 0.613s | 1.81M | 21.55 | 1.470 | 0.944 | 0.830 | 0.925 | |
+| A* | Diffusion Distance - 4M params | 100% / 47.70% | 0.268s | 1.84M | 21.78 | 1.545 | 0.936 | 0.815 | 0.919 | |
+| A* | Diffusion Distance - 4M params(int8) | 100% / 46.40% | 0.218s | 1.84M | 21.80 | 1.550 | 0.936 | 0.817 | 0.919 | |
+| A* Deferred | DAVI loss thresholded(0.1) - 14.7M params | 100.00% / 70.20% | 7.362s | 764K | 21.24 | - | - | 0.797 | 0.872 | |
+| A* Deferred | Diffusion Distance - 14.7M params | 100% / 58.40% | 0.879s | 2.04M | 21.52 | 1.434 | 0.944 | 0.834 | 0.927 | |
+| A* Deferred | Diffusion Distance - 14.7M params(int8) | 100% / 57.70% | 0.623s | 2.04M | 21.54 | 1.470 | 0.944 | 0.830 | 0.925 | |
+| A* Deferred | Diffusion Distance - 4M params | 100% / 47.70% | 0.273s | 2.07M | 21.78 | 1.545 | 0.936 | 0.815 | 0.919 | |
+| A* Deferred | Diffusion Distance - 4M params(int8) | 100% / 46.30% | 0.211s | 2.07M | 21.81 | 1.550 | 0.936 | 0.817 | 0.919 | |
+| Q* | Q-learning loss thresholded(0.1) - 14.7M params | 100% / 28.60% | 1.236s | 264K | 22.39 | - | - | 0.871 | 0.923 | |
+| Q* | Diffusion Distance warmup - 14.7M params | 100% / 52.20% | 0.122s | 2.06M | 21.65 | 1.286 | 0.945 | 0.866 | 0.939 | |
+| Q* | Diffusion Distance warmup - 14.7M params(int8) | 100% / 51.70% | 0.101s | 2.06M | 21.66 | 1.300 | 0.945 | 0.865 | 0.938 | |
+| Q* | Diffusion Distance warmup - 4M params | 100% / 42.50% | 0.070s | 2.09M | 21.91 | 1.367 | 0.938 | 0.855 | 0.933 | |
+| Q* | Diffusion Distance warmup - 4M params(int8) | 100% / 40.20% | 0.069s | 2.09M | 21.97 | 1.384 | 0.938 | 0.853 | 0.932 | |
+| Beam Search | Diffusion Distance - 14.7M params | 100% / 57.90% | 0.829s | 187K | 21.53 | 1.434 | 0.944 | 0.834 | 0.927 | |
+| Beam Search | Diffusion Distance - 14.7M params(int8) | 100% / 56.90% | 0.580s | 187K | 21.55 | 1.470 | 0.944 | 0.830 | 0.925 | |
+| Beam Search | Diffusion Distance - 4M params | 100% / 47.20% | 0.232s | 189K | 21.79 | 1.545 | 0.936 | 0.815 | 0.919 | |
+| Beam Search | Diffusion Distance - 4M params(int8) | 100% / 46.20% | 0.165s | 189K | 21.81 | 1.550 | 0.936 | 0.817 | 0.919 | |
+| Q-Beam Search | Diffusion Distance warmup - 14.7M params | 100% / 51.70% | 0.081s | 188K | 21.66 | 1.286 | 0.945 | 0.866 | 0.939 | |
+| Q-Beam Search | Diffusion Distance warmup - 14.7M params(int8) | 100% / 51.40% | 0.064s | 188K | 21.67 | 1.300 | 0.945 | 0.865 | 0.938 | |
+| Q-Beam Search | Diffusion Distance warmup - 4M params | 100% / 41.40% | 0.040s | 191K | 21.95 | 1.367 | 0.938 | 0.855 | 0.933 | |
+| Q-Beam Search | Diffusion Distance warmup - 4M params(int8) | 100% / 40.00% | 0.037s | 191K | 21.99 | 1.384 | 0.938 | 0.853 | 0.932 | |
 
 # CayleyPy Batch Size Configuration
 - Batch Size: 2^18 / Max Node Size: 20M / Cost Weight: 0.9 / Expansion Margin: inf
