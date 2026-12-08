@@ -39,7 +39,7 @@ from JAxtar.solution_trace import (
 )
 
 # Target valid-entry fill ratio at which the PQ refill loop stops popping extra blocks.
-BATCH_REFILL_TARGET_RATIO = 0.90
+BATCH_REFILL_TARGET_RATIO = 0.85
 
 SearchResultT = TypeVar("SearchResultT", bound="SearchResult")
 
