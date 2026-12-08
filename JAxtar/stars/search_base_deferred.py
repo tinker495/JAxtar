@@ -26,7 +26,6 @@ from JAxtar.stars.common import (
     insert_priority_queue_batches,
     insert_start,
     record_pq_pop,
-    reinsert_refill_overflow,
     search_continues,
     select_expansion_batch,
     should_continue_refill,
@@ -140,9 +139,11 @@ class DeferredSearchResult(SearchResult):
         is_backward: bool = False,
     ) -> tuple["DeferredSearchResult", Current, Puzzle.State, jax.Array]:
         """
-        Removes and returns the minimum elements from the priority queue while maintaining
-        the heap property. This function handles batched operations efficiently,
-        respecting `expansion_margin` to control search width without losing nodes.
+        Removes and returns the minimum elements from the priority queue, staging
+        refill overflow and margin-rejected rows in ``search_result.pending_pq_*`` so
+        the next ``insert_priority_queue_batches`` call reinserts them alongside new
+        candidates without losing nodes. Callers must flush staged rows before popping
+        again.
 
         Each popped (S, A) edge is applied to generate S' inside the refill loop, and
         S' is deduplicated there, so the returned batch contains only unique S'
@@ -370,23 +371,18 @@ class DeferredSearchResult(SearchResult):
 
         final_parents = final_val.parent
 
-        search_result.priority_queue = reinsert_refill_overflow(
-            search_result.priority_queue, overflow_keys, overflow_vals, delete_calls
-        )
-
-        next_queue, final_process_mask = select_expansion_batch(
-            search_result.priority_queue,
+        search_result, final_process_mask = select_expansion_batch(
+            search_result,
             final_key,
             final_val,
-            expansion_margin=search_result.expansion_margin,
-            min_expand_states=search_result.min_expand_states,
-            fixed_batch_pop=search_result.fixed_batch_pop,
+            overflow_keys,
+            overflow_vals,
+            delete_calls,
         )
 
         search_result = record_pq_pop(search_result, final_process_mask, delete_calls, popped_total)
 
         final_costs = jnp.where(final_process_mask, final_costs, jnp.inf)
-        search_result.priority_queue = next_queue
 
         # The table has not changed since expansion. Reuse the resolved slots;
         # the allocator still arbitrates conflicts among this final batch's misses.

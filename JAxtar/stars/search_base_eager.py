@@ -22,7 +22,6 @@ from JAxtar.stars.common import (
     SearchResult,
     insert_start,
     record_pq_pop,
-    reinsert_refill_overflow,
     search_continues,
     select_expansion_batch,
     should_continue_refill,
@@ -86,9 +85,11 @@ class EagerSearchResult(SearchResult):
 
     def pop_full(search_result) -> tuple["EagerSearchResult", Current, jax.Array]:
         """
-        Removes and returns the minimum elements from the priority queue while maintaining
-        the heap property. This function handles batched operations efficiently,
-        respecting `expansion_margin` to control search width without losing nodes.
+        Removes and returns the minimum elements from the priority queue, staging
+        refill overflow and margin-rejected rows in ``search_result.pending_pq_*`` so
+        the next ``insert_priority_queue_batches`` call reinserts them alongside new
+        candidates without losing nodes. Callers must flush staged rows before popping
+        again.
 
         Args:
             search_result (SearchResult): The current search state
@@ -154,22 +155,16 @@ class EagerSearchResult(SearchResult):
             (search_result, min_key, min_val, buffer, buffer_val, delete_calls0, popped0),
         )
 
-        search_result.priority_queue = reinsert_refill_overflow(
-            search_result.priority_queue, overflow_keys, overflow_vals, delete_calls
-        )
-
-        next_queue, final_process_mask = select_expansion_batch(
-            search_result.priority_queue,
+        search_result, final_process_mask = select_expansion_batch(
+            search_result,
             min_key,
             min_val,
-            expansion_margin=search_result.expansion_margin,
-            min_expand_states=search_result.min_expand_states,
-            fixed_batch_pop=search_result.fixed_batch_pop,
+            overflow_keys,
+            overflow_vals,
+            delete_calls,
         )
 
         search_result = record_pq_pop(search_result, final_process_mask, delete_calls, popped_total)
-
-        search_result.priority_queue = next_queue
 
         # Same scalar for every selected index, so duplicates cannot disagree.
         search_result.pop_generation = xnp.update_on_condition(

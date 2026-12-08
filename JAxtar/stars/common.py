@@ -15,6 +15,7 @@ from typing import Annotated, Callable, TypeVar
 import jax
 import jax.numpy as jnp
 import numpy as np
+import xtructure.numpy as xnp
 from puxle import Puzzle
 from xtructure import (
     BGPQ,
@@ -24,7 +25,6 @@ from xtructure import (
     Xtructurable,
     base_dataclass,
 )
-from xtructure.numpy import where as xnp_where
 
 from JAxtar.annotate import (
     ACTION_DTYPE,
@@ -37,6 +37,7 @@ from JAxtar.solution_trace import (
     SolutionTrace,
     action_pad_int,
 )
+from JAxtar.utils.array_ops import pack_active_prefix
 
 POP_BATCH_FILLED_RATIO = 0.99  # ratio of batch to be filled before popping
 
@@ -44,20 +45,6 @@ SearchResultT = TypeVar("SearchResultT", bound="SearchResult")
 
 # Fields every search result keeps as static pytree metadata; families may add more.
 SEARCH_RESULT_STATIC_FIELDS = ("action_size", "fixed_batch_pop")
-
-
-def reinsert_refill_overflow(
-    queue: BGPQ, keys: jax.Array, values: Xtructurable, delete_calls: jax.Array
-) -> BGPQ:
-    """Only a refill can produce overflow entries from the merged batches."""
-    refilled = delete_calls > 1
-    # The stable merge puts the initial all-inf row before equal buffer padding.
-    # Preserve its default payload in those slots when bypassing the heap walk.
-    pad = ~refilled & jnp.isposinf(queue.key_buffer)
-    queue = queue.replace(val_buffer=xnp_where(pad, values[:-1], queue.val_buffer))
-    return jax.lax.fori_loop(
-        0, refilled.astype(jnp.int32), lambda _, q: q.insert_sorted(keys, values), queue
-    )
 
 
 def resolve_min_expand_states(
@@ -114,30 +101,65 @@ def should_continue_refill(search_result: "SearchResult", key: jax.Array) -> jax
 
 
 def select_expansion_batch(
-    priority_queue: BGPQ,
+    search_result: SearchResultT,
     key: jax.Array,
     value: Xtructurable,
-    *,
-    expansion_margin: jax.Array,
-    min_expand_states: int | jax.Array,
-    fixed_batch_pop: bool,
-) -> tuple[BGPQ, jax.Array]:
-    """Select candidates within ``best_key + expansion_margin`` and reinsert rejected entries."""
+    overflow_keys: jax.Array,
+    overflow_vals: Xtructurable,
+    delete_calls: jax.Array,
+) -> tuple[SearchResultT, jax.Array]:
+    """Select candidates to expand and stage overflow/rejected rows for the next PQ insert.
+
+    Deferring reinsertion avoids standalone pop-time heapify walks: the staged sorted rows
+    are prepended to the next step's ``insert_priority_queue_batches`` call so BGPQ's
+    multi-row wavefront sinks overflow, margin-rejected, and newly expanded rows together
+    in their original ``[overflow, rejected, new_candidates]`` order.
+    """
     filled = jnp.isfinite(key)
-    if fixed_batch_pop:
-        return priority_queue, filled
+    has_ovf = jnp.logical_and(delete_calls > 1, jnp.isfinite(overflow_keys[0]))
+    key_dtype = search_result.pending_pq_keys.dtype
+
+    if search_result.fixed_batch_pop:
+        pending_keys = overflow_keys[jnp.newaxis, :].astype(key_dtype)
+        pending_vals = xnp.expand_dims(overflow_vals, axis=0)
+        search_result = replace(
+            search_result,
+            pending_pq_keys=pending_keys,
+            pending_pq_vals=pending_vals,
+            pending_pq_rows=has_ovf.astype(jnp.int32),
+        )
+        return search_result, filled
 
     # Guard with `where(filled, key, inf)` so in-place invalidation or non-finite entries
     # cannot corrupt the margin threshold. Compare in float32 so float16 ULP rounding and
     # overflow cannot swallow small margins.
     best_key = jnp.min(jnp.where(filled, key, jnp.inf)).astype(jnp.float32)
-    threshold = best_key + expansion_margin.astype(jnp.float32) + 1e-6
+    threshold = best_key + search_result.expansion_margin.astype(jnp.float32) + 1e-6
     process_mask = jnp.less_equal(key.astype(jnp.float32), threshold)
-    min_expand_mask = jnp.cumsum(filled, dtype=jnp.int32) <= min_expand_states
+    min_expand_mask = jnp.cumsum(filled, dtype=jnp.int32) <= search_result.min_expand_states
     selected = filled & (process_mask | min_expand_mask)
     rejected = filled & ~selected
-    next_queue = priority_queue.insert_sorted_masked(key, value, rejected)
-    return next_queue, selected
+
+    (rej_keys, rej_vals), _ = pack_active_prefix(
+        rejected,
+        (key, value),
+        (jnp.full_like(key, jnp.inf), type(value).default(key.shape)),
+    )
+    has_rej = jnp.any(rejected)
+
+    # Keep [overflow, rejected] contiguous at rows 0..pending_rows-1 so the next
+    # insert_sorted_rows call preserves exact sequential reinsertion order.
+    row0_keys = jnp.where(has_ovf, overflow_keys, rej_keys)
+    row0_vals = xnp.where(has_ovf, overflow_vals, rej_vals)
+    pending_keys = jnp.stack([row0_keys, rej_keys], axis=0).astype(key_dtype)
+    pending_vals = xnp.stack([row0_vals, rej_vals], axis=0)
+    search_result = replace(
+        search_result,
+        pending_pq_keys=pending_keys,
+        pending_pq_vals=pending_vals,
+        pending_pq_rows=has_ovf.astype(jnp.int32) + has_rej.astype(jnp.int32),
+    )
+    return search_result, selected
 
 
 def insert_priority_queue_batches(
@@ -149,17 +171,17 @@ def insert_priority_queue_batches(
     presorted: bool = False,
     prefix_rows: bool = False,
 ) -> SearchResultT:
-    """Insert action-major candidate batches into the priority queue.
+    """Insert staged pop-reinsert rows and action-major candidate batches into the PQ.
 
     Shared by both expansion families (single and bidirectional) to keep
     insertion semantics identical before the family's pop.
     ``presorted`` skips BGPQ's per-row sort when the flattened candidate set
     was already sorted before being split into rows.
     ``prefix_rows`` is the caller's promise that the selected entries occupy a
-    prefix of the flattened batch (eager A* partitions candidates that way, Q*
-    sorts them globally), so the rows with work are the first
-    ``ceil(count / row_width)``. They go through BGPQ's multi-row insert, which
-    sinks all rows in one batched wavefront instead of one full insert per row.
+    prefix of the flattened batch (eager A* partitions candidates that way, deferred
+    variants sort them globally), so pending rows and the first
+    ``ceil(count / row_width)`` candidate rows go through BGPQ's multi-row insert
+    in one batched wavefront instead of separate pop-time and expand-time walks.
     """
 
     def _insert(sr: SearchResultT, key_row, val_row):
@@ -179,13 +201,52 @@ def insert_priority_queue_batches(
         )
         return sr, None
 
+    def _sort_row(key_row: jax.Array, val_row: Xtructurable):
+        sorted_key, sorted_idx = jax.lax.sort_key_val(
+            key_row, jnp.arange(key_row.shape[0]), is_stable=True
+        )
+        return sorted_key, val_row[sorted_idx]
+
+    n_pending = search_result.pending_pq_rows
     if prefix_rows:
         row_width = keys.shape[1]
-        n_rows = (jnp.sum(masks, dtype=jnp.int32) + row_width - 1) // row_width
-        pq = search_result.priority_queue
-        insert_rows = pq.insert_sorted_rows if presorted else pq.insert_rows
-        search_result.priority_queue = insert_rows(keys, vals, n_rows)
+        n_new = (jnp.sum(masks, dtype=jnp.int32) + row_width - 1) // row_width
+        if not presorted:
+            # Sort only the new candidate rows (gated on n_new > 0) before merging with
+            # already-sorted pending rows: this avoids re-sorting pending rows and keeps
+            # the batched sort at (action_size, batch_size) inside the GPU command buffer.
+            keys, vals = jax.lax.fori_loop(
+                0,
+                (n_new > 0).astype(jnp.int32),
+                lambda _, carry: jax.vmap(_sort_row)(*carry),
+                (keys, vals),
+            )
+
+        max_pending = search_result.pending_pq_keys.shape[0]
+        total_slots = max_pending + keys.shape[0]
+
+        combined_keys = jnp.concatenate([search_result.pending_pq_keys, keys], axis=0)
+        combined_vals = xnp.concatenate([search_result.pending_pq_vals, vals], axis=0)
+        idx = jnp.arange(total_slots, dtype=jnp.int32)
+        # Drop the unused (max_pending - n_pending) gap between pending rows and new
+        # candidate rows; trailing slots past n_pending + n_new are unread and clamped
+        # in-bounds so the gather never indexes past total_slots - 1.
+        src_idx = jnp.minimum(
+            jnp.where(idx < n_pending, idx, idx + (max_pending - n_pending)),
+            total_slots - 1,
+        )
+        merged_keys = combined_keys[src_idx]
+        merged_vals = combined_vals[src_idx]
+
+        search_result.priority_queue = search_result.priority_queue.insert_sorted_rows(
+            merged_keys, merged_vals, n_pending + n_new
+        )
+        search_result.pending_pq_rows = jnp.array(0, dtype=jnp.int32)
     else:
+        search_result.priority_queue = search_result.priority_queue.insert_sorted_rows(
+            search_result.pending_pq_keys, search_result.pending_pq_vals, n_pending
+        )
+        search_result.pending_pq_rows = jnp.array(0, dtype=jnp.int32)
         search_result, _ = jax.lax.scan(_scan, search_result, (keys, vals, masks))
 
     def _update_pq_insert(sr: SearchResultT):
@@ -348,6 +409,9 @@ class SearchResult:
 
     hashtable: HashTable  # hash table
     priority_queue: BGPQ  # priority queue
+    pending_pq_keys: jax.Array  # staged sorted pop overflow/rejected keys for next insert
+    pending_pq_vals: Xtructurable  # staged sorted pop overflow/rejected queue payloads
+    pending_pq_rows: jax.Array  # active row count in pending_pq_keys/vals (0..max_pending)
     action_size: int  # number of actions available from each state
     expansion_margin: jax.Array  # additive candidate score slack above the best score
     min_expand_states: jax.Array  # minimum states selected to expand per step
@@ -427,6 +491,11 @@ class SearchResult:
             statecls, seed, max_nodes, CUCKOO_TABLE_N, HASH_SIZE_MULTIPLIER
         )
         priority_queue = BGPQ.build(max_nodes, batch_size, queue_value, KEY_DTYPE)
+        fixed_batch_pop = math.isinf(margin_val)
+        max_pending = 1 if fixed_batch_pop else 2
+        pending_pq_keys = jnp.full((max_pending, batch_size), jnp.inf, dtype=KEY_DTYPE)
+        pending_pq_vals = queue_value.default((max_pending, batch_size))
+        pending_pq_rows = jnp.array(0, dtype=jnp.int32)
 
         # Initialize arrays for tracking costs and state relationships
         # +1 for -1 index as a dummy node
@@ -443,10 +512,13 @@ class SearchResult:
         return family(
             hashtable=hashtable,
             priority_queue=priority_queue,
+            pending_pq_keys=pending_pq_keys,
+            pending_pq_vals=pending_pq_vals,
+            pending_pq_rows=pending_pq_rows,
             action_size=action_size,
             expansion_margin=jnp.asarray(margin_val, dtype=jnp.float32),
             min_expand_states=jnp.asarray(min_expand_val, dtype=jnp.int32),
-            fixed_batch_pop=math.isinf(margin_val),
+            fixed_batch_pop=fixed_batch_pop,
             cost=cost,
             dist=dist,
             parent=parent,

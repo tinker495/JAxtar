@@ -813,6 +813,7 @@ def build_bi_deferred_expand_direction(
             vals_reshaped,
             optimal_mask_reshaped,
             presorted=True,
+            prefix_rows=True,
         )
 
         # Step 3: Pop and commit into the shared hash table. The returned hashidxs are
