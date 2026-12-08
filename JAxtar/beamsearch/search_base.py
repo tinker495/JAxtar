@@ -387,6 +387,12 @@ def non_backtracking_mask(
     return jnp.logical_not(blocked)
 
 
+# Actions from the same beam slot share ancestor IDs and trace-state gathers.
+non_backtracking_mask_by_action = jax.vmap(
+    non_backtracking_mask, in_axes=(0, None, None, None, None)
+)
+
+
 __all__ = [
     "ACTION_PAD",
     "BeamSearchResult",
@@ -397,4 +403,5 @@ __all__ = [
     "TRACE_INVALID_INT",
     "TRACE_INDEX_DTYPE",
     "non_backtracking_mask",
+    "non_backtracking_mask_by_action",
 ]

@@ -15,7 +15,7 @@ from JAxtar.beamsearch.search_base import (
     BeamSearchResult,
     build_beam_loop_condition,
     finalize_beam_result,
-    non_backtracking_mask,
+    non_backtracking_mask_by_action,
     select_beam,
 )
 from JAxtar.utils.batch_switcher import variable_batch_switcher_builder
@@ -121,17 +121,14 @@ def _qbeam_loop_builder(
         unique_valid = xnp.unique_mask(flat_states, key=flat_scores, filled=flat_valid)
         flat_valid = jnp.logical_and(flat_valid, unique_valid)
         if non_backtracking_steps:
-            parent_trace_matrix = jnp.broadcast_to(
-                search_result.active_trace[jnp.newaxis, :], child_shape
-            )
-            allowed_mask = non_backtracking_mask(
-                flat_states,
-                parent_trace_matrix.reshape(flat_count),
+            allowed_mask = non_backtracking_mask_by_action(
+                neighbours,
+                search_result.active_trace,
                 search_result.trace_state,
                 search_result.trace_parent,
                 non_backtracking_steps,
             )
-            flat_valid = jnp.logical_and(flat_valid, allowed_mask)
+            flat_valid = jnp.logical_and(flat_valid, allowed_mask.reshape(flat_count))
         flat_scores = jnp.where(flat_valid, flat_scores, jnp.inf)
 
         _, selected_idx, keep_mask = select_beam(

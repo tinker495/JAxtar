@@ -18,7 +18,7 @@ from JAxtar.beamsearch.search_base import (
     BeamSearchResult,
     build_beam_loop_condition,
     finalize_beam_result,
-    non_backtracking_mask,
+    non_backtracking_mask_by_action,
     select_beam,
 )
 from JAxtar.utils.batch_switcher import variable_batch_switcher_builder
@@ -106,17 +106,13 @@ def _heuristic_beam_loop_builder(
         )
 
         if non_backtracking_steps:
-            parent_trace_matrix = jnp.broadcast_to(
-                search_result.active_trace[jnp.newaxis, :], child_shape
-            )
-            flat_parent_trace = parent_trace_matrix.reshape(flat_count)
-            allowed_mask = non_backtracking_mask(
-                flat_states,
-                flat_parent_trace,
+            allowed_mask = non_backtracking_mask_by_action(
+                neighbours,
+                search_result.active_trace,
                 search_result.trace_state,
                 search_result.trace_parent,
                 non_backtracking_steps,
-            ).reshape(child_shape)
+            )
             child_valid = jnp.logical_and(child_valid, allowed_mask)
 
         child_costs = jnp.where(child_valid, child_costs, jnp.inf)
