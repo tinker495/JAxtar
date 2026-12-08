@@ -12,7 +12,10 @@ DEDUPE_MODE = os.environ.get(
     "JAXTAR_DEDUPE_MODE", os.environ.get("XTRUCTURE_HASHTABLE_DEDUPE_MODE", "approx")
 )
 os.environ["XTRUCTURE_HASHTABLE_DEDUPE_MODE"] = DEDUPE_MODE
-MIN_BATCH_SIZE = 128
+# Minimum compiled batch size for `variable_batch_switcher_builder` so distance
+# functions that may run neural networks keep accelerator efficiency; smaller
+# active batches are padded up to this size inside the switcher.
+MIN_EVAL_BATCH_SIZE = 128
 
 # Parent-pointer trace arena (id_stars). TRACE_INVALID marks a chain root and doubles as
 # an out-of-bounds scatter target, so `mode="drop"` discards writes past the arena.

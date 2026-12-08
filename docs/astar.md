@@ -47,7 +47,7 @@ These options control the behavior of the A\* search algorithm itself.
     -   Type: `Integer`
 -   `-w, --cost_weight`: The weight `w` for the path cost in `f(n) = w * g(n) + h(n)`. A value of `1.0` is standard A\*, while a lower value (< 1.0) prioritizes nodes closer to the goal (greedy search), and a higher value (> 1.0) prioritizes exploring cheaper paths.
     -   Type: `Float`
--   `-em, --expansion-margin`: Additive score margin above the best candidate in a batch (cost units; `0` expands only minimum-score ties, `inf` disables filtering).
+-   `-em, --expansion-margin`: Additive score margin above the best candidate in a batch (cost units; `0` adds zero score slack while still respecting `min_expand_states`, `inf` disables filtering).
     -   Type: `Float`
 -   `-vm, --vmap_size`: The number of different initial states to solve in parallel using `jax.vmap`.
     -   Type: `Integer`

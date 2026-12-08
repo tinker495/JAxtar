@@ -45,8 +45,8 @@ class SearchOptions(BaseModel):
         description=(
             "Additive score slack above the best candidate in a batch (in path-cost units). "
             "Candidates scoring up to `best_score + expansion_margin` are expanded together "
-            "(0.0 expands only the exact minimum-score tier; 'inf' disables margin filtering "
-            "for fixed-batch expansion)."
+            "(0.0 adds zero score slack while still respecting `min_expand_states` in Star "
+            "searches; 'inf' disables margin filtering for fixed-batch expansion)."
         ),
     )
     vmap_size: int = Field(1, description="Size of vmap for search.")
@@ -96,7 +96,8 @@ class EvalOptions(BaseModel):
         description=(
             "Additive score slack above the best candidate in a batch (in path-cost units). "
             "Candidates scoring up to `best_score + expansion_margin` are expanded together "
-            "(0.0 expands only the exact minimum-score tier; 'inf' disables margin filtering). "
+            "(0.0 adds zero score slack while still respecting `min_expand_states` in Star "
+            "searches; 'inf' disables margin filtering). "
             "Can be a single float or a list of floats for multiple evaluations."
         ),
     )

@@ -7,9 +7,9 @@ from puxle import Puzzle
 
 from helpers.jax_compile import compile_search_builder
 from heuristic.heuristic_base import Heuristic
-from JAxtar.annotate import KEY_DTYPE, MIN_BATCH_SIZE
+from JAxtar.annotate import KEY_DTYPE, MIN_EVAL_BATCH_SIZE
 from JAxtar.search_build_spec import DEFAULT_SEARCH_BUILD_SPEC, SearchBuildSpec
-from JAxtar.stars.common import resolve_min_pop, select_best_solved_idx
+from JAxtar.stars.common import resolve_min_expand_states, select_best_solved_idx
 from JAxtar.stars.search_base_deferred import (
     DeferredSearchResult,
     LoopStateWithStates,
@@ -37,14 +37,10 @@ def _astar_d_loop_builder(
     variable_heuristic_batch_switcher = variable_batch_switcher_builder(
         heuristic.batched_distance,
         max_batch_size=batch_size,
-        min_batch_size=MIN_BATCH_SIZE,
+        min_batch_size=MIN_EVAL_BATCH_SIZE,
         pad_value=jnp.inf,
     )
-    base_min_pop = min(batch_size, MIN_BATCH_SIZE)
-    if look_ahead_pruning:
-        estimated_successors = max(1, action_size - int(puzzle.is_reversible))
-        base_min_pop = (base_min_pop + estimated_successors - 1) // estimated_successors
-    min_pop = resolve_min_pop(base_min_pop, expansion_margin)
+    min_expand_states = resolve_min_expand_states(batch_size, action_size, puzzle.is_reversible)
 
     def init_loop_state(solve_config: Puzzle.SolveConfig, start: Puzzle.State, **kwargs):
         search_result = DeferredSearchResult.build(
@@ -53,7 +49,7 @@ def _astar_d_loop_builder(
             max_nodes,
             action_size,
             expansion_margin=expansion_margin,
-            min_pop=min_pop,
+            min_expand_states=min_expand_states,
             emit_workload_signature=emit_workload_signature,
             is_reversible=puzzle.is_reversible,
         )
@@ -168,21 +164,14 @@ def astar_d_builder(
     look_ahead_pruning: bool = True,
 ):
     """
-    Builds and returns a JAX-accelerated A* with deferred node evaluation (A* deferred).
+    Builds and returns a JAX-accelerated A* with deferred insertion (A* deferred).
 
-    In standard A*, when a node is expanded, all its children are generated and their heuristics
-    are evaluated immediately to calculate f(n) = g(n) + h(n) for insertion into the open list.
-
-    In A* deferred, we delay the generation and heuristic evaluation of children. Instead,
-    when a node is expanded, we insert its potential *actions* (edges) into the priority queue,
-    using the *parent's* f-value (or similar) as the priority.
-    Only when an action is popped from the queue do we actually generate the child state
-    and evaluate its heuristic (if it becomes a parent for the next step).
-
-    This approach is beneficial when:
-    1. The heuristic calculation is expensive.
-    2. The branching factor is large (avoids evaluating children that are never explored).
-    3. We want to maximize batch efficiency in JAX by keeping the pipeline uniform.
+    By default (``look_ahead_pruning=True``), expanding a state generates its neighbours,
+    prunes duplicates and already-visited states against the hash table, evaluates
+    heuristics on surviving new neighbours, and queues compact ``(parent, action)`` edges
+    into the priority queue while deferring hash-table insertion until an edge is popped.
+    Disabling ``look_ahead_pruning`` recovers canonical parent-scored A* deferred, which
+    delays child generation and heuristic evaluation until pop.
 
     Args:
         puzzle: Puzzle instance that defines the problem space and operations.
@@ -190,9 +179,9 @@ def astar_d_builder(
         batch_size: Number of states to process in parallel (default: 1024).
         max_nodes: Maximum number of nodes to explore before terminating (default: 1e6).
         spec: Shared build-time tuning knobs for search construction.
-        look_ahead_pruning: Enables neighbour look-ahead pruning (default: True). Disable
-            to recover canonical A* deferred behaviour when simulator cost outweighs queue
-            pressure.
+        look_ahead_pruning: Enables neighbour look-ahead pruning and child-scored queueing
+            (default: True). Set to False to recover canonical parent-scored A* deferred
+            when transition cost outweighs queue pressure.
 
     Returns:
         A function that performs A* with deferred search given a start state and solve configuration.

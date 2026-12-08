@@ -5,7 +5,7 @@ The `qstar` command solves a puzzle using the Q\* search algorithm. Q\* is a var
 ## Search Correctness Notes
 
 - Deferred-style Q* queueing paths use a shared action-major batch insertion helper for consistent PQ insertion behavior across single and bidirectional variants.
-- Deferred pop selection applies `expansion_margin`/`min_pop` to the final merged key batch.
+- Deferred pop selection applies `expansion_margin`/`min_expand_states` to the final merged key batch.
 - Path reconstruction consistency checks raise a structured diagnostic payload when monotonic-cost assumptions are violated.
 
 ## Usage
@@ -53,7 +53,7 @@ These options control the behavior of the Q\* search algorithm itself.
     -   Type: `Integer`
 -   `-w, --cost_weight`: The weight `w` for the path cost in the search priority calculation, which is analogous to `f(n) = w * g(n) + Q(s,a)`. A lower value prioritizes states with better Q-values, making the search greedier.
     -   Type: `Float`
--   `-em, --expansion-margin`: Additive score margin above the best candidate in a batch (cost units; `0` expands only minimum-score ties, `inf` disables filtering).
+-   `-em, --expansion-margin`: Additive score margin above the best candidate in a batch (cost units; `0` adds zero score slack while still respecting `min_expand_states`, `inf` disables filtering).
     -   Type: `Float`
 -   `-vm, --vmap_size`: The number of different initial states to solve in parallel using `jax.vmap`.
     -   Type: `Integer`

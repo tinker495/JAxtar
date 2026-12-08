@@ -169,7 +169,8 @@ class SearchArgs:
             aliases=["-em"],
             help=(
                 "Additive score margin above the best candidate in a batch (cost units; "
-                "0 expands only exact minimum-score ties, 'inf' disables filtering)."
+                "0 adds zero score slack while still respecting min_expand_states, "
+                "'inf' disables filtering)."
             ),
         ),
     ] = None

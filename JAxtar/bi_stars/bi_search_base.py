@@ -208,9 +208,7 @@ class BiDirectionalSearchResult(Generic[SearchResultT]):
 
 
 def build_bi_search_result(
-    build: Callable[[int], SearchResultT],
-    forward_min_pop: int,
-    backward_min_pop: int,
+    build: Callable[[], SearchResultT],
 ) -> BiDirectionalSearchResult[SearchResultT]:
     """
     Builds both directions with one family builder and pairs them into a
@@ -221,16 +219,15 @@ def build_bi_search_result(
     allocates full search buffers sized by `max_nodes`.
 
     Args:
-        build: Builds one direction's search result from its `min_pop`; both directions
-            therefore share the family, state class and `max_nodes` budget
-        forward_min_pop: `min_pop` of the start -> goal direction
-        backward_min_pop: `min_pop` of the goal -> start direction
+        build: Zero-argument builder constructing one direction's search result; both
+            directions therefore share the family, state class, `min_expand_states`,
+            and `max_nodes` budget
 
     Returns:
         BiDirectionalSearchResult with initialized data structures
     """
-    forward = build(forward_min_pop)
-    backward = build(backward_min_pop)
+    forward = build()
+    backward = build()
     # Share ONE hash table between both directions so a state maps to a single slot
     # index across the whole search. Backward's own table (same seed/geometry) is
     # discarded; its cost/dist/parent buffers stay valid because they are sized by the
