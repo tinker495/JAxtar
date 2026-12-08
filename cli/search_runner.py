@@ -66,15 +66,14 @@ def search_samples(
 
     for seed in iterable:
         solve_config, state = puzzle.get_inits(jax.random.PRNGKey(seed))
-        if heuristic is not None:
-            dist_parameters = heuristic.prepare_heuristic_parameters(solve_config)
-        elif qfunction is not None:
-            dist_parameters = qfunction.prepare_q_parameters(solve_config)
-        else:
-            dist_parameters = solve_config
-        dist_values = dist_fn(dist_parameters, state)
-
         if len(seeds) == 1:
+            if heuristic is not None:
+                dist_parameters = heuristic.prepare_heuristic_parameters(solve_config)
+            elif qfunction is not None:
+                dist_parameters = qfunction.prepare_q_parameters(solve_config)
+            else:
+                dist_parameters = solve_config
+            dist_values = dist_fn(dist_parameters, state)
             console.print(
                 build_seed_setup_panel(
                     puzzle=puzzle,
