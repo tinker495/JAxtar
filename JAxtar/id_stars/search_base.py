@@ -747,9 +747,11 @@ class IDSearchResult:
         an action history row for the frontier, an arena trace index for the stack."""
         is_solved_mask = puzzle.batched_is_solved(solve_config, states)
         is_solved_mask = jnp.logical_and(is_solved_mask, valid_mask)
-        any_solved = jnp.any(is_solved_mask)
-
-        first_idx = jnp.argmax(is_solved_mask)
+        size = is_solved_mask.shape[0]
+        first_hit = jnp.min(jnp.where(is_solved_mask, jnp.arange(size), size))
+        any_solved = first_hit < size
+        # A miss still returns the original row-zero payload.
+        first_idx = jnp.where(any_solved, first_hit, 0)
         solved_state = xnp.take(states, first_idx[jnp.newaxis], axis=0)
         solved_cost = costs[first_idx]
 
