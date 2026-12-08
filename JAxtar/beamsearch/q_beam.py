@@ -134,7 +134,8 @@ def _qbeam_loop_builder(
             flat_valid = jnp.logical_and(flat_valid, allowed_mask)
         flat_scores = jnp.where(flat_valid, flat_scores, jnp.inf)
 
-        _, selected_idx, keep_mask = select_beam(
+        # Invalid children already have infinite scores and cannot survive selection.
+        _, selected_idx, selected_valid = select_beam(
             flat_scores,
             sr_beam_width,
             expansion_margin=expansion_margin,
@@ -146,7 +147,6 @@ def _qbeam_loop_builder(
         selected_q = flat_q[selected_idx]
         selected_actions = (selected_idx // sr_beam_width).astype(ACTION_DTYPE)
         selected_parents = (selected_idx % sr_beam_width).astype(jnp.int32)
-        selected_valid = jnp.logical_and(keep_mask, flat_valid[selected_idx])
 
         selected_costs = jnp.where(selected_valid, selected_costs, jnp.inf)
         selected_q = jnp.where(selected_valid, selected_q, jnp.inf)

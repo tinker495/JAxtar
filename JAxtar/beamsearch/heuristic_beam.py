@@ -143,10 +143,10 @@ def _heuristic_beam_loop_builder(
         flat_cost = child_costs.reshape((flat_count,))
         flat_dist = dists.reshape((flat_count,))
         flat_scores = scores.reshape((flat_count,))
-        flat_valid = child_valid.reshape((flat_count,))
         flat_parents = parent_matrix.reshape((flat_count,))
 
-        _, selected_idx, keep_mask = select_beam(
+        # Invalid children already have infinite scores and cannot survive selection.
+        _, selected_idx, selected_valid = select_beam(
             flat_scores,
             sr_beam_width,
             expansion_margin=expansion_margin,
@@ -158,8 +158,6 @@ def _heuristic_beam_loop_builder(
         selected_dists = flat_dist[selected_idx]
         selected_actions = (selected_idx // sr_beam_width).astype(ACTION_DTYPE)
         selected_parents = flat_parents[selected_idx]
-        # Top-k selects distinct slots from children already deduplicated before evaluation.
-        selected_valid = jnp.logical_and(keep_mask, flat_valid[selected_idx])
 
         selected_costs = jnp.where(selected_valid, selected_costs, jnp.inf)
         selected_dists = jnp.where(selected_valid, selected_dists, jnp.inf)
