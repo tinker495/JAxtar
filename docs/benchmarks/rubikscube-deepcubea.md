@@ -24,7 +24,7 @@ The following model configurations are used throughout the benchmark results. Ea
 # DeepCubeA Configuration
 - Batch Size: 10K / Max Node Size: 20M / Cost Weight: 0.6 / Expansion Margin: inf
 - Hardware: NVIDIA GeForce RTX 4080 SUPER
-- Software: JAX 0.12.1 / JAxtar v0.1.2 (`2db26ceb`) / PuXle v0.2.1 (`1dbf502`) / Xtructure v0.1.5 (`8854157`)
+- Software: JAX 0.12.1 / JAxtar v0.1.2 (`2db26ceb`) / PuXle v0.2.1 (`7b09c09`) / Xtructure v0.1.5 (`1048571`)
 - Avg Nodes is `generated_size`: hash-table usage for eager A* / Beam slots for Beam Search & Q-Beam Search, and expansions × branching factor for the deferred family (A* Deferred, Q*), so the column is comparable across both families
 - Accuracy metrics (`MAE`, `Spearman ρ`, `R²`, `CCC`) are evaluated in Stage 1 on the frozen `benchmark_optimal` eval set (`n=18,344`; `h(s)` for heuristic models, `min_a Q(s, a)` for Q-functions)
 - DAVI / Q-learning rows are from the previous run (JAxtar `97d1bc72` / PuXle `b522d057` / Xtructure `b1844d4c`); timings and path-based R²/CCC are not directly comparable to the Stage 1 diffusion rows.
