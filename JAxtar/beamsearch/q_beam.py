@@ -89,20 +89,10 @@ def _qbeam_loop_builder(
         child_valid = jnp.logical_and(filled_mask[jnp.newaxis, :], jnp.isfinite(child_costs))
         child_costs = jnp.where(child_valid, child_costs, jnp.inf)
 
-        def _compute_q(_):
-            vals = variable_q_batch_switcher(q_parameters, beam_states, filled_mask)
-            vals = vals.transpose().astype(KEY_DTYPE)
-            return jnp.where(child_valid, vals, jnp.inf)
-
         # Q(s,a) = h(s') + c(s,a), so h(s') = Q(s,a) - c(s,a).
+        parent_q = variable_q_batch_switcher(q_parameters, beam_states, filled_mask)
         q_vals = (
-            jax.lax.cond(
-                jnp.any(child_valid),
-                _compute_q,
-                lambda _: jnp.full(child_shape, jnp.inf, dtype=KEY_DTYPE),
-                None,
-            )
-            - transition_cost
+            jnp.where(child_valid, parent_q.T.astype(KEY_DTYPE), jnp.inf) - transition_cost
         ).astype(KEY_DTYPE)
 
         scores = (cost_weight * child_costs + q_vals).astype(KEY_DTYPE)
