@@ -50,7 +50,8 @@ def chunked_masked_eval(
     chunk_mask = sorted_mask.reshape((action_size, batch_size))
     chunk_rows = sorted_idx.reshape((action_size, batch_size))
 
-    n_valid = jnp.sum(sorted_mask, dtype=jnp.int32)
+    # The stable partition already counts this mask to place its inactive suffix.
+    n_valid = jnp.sum(flat_valid, dtype=jnp.int32)
     n_chunks = (n_valid + batch_size - 1) // batch_size
 
     def _cond(carry):
