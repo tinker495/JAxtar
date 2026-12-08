@@ -366,7 +366,7 @@ class DeferredSearchResult(SearchResult):
             search_result.priority_queue, overflow_keys, overflow_vals, delete_calls
         )
 
-        next_queue, final_process_mask = select_expansion_batch(
+        next_queue, selected_mask = select_expansion_batch(
             search_result.priority_queue,
             final_key,
             final_val,
@@ -375,9 +375,8 @@ class DeferredSearchResult(SearchResult):
             fixed_batch_pop=search_result.fixed_batch_pop,
         )
 
-        search_result = record_pq_pop(search_result, final_process_mask, delete_calls, popped_total)
+        search_result = record_pq_pop(search_result, selected_mask, delete_calls, popped_total)
 
-        final_costs = jnp.where(final_process_mask, final_costs, jnp.inf)
         search_result.priority_queue = next_queue
 
         # The table has not changed since expansion. Reuse the resolved slots;
@@ -385,10 +384,10 @@ class DeferredSearchResult(SearchResult):
         (
             search_result.hashtable,
             inserted_mask,
-            _,
+            final_process_mask,
             hash_idx,
         ) = search_result.hashtable.parallel_insert_resolved(
-            final_states, final_lookup, final_process_mask
+            final_states, final_lookup, selected_mask
         )
 
         def _update_inserted(sr: "DeferredSearchResult"):
@@ -403,6 +402,7 @@ class DeferredSearchResult(SearchResult):
             search_result,
         )
 
+        final_costs = jnp.where(final_process_mask, final_costs, jnp.inf)
         final_currents = Current(hashidx=hash_idx, cost=final_costs)
 
         # The merge loop deduplicated final_states, so each

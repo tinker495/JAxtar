@@ -239,12 +239,10 @@ def _bi_astar_loop_builder(
             flatten_neighbours, flatten_filleds, flatten_nextcosts
         )
 
-        # "New to THIS direction" must be judged from this direction's own seen flags,
-        # not from the shared-table insert mask: a state the opposite frontier already
-        # inserted is not new to us and its heuristic still needs computing.
+        # A state already stored by the opposite direction still needs our heuristic.
         seen_this = bi_result.seen_forward if is_forward else bi_result.seen_backward
         flatten_is_new = jnp.logical_and(
-            flatten_filleds, jnp.logical_not(seen_this[hash_idx.index])
+            cheapest_uniques_mask, jnp.logical_not(seen_this[hash_idx.index])
         )
 
         # Check optimality
@@ -265,17 +263,13 @@ def _bi_astar_loop_builder(
             flatten_parents,
         )
 
-        # Meeting detection via the shared table + per-direction seen flags.
-        # IMPORTANT: check ALL valid neighbours (flatten_filleds), not just newly
-        # committed ones — a state may already live in our table while the opposite
-        # frontier reached it. `hash_idx` are shared slots, so this is a pure gather.
-        # Use the g-values stored in this direction's table (the cheapest known),
-        # which can differ from the candidate `flatten_nextcosts` for re-discoveries.
+        # A rediscovery can meet the opposite frontier at its stored g-value.
+        # Only existing or successfully inserted representatives have a valid slot.
         this_costs = search_result.get_cost(hash_idx)
         found_mask, opposite_costs, total_costs = detect_meeting(
             bi_result,
             hash_idx,
-            flatten_filleds,
+            cheapest_uniques_mask,
             this_costs,
             is_forward,
         )
