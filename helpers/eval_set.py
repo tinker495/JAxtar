@@ -386,7 +386,6 @@ def build_benchmark_optimal_eval_set(
     # Compact path IDs over valid paths so _cap_whole_paths counts valid paths cleanly.
     compact_pid_map = np.full(num_samples, -1, dtype=np.int32)
     compact_pid_map[valid_path_indices] = np.arange(valid_path_indices.size, dtype=np.int32)
-    path_id_2d = np.broadcast_to(compact_pid_map[:, None], (num_samples, max_len))
 
     keep_2d = path_valid_np[:, None] & valid_steps & (remaining_2d > _MIN_COST_TOLERANCE)
     keep_flat = np.flatnonzero(keep_2d.reshape(-1))
@@ -394,14 +393,16 @@ def build_benchmark_optimal_eval_set(
         return None
 
     keep_jnp = jnp.asarray(keep_flat, dtype=jnp.int32)
-    flat_sc = xnp.repeat(solve_configs_b, max_len, axis=0)[keep_jnp]
+    # Flattened steps are sample-major, and each path shares its solve config.
+    sample_indices = keep_flat // max_len
+    flat_sc = solve_configs_b[jnp.asarray(sample_indices, dtype=jnp.int32)]
     flat_st = pre_states.reshape((-1,))[keep_jnp]
     flat_next_st = next_states.reshape((-1,))[keep_jnp]
     flat_dists = remaining_2d.reshape(-1)[keep_flat]
     flat_is_goal = is_goal_2d.reshape(-1)[keep_flat]
     flat_step_costs = step_costs_np.reshape(-1)[keep_flat]
     flat_actions = padded_actions.reshape(-1)[keep_flat]
-    flat_pids = path_id_2d.reshape(-1)[keep_flat]
+    flat_pids = compact_pid_map[sample_indices]
     flat_sfg = steps_from_goal_2d.reshape(-1)[keep_flat]
 
     # Guard against already-solved intermediate states if a dataset contains redundant steps.
