@@ -91,11 +91,9 @@ def distance_train_builder(
             )
 
             if n_devices > 1:
-                grads = jax.lax.psum(grads, axis_name="devices")
+                grads = jax.lax.pmean(grads, axis_name="devices")
 
-            aggregate_grad_norm = optax.tree.norm(grads)
-            normalized_grads = jax.tree_util.tree_map(lambda grad: grad / n_devices, grads)
-            normalized_grad_norm = optax.tree.norm(normalized_grads)
+            grad_norm = optax.tree.norm(grads)
             parameter_rms_before = _tree_rms(state.params)
             parameter_leaf_rms_before = _tree_leaf_rms(state.params)
             updates, opt_state = optimizer.update(grads, state.opt_state, params=state.params)
@@ -103,9 +101,9 @@ def distance_train_builder(
             update_rms = _tree_rms(updates)
             update_leaf_rms = _tree_leaf_rms(updates)
             metrics = {
-                "aggregate_grad_norm": aggregate_grad_norm,
-                "normalized_grad_norm": normalized_grad_norm,
-                "grad_leaf_rms": _tree_leaf_rms(normalized_grads),
+                "aggregate_grad_norm": grad_norm,
+                "normalized_grad_norm": grad_norm,
+                "grad_leaf_rms": _tree_leaf_rms(grads),
                 "update_rms": update_rms,
                 "update_leaf_rms": update_leaf_rms,
                 "relative_update": update_rms / (parameter_rms_before + _METRIC_EPSILON),

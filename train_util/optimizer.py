@@ -343,7 +343,6 @@ def _build_lr_schedule(
 
 def setup_optimizer(
     params: PyTree,
-    num_devices: int,
     steps: int,
     one_iter_size: int,
     optimizer_name: str,
@@ -374,7 +373,7 @@ def setup_optimizer(
         raise ValueError(f"agc_clip must be positive when set, got {agc_clip}")
 
     spec = _OPTIMIZER_SPECS[optimizer_name]
-    peak_lr = 1.0 if spec.unit_base_lr else lr_init * num_devices
+    peak_lr = 1.0 if spec.unit_base_lr else lr_init
     total_grad_steps = max(1, steps * one_iter_size * replay_ratio)
     warmup_steps = (
         0

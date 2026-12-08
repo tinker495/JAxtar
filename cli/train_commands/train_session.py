@@ -98,7 +98,6 @@ def setup_train_state(
     search_model: Any,
     train_options: DistTrainOptions,
     *,
-    n_devices: int,
     steps: int,
     one_iter_size: int,
 ):
@@ -110,7 +109,6 @@ def setup_train_state(
 
     optimizer, opt_state = setup_optimizer(
         params,
-        n_devices,
         steps,
         one_iter_size,
         train_options.optimizer,
