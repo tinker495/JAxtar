@@ -10,6 +10,7 @@ _CSI_RE = re.compile(r"\x1B\[([0-?]*)[ -/]*([@-~])")
 # A CSI sequence split across two write() calls must be carried over, or its
 # tail would leak into the log as plain text.
 _PARTIAL_CSI_RE = re.compile(r"\x1B(\[[0-?]*[ -/]*)?\Z")
+_TEXT_RUN_RE = re.compile(r"[^\r\n\b]+|[\r\n\b]")
 
 
 class _LogSanitizer:
@@ -72,15 +73,16 @@ class _LogSanitizer:
         return "\n".join(line.rstrip() for line in self._pending)
 
     def _feed_text(self, text: str) -> None:
-        for char in text:
-            if char == "\r":
+        for match in _TEXT_RUN_RE.finditer(text):
+            run = match[0]
+            if run == "\r":
                 self._pending[-1] = ""
-            elif char == "\n":
+            elif run == "\n":
                 self._pending.append("")
-            elif char == "\b":
+            elif run == "\b":
                 self._pending[-1] = self._pending[-1][:-1]
             else:
-                self._pending[-1] += char
+                self._pending[-1] += run
 
     def _apply_csi(self, params: str, final: str) -> None:
         if final == "A":
