@@ -243,7 +243,8 @@ def _bi_astar_loop_builder(
         )
 
         # Check optimality
-        optimal_mask = jnp.less(flatten_nextcosts, search_result.get_cost(hash_idx))
+        old_costs = search_result.get_cost(hash_idx)
+        optimal_mask = jnp.less(flatten_nextcosts, old_costs)
         final_process_mask = jnp.logical_and(cheapest_uniques_mask, optimal_mask)
 
         # Update cost and parent
@@ -262,7 +263,9 @@ def _bi_astar_loop_builder(
 
         # A rediscovery can meet the opposite frontier at its stored g-value.
         # Only existing or successfully inserted representatives have a valid slot.
-        this_costs = search_result.get_cost(hash_idx)
+        # The commit mask has at most one writer per shared slot. Only these
+        # representatives can meet the other frontier, so reuse their local costs.
+        this_costs = jnp.where(final_process_mask, flatten_nextcosts, old_costs)
         found_mask, opposite_costs, total_costs = detect_meeting(
             bi_result,
             hash_idx,
