@@ -383,6 +383,8 @@ def non_backtracking_mask(
         (parent_trace_ids, init_blocked),
         xs=None,
         length=lookback,
+        # Inline the default short walk so the final unused parent read can be dropped.
+        unroll=lookback <= 3,
     )
     return jnp.logical_not(blocked)
 
