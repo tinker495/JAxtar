@@ -74,14 +74,11 @@ def resolve_min_expand_states(
     ``qstar``, ``bi_qstar``) prunes reverse/visited edges before queueing — so
     ``ceil(batch_size / estimated_successors)`` targets one full insert block
     (passing ``look_ahead_pruning=False`` queues up to ``k * action_size`` entries
-    and still meets this block target). Capped at
-    ``max(1, int(POP_BATCH_FILLED_RATIO * batch_size))`` so the floor stays aligned
-    with the refill target across every finite ``expansion_margin >= 0``.
+    and still meets this block target). Refill itself stays bounded by
+    ``POP_BATCH_FILLED_RATIO`` inside ``should_continue_refill``.
     """
     estimated_successors = max(1, action_size - int(is_reversible))
-    raw_floor = (batch_size + estimated_successors - 1) // estimated_successors
-    refill_cap = max(1, int(POP_BATCH_FILLED_RATIO * batch_size))
-    return max(1, min(raw_floor, refill_cap))
+    return max(1, (batch_size + estimated_successors - 1) // estimated_successors)
 
 
 def select_best_solved_idx(current: "Current", solved: jax.Array) -> "Current":
@@ -94,19 +91,19 @@ def should_continue_refill(search_result: "SearchResult", key: jax.Array) -> jax
     """Return whether the PQ refill loop should pop another block before selection."""
     pq_not_empty = search_result.priority_queue.size > 0
     filled = jnp.isfinite(key)
-    not_full_enough = jnp.mean(filled) < POP_BATCH_FILLED_RATIO
+    has_room = jnp.logical_and(pq_not_empty, jnp.mean(filled) < POP_BATCH_FILLED_RATIO)
     if search_result.fixed_batch_pop:
-        return jnp.logical_and(pq_not_empty, not_full_enough)
+        return has_room
 
-    # Keep refilling until at least `min_expand_states` valid candidates exist, or while
-    # the batch still has room and the queue minimum remains within the expansion margin.
+    # While the batch still has room (< POP_BATCH_FILLED_RATIO), keep refilling until
+    # at least `min_expand_states` valid candidates exist or the queue minimum stays
+    # within the expansion margin.
     valid_count = jnp.sum(filled, dtype=jnp.int32)
     best_key = jnp.min(jnp.where(filled, key, jnp.inf)).astype(jnp.float32)
     threshold = best_key + search_result.expansion_margin.astype(jnp.float32) + 1e-6
     pq_min = search_result.priority_queue.min_key.astype(jnp.float32)
     below_floor = valid_count < search_result.min_expand_states
-    within_margin = jnp.logical_and(not_full_enough, pq_min <= threshold)
-    return jnp.logical_and(pq_not_empty, jnp.logical_or(below_floor, within_margin))
+    return jnp.logical_and(has_room, jnp.logical_or(below_floor, pq_min <= threshold))
 
 
 def select_expansion_batch(
