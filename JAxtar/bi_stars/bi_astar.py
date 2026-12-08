@@ -308,12 +308,9 @@ def _bi_astar_loop_builder(
 
         # Compute heuristic and insert into priority queue
         def _new_states(sr: EagerSearchResult, vals, neighbour, new_states_mask):
-            if use_heuristic:
-                neighbour_heur = variable_heuristic_batch_switcher(
-                    heuristic_params, neighbour, new_states_mask
-                ).astype(KEY_DTYPE)
-            else:
-                neighbour_heur = jnp.zeros_like(vals.cost, dtype=KEY_DTYPE)
+            neighbour_heur = variable_heuristic_batch_switcher(
+                heuristic_params, neighbour, new_states_mask
+            ).astype(KEY_DTYPE)
             sr.dist = xnp.update_on_condition(
                 sr.dist,
                 vals.hashidx.index,
@@ -343,11 +340,24 @@ def _bi_astar_loop_builder(
             neighbour_key = (cost_weight * vals.cost + neighbour_heur).astype(KEY_DTYPE)
             return sr, neighbour_key
 
-        search_result, neighbour_keys = jax.lax.scan(
-            _scan,
-            search_result,
-            (vals, neighbours_reshaped, new_states_mask),
-        )
+        if use_heuristic:
+            search_result, neighbour_keys = jax.lax.scan(
+                _scan,
+                search_result,
+                (vals, neighbours_reshaped, new_states_mask),
+            )
+        else:
+            # A fixed-target heuristic cannot score the reverse direction. Every
+            # new representative gets the same zero distance, regardless of row.
+            search_result.dist = xnp.update_on_condition(
+                search_result.dist,
+                hash_idx.index,
+                flatten_is_new,
+                jnp.zeros_like(flatten_nextcosts),
+            )
+            neighbour_keys = (
+                cost_weight * vals.cost + search_result.get_dist(vals.hashidx)
+            ).astype(KEY_DTYPE)
         search_result = insert_priority_queue_batches(
             search_result,
             neighbour_keys,
