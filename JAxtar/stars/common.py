@@ -38,7 +38,8 @@ from JAxtar.solution_trace import (
     action_pad_int,
 )
 
-POP_BATCH_FILLED_RATIO = 0.99  # ratio of batch to be filled before popping
+# Target valid-entry fill ratio at which the PQ refill loop stops popping extra blocks.
+BATCH_REFILL_TARGET_RATIO = 0.90
 
 SearchResultT = TypeVar("SearchResultT", bound="SearchResult")
 
@@ -75,7 +76,7 @@ def resolve_min_expand_states(
     ``ceil(batch_size / estimated_successors)`` targets one full insert block
     (passing ``look_ahead_pruning=False`` queues up to ``k * action_size`` entries
     and still meets this block target). Refill itself stays bounded by
-    ``POP_BATCH_FILLED_RATIO`` inside ``should_continue_refill``.
+    ``BATCH_REFILL_TARGET_RATIO`` inside ``should_continue_refill``.
     """
     estimated_successors = max(1, action_size - int(is_reversible))
     return max(1, (batch_size + estimated_successors - 1) // estimated_successors)
@@ -91,11 +92,11 @@ def should_continue_refill(search_result: "SearchResult", key: jax.Array) -> jax
     """Return whether the PQ refill loop should pop another block before selection."""
     pq_not_empty = search_result.priority_queue.size > 0
     filled = jnp.isfinite(key)
-    has_room = jnp.logical_and(pq_not_empty, jnp.mean(filled) < POP_BATCH_FILLED_RATIO)
+    has_room = jnp.logical_and(pq_not_empty, jnp.mean(filled) < BATCH_REFILL_TARGET_RATIO)
     if search_result.fixed_batch_pop:
         return has_room
 
-    # While the batch still has room (< POP_BATCH_FILLED_RATIO), keep refilling until
+    # While the batch still has room (< BATCH_REFILL_TARGET_RATIO), keep refilling until
     # at least `min_expand_states` valid candidates exist or the queue minimum stays
     # within the expansion margin.
     valid_count = jnp.sum(filled, dtype=jnp.int32)
