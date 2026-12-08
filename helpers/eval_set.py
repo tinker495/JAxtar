@@ -199,6 +199,7 @@ def _deduplicate_with_edges(
     cap_mask, kept_paths = _cap_whole_paths(
         all_keys, path_ids, steps_from_goal, num_paths, max_states
     )
+    cap_idx = None
     if not np.all(cap_mask):
         cap_idx = np.flatnonzero(cap_mask)
         if cap_idx.size == 0:
@@ -231,9 +232,9 @@ def _deduplicate_with_edges(
     win_action = actions[keep_idx]
     num_unique = int(win_dist.shape[0])
 
-    win_pairs = pair_cls(solveconfigs=win_sc, states=win_st)
-    win_u32 = np.ascontiguousarray(win_pairs.uint32ed, dtype=np.uint32).reshape(num_unique, -1)
-    win_keys = _canonical_row_keys(win_u32)
+    # The host already has each pair's encoded row from path capping.
+    source_rows = keep_idx if cap_idx is None else cap_idx[keep_idx]
+    win_keys = _canonical_row_keys(all_u32[source_rows])
 
     canonical_order = np.argsort(win_keys, kind="mergesort")
     canonical_jnp = jnp.asarray(canonical_order, dtype=jnp.int32)
