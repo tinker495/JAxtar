@@ -349,12 +349,9 @@ def _bi_astar_loop_builder(
         else:
             # A fixed-target heuristic cannot score the reverse direction. Every
             # new representative gets the same zero distance, regardless of row.
-            search_result.dist = xnp.update_on_condition(
-                search_result.dist,
-                hash_idx.index,
-                flatten_is_new,
-                jnp.zeros_like(flatten_nextcosts),
-            )
+            # Coincident active writers agree on zero, so no first-writer election is needed.
+            slots = jnp.where(flatten_is_new, hash_idx.index, search_result.dist.shape[0])
+            search_result.dist = search_result.dist.at[slots].set(0, mode="drop")
             neighbour_keys = (
                 cost_weight * vals.cost + search_result.get_dist(vals.hashidx)
             ).astype(KEY_DTYPE)
