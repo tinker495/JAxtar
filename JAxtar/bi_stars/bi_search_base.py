@@ -561,13 +561,12 @@ def common_bi_loop_condition(
     2. Termination condition not met (lower_bound < upper_bound)
     """
     # Check if queues have nodes
-    fwd_has_nodes = filled_forward.any()
-    bwd_has_nodes = filled_backward.any()
+    has_nodes = jnp.any(filled_forward | filled_backward)
 
     # Check shared hash table capacity. Both directions share one table, so
     # `hashtable.size` is the shared total; when it is full neither can insert more.
     table_not_full = bi_result.forward.hashtable.size < bi_result.forward.capacity
-    has_work = table_not_full & (fwd_has_nodes | bwd_has_nodes)
+    has_work = table_not_full & has_nodes
 
     # Check termination condition
     fwd_min_f = get_min_f_value(bi_result.forward, current_forward, filled_forward, cost_weight)
