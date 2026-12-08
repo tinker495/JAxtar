@@ -35,6 +35,26 @@ Always tag cited percentages with their exact denominator so Amdahl's law is nev
 | **Whole-solve wall time vs `ms/step`** | Whole-solve includes post-search host trace recovery (`to_solution_trace`); `ms/step` isolates the search loop. | Report search-loop step time, trace-recovery time, and JIT compile time separately. |
 | **Graph-on (`CB_ON`) vs Graph-off (`CB_OFF`)** | `CB_ON` (`kCommandBuffer=1`) replays device graphs and amortizes launch overhead; `CB_OFF` exposes per-stage CUPTI kernel counts and durations. | Validate wall-clock latency under `CB_ON`; use `CB_OFF` CUPTI strictly for causal attribution. |
 
+### Using PR history
+
+Run the [history tool](../scripts/pr_history.py) with Python 3.10+ and an authenticated GitHub CLI. From the JAxtar checkout, save one JSON snapshot per study checkpoint under the ignored `runs/` directory.
+
+```bash
+mkdir -p runs/beam-study
+python .agents/skills/jaxtar-gpu-performance/scripts/pr_history.py \
+  --topic beam --limit 10 > runs/beam-study/history-before.json
+```
+
+GitHub searches titles, bodies, and conversation comments in all PR states. Each repository returns its most recently updated matches. Check `searches` for `capped` results, then narrow the topic or raise `--limit`. Use the local path log to find changes whose filenames never appear in the discussion. Include known PRs using `--pr 'owner/repo#number'` even if the topic no longer matches. A nonzero exit and entries in `errors` identify missing coverage. Retry the failed lookups or record the gap in the handoff.
+
+For each candidate, compare the proposed mechanism with the closest previous attempt.
+
+- Follow `decision_sources` to the rewritten PR summary or dated triage comment. An empty list means the tool recognized no explicit disposition. The `comments` index includes a dated permalink and preview for every conversation comment, including older reports written in prose. Read successive decisions for later scope changes or reversals. Use `--pr` with `--full-text` to retain the original tables, hardware, measured SHA and comparison arms locally.
+- Check a prior KEEP against the current caller and lock. If it already removed the work, drop the duplicate. Use `shared_files` to inspect overlapping diffs and choose a parent or leave-one-out comparison.
+- For a CLOSE or HOLD, record its disqualifier, what changed since measurement, and the track that would distinguish the new hypothesis. If the same disqualifier still applies, spend the hardware run on another candidate.
+
+In the handoff, cite the prior source URL alongside that decision and the next experiment. Verify any speedup against its measured revision, workload and denominator. The reported base/head SHAs describe the PR as fetched and can differ from the tested revisions in the source.
+
 ## 4. Offline GPU Compiler Inspection Checklist
 
 Compile the **actual downstream public `JAxtar` solver step** (not an isolated micro-kernel or toy `B=16` shape) at production search shapes (`B=1000`/`4096`, `max_nodes=200k–1M`, plus `max_path_len=256/512` for ID-Stars) for the target SM with production `helpers/jax_compile.py::SEARCH_COMPILER_OPTIONS` and `--xla_dump_to=<dir>`:

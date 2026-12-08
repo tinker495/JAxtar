@@ -19,14 +19,12 @@ Produce **general**, **caller-verified**, **owner-placed**, **honest-evidence** 
      git log -n 20 --oneline -- <target_paths>
      git log -n 20 --oneline --grep='perf\|revert'
      ```
-   - **GitHub PR & issue history (when `gh` / network is available):** query open and closed PRs across `JAxtar`, `PuXle`, and `Xtructure`, then inspect hardware verdicts in both rewritten PR bodies and legacy comments (`gh pr view <num> --repo <owner/repo> --json body,comments`) on relevant closed or merged PRs:
+   - **GitHub PR & issue history:** Run the shared [PR history tool](scripts/pr_history.py) from the JAxtar root. Search by the mechanism or subsystem and include known PRs from the path log with repeated `--pr 'owner/repo#number'` arguments. The default search covers JAxtar, PuXle, and Xtructure.
      ```bash
-     for repo in JAxtar PuXle Xtructure; do
-       gh pr list --repo "tinker495/$repo" --state all --search "<subsystem_or_file>" --limit 20 --json number,state,title,updatedAt
-     done
+     python .agents/skills/jaxtar-gpu-performance/scripts/pr_history.py --topic 'chunked evaluation'
      gh issue list --repo tinker495/JAxtar --state all --search "perf" --limit 10 --json number,state,title
      ```
-     Tag every cited prior figure with its exact denominator per [`references/evidence-and-mechanisms.md`](references/evidence-and-mechanisms.md).
+     Use the [history report guide](references/evidence-and-mechanisms.md#using-pr-history) to decide which mechanisms to pursue, revisit, or drop. Cite the decision source and the exact denominator for any historical figure.
    - **Offline / shallow fallback:** when GitHub history is unreachable, record `GitHub closed-PR history: unavailable (offline)` in the handoff spec so hardware triage checks for prior rejections before benchmarking.
 3. **Trace the shared JAX kernel chain and verify generality scope:** Read `config/algorithm_registry.py::SEARCH_ALGORITHM_CATALOG` directly. Inspect compiled solver HLO/PTX or CUPTI hotspots end-to-end and map each candidate bottleneck back to its **owning Python module** using the Target Scope & Kernel-Chain Ownership Map in [`references/evidence-and-mechanisms.md`](references/evidence-and-mechanisms.md). Confirm the hotspot lives in a **shared, puzzle-agnostic layer** (`puxle/core/*`, `xtructure/*`, `JAxtar/*`, `qfunction/*`, or shared neural runtime) unless the user explicitly requested a specific puzzle. Label every registered solver **affected**, **mode-gated** (`look_ahead_pruning`, `expansion_margin < inf`, reverse search, analytic vs neural), or **unaffected** (negative control).
 4. **Run the locked CPU smoke and wire editable upstream sources when needed:**
@@ -75,6 +73,6 @@ Check attached accelerators first (`python -c "import jax; print(jax.devices())"
      - Kernel-chain hotspot provenance (`puxle.*` / `xtructure.*` / `JAxtar.*`), affected downstream callers, negative-control callers, and boundary/fallback tracks
      - Expected HLO/thunk/CUPTI signature, compensating cost, and CUDA-Graph risks
      - Comparison arms (standalone, parent, cross-repo stack/LOO, plus any chained downstream PR / `@main` lock refresh note) and explicit CLOSE criteria
-- **Rebaselining (both branches):** After hardware feedback or merges land, re-run Step 1 3-repo history recon (`--json body,comments`) and re-rank, update, or close existing drafts against the new locks before opening new candidates; re-read every published PR to confirm URL, draft/ready state, SHAs, and body formatting.
+- **Rebaselining (both branches):** After hardware feedback or merges land, repeat the Step 1 query with the known PRs pinned by number. Compare the new decision sources and SHAs against the previous study record. Re-rank, update, or close existing drafts against the new locks before opening new candidates. Re-read every published PR to confirm URL, draft/ready state, SHAs, and body formatting.
 
 **Done when:** Only hardware-verified KEEP PRs (Branch A, Ready for Review in `pr` skill format) or offline triage-ready Draft PRs (Branch B) live in their owning repositories, pass static/seam/CPU gates, and match GitHub metadata.

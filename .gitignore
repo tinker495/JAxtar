@@ -146,3 +146,4 @@ world_model_puzzle/model/params
 .agents/*
 !.agents/skills/
 !.agents/skills/**
+.agents/skills/**/__pycache__/

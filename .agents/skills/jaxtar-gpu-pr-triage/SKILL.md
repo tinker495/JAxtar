@@ -21,11 +21,13 @@ Adjudicate candidate optimization PRs across the shared **`PuXle â†’ Xtructure â
 2. **Pin revisions, check mergeability, and recon touched history:** record `base` SHAs (`JAxtar`, `PuXle`, `Xtructure`), the active runtime JAX version, and each surviving PR's `repo`, `head.sha`, `base.ref`, `mergeable`, and parent branch (compare stacked PRs against their parent branch, never `main`). For `CONFLICTING` PRs, evaluate an exact semantic port on `origin/main` during triage (note rebase required in `## Merge Danger` if KEEP, or cite the conflict alongside disqualifiers if CLOSE). Inspect recent merged/closed PRs and commits touching the candidate paths across all three repositories:
    ```bash
    git log -n 20 --oneline -- <touched_paths>
-   for repo in JAxtar PuXle Xtructure; do
-     gh pr list --repo "tinker495/$repo" --state all --search "<subsystem_or_file>" --limit 20 --json number,state,title,updatedAt
-   done
    ```
-   Use these findings to detect previously falsified mechanisms, recently merged patches that subsume a candidate, cross-repo pairings, and overlapping file edits needing merge-order rebase notes.
+   From the JAxtar root, run the shared [PR history tool](../jaxtar-gpu-performance/scripts/pr_history.py) with the cohort's subsystem and exact PR numbers.
+   ```bash
+   python .agents/skills/jaxtar-gpu-performance/scripts/pr_history.py \
+     --topic "$subsystem" --pr "$repo#$number"
+   ```
+   Review `decision_sources` for prior hardware or scope disqualifiers and `shared_files` for subsuming changes or potential merge-order conflicts. Use relevant prior comparison arms when planning the overlays. Follow the [history report guide](../jaxtar-gpu-performance/references/evidence-and-mechanisms.md#using-pr-history) to interpret coverage and to preserve the source for each decision.
 3. **Build isolated 3-repo overlays and reuse harness scaffolding:** keep tracked workspace repositories (`JAxtar/`, `PuXle/`, `Xtructure/`) clean and untouched. Build per-arm overlays under `runs/<study>/overlays/<arm>` extracting all three package trees via `git archive` + temporary local `git init`/`add`/`git apply --3way --index` and `sys.meta_path` import isolation per [`references/classification-and-harness.md`](references/classification-and-harness.md). Reuse verified harness modules (`overlay_utils.py`, `worker.py`, `attribution.py`, `apply_github_actions.py`) from the most recent `runs/pr-perf-review-*/` study when present (updating only manifest/tracks), aggregate `results/gate0/summary.json` across all `<arm>.json` files instead of overwriting earlier arms, and read exact internal symbol signatures before writing new edge oracles.
 4. **Route each PR to its live downstream call graph:** inspect `config/algorithm_registry.py::SEARCH_ALGORITHM_CATALOG` and assign each `PuXle`, `Xtructure`, or `JAxtar` PR to its affected tracks, non-neural unmaskers (`int8` or analytic evaluators), negative controls, and boundary/fallback tracks. If a pre-existing baseline bug breaks a full solver builder, isolate and time the exact changed GPU-resident path (or use a static-param wrapper that executes the identical compiled builder) and state the coverage limit explicitly.
 
