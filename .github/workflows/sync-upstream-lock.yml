@@ -1,0 +1,64 @@
+name: Sync Upstream uv.lock
+
+on:
+  repository_dispatch:
+    types:
+      - upstream-main-updated
+  schedule:
+    - cron: '15 19 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: sync-upstream-lock
+  cancel-in-progress: false
+
+jobs:
+  sync-lock:
+    name: Refresh uv.lock from upstream main
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          token: ${{ secrets.CROSS_REPO_DISPATCH_TOKEN || secrets.GITHUB_TOKEN }}
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: '3.12'
+
+      - name: Upgrade puxle and xtructure pins in uv.lock
+        run: uv lock --upgrade-package puxle --upgrade-package xtructure
+
+      - name: Open or update lock-sync PR
+        env:
+          GH_TOKEN: ${{ secrets.CROSS_REPO_DISPATCH_TOKEN || secrets.GITHUB_TOKEN }}
+        run: |
+          if git diff --quiet uv.lock; then
+            echo "uv.lock is already up to date with upstream main."
+            exit 0
+          fi
+
+          BRANCH="chore/sync-upstream-lock"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+          git add uv.lock
+          git commit -m "chore(deps): sync uv.lock with upstream main"
+          git push --force origin "$BRANCH"
+
+          PR_NUM=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
+          if [ -z "$PR_NUM" ]; then
+            PR_URL=$(gh pr create \
+              --base main \
+              --head "$BRANCH" \
+              --title "chore(deps): sync uv.lock with upstream main" \
+              --body "Automated \`uv.lock\` refresh tracking latest \`puxle@main\` and \`xtructure@main\`.")
+            PR_NUM="${PR_URL##*/}"
+          fi
+          echo "Lock-sync PR #${PR_NUM} ready."
+          gh pr merge "$PR_NUM" --auto --squash || echo "Auto-merge skipped (enable Allow auto-merge in repository settings for hands-free merge)."
