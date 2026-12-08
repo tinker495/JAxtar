@@ -89,7 +89,7 @@ class IDFrontier:
         new_sol_cost: jax.Array,
         new_sol_actions: jax.Array,
     ) -> "IDFrontier":
-        packed_batch, packed_valid, _, packed_idx = compact_by_valid(flat_batch, flat_valid)
+        packed_idx, packed_valid, _ = _compact_valid_indices(flat_valid)
         packed_f = jnp.where(packed_valid, f_safe[packed_idx], jnp.inf)
 
         neg_f = -packed_f
@@ -97,7 +97,7 @@ class IDFrontier:
         selected_f = (-top_vals).astype(KEY_DTYPE)
         selected_valid = jnp.isfinite(selected_f)
 
-        selected = xnp.take(packed_batch, top_indices, axis=0)
+        selected = xnp.take(flat_batch, packed_idx[top_indices], axis=0)
         selected_valid = jnp.logical_and(selected_valid, packed_valid[top_indices])
 
         return IDFrontier(
@@ -115,16 +115,20 @@ class IDFrontier:
         )
 
 
+def _compact_valid_indices(valid_mask: chex.Array):
+    flat_size = valid_mask.shape[0]
+    valid_idx = jnp.nonzero(valid_mask, size=flat_size, fill_value=0)[0].astype(jnp.int32)
+    valid_count = jnp.sum(valid_mask.astype(jnp.int32))
+    packed_valid = jnp.arange(flat_size, dtype=jnp.int32) < valid_count
+    return valid_idx, packed_valid, valid_count
+
+
 def compact_by_valid(
     values: Any,
     valid_mask: chex.Array,
 ):
-    flat_size = valid_mask.shape[0]
-    valid_idx = jnp.nonzero(valid_mask, size=flat_size, fill_value=0)[0].astype(jnp.int32)
-    valid_count = jnp.sum(valid_mask.astype(jnp.int32))
-    packed_values = xnp.take(values, valid_idx, axis=0)
-    packed_valid = jnp.arange(flat_size, dtype=jnp.int32) < valid_count
-    return packed_values, packed_valid, valid_count, valid_idx
+    valid_idx, packed_valid, valid_count = _compact_valid_indices(valid_mask)
+    return xnp.take(values, valid_idx, axis=0), packed_valid, valid_count, valid_idx
 
 
 def build_frontier_node_batch(statecls, non_backtracking_steps: int, max_path_len: int):
