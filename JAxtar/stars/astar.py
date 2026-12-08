@@ -64,10 +64,8 @@ def _row_heuristics(
     def _full_body(carry):
         j, dist, heurs = carry
         row_heur = heuristic_fn(params, xnp.take(neighbours, j, axis=0)).astype(KEY_DTYPE)
-        # cache the heuristic value; each newly inserted state owns one index
-        dist = xnp.update_on_condition(
-            dist, vals.hashidx.index[j], new_states_mask[j], row_heur, unique_indices=True
-        )
+        # The partition gives every lane of a full row a distinct, newly inserted slot.
+        dist = dist.at[vals.hashidx.index[j]].set(row_heur, unique_indices=True)
         return j + 1, dist, heurs.at[j].set(row_heur)
 
     _, dist, heurs = jax.lax.while_loop(
