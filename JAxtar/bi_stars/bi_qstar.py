@@ -78,12 +78,6 @@ def _bi_qstar_loop_builder(
     dist_sign = -1.0 if pessimistic_update else 1.0
     min_expand_states = resolve_min_expand_states(batch_size, action_size, puzzle.is_reversible)
 
-    variable_q_batch_switcher = variable_batch_switcher_builder(
-        q_fn.batched_q_value,
-        max_batch_size=batch_size,
-        min_batch_size=MIN_EVAL_BATCH_SIZE,
-        pad_value=jnp.inf,
-    )
     has_inverse_action_map = puzzle.is_reversible
     backward_use_edge_q = use_backward_q and (
         backward_mode == "edge_q" or (backward_mode == "auto" and has_inverse_action_map)
@@ -167,6 +161,17 @@ def _bi_qstar_loop_builder(
             puzzle.batched_get_neighbours if is_forward else puzzle.batched_get_inverse_neighbours
         )
 
+        def batch_value(q_params, states):
+            return jnp.min(q_fn.batched_q_value(q_params, states), axis=-1)
+
+        # Value-mode branches return one score per row before padding to the search batch.
+        variable_q_batch_switcher = variable_batch_switcher_builder(
+            batch_value if use_value_heuristic else q_fn.batched_q_value,
+            max_batch_size=batch_size,
+            min_batch_size=MIN_EVAL_BATCH_SIZE,
+            pad_value=jnp.inf,
+        )
+
         def _eval_deferred_q(
             puzzle: Puzzle,
             search_result: Any,
@@ -219,7 +224,7 @@ def _bi_qstar_loop_builder(
                     flat_need_compute = need_compute.flatten()
 
                     computed_heuristic_vals = chunked_masked_eval(
-                        lambda s, m: jnp.min(variable_q_batch_switcher(q_params, s, m), axis=-1),
+                        lambda s, m: variable_q_batch_switcher(q_params, s, m),
                         flat_states,
                         flat_need_compute,
                         action_size,
@@ -287,8 +292,7 @@ def _bi_qstar_loop_builder(
                     neighbour_keys = (cost_weight * costs + q_vals).astype(KEY_DTYPE)
             else:
                 if use_value_heuristic:
-                    q_vals = variable_q_batch_switcher(q_params, states, filled)
-                    v_vals = jnp.min(q_vals, axis=-1).astype(KEY_DTYPE)
+                    v_vals = variable_q_batch_switcher(q_params, states, filled).astype(KEY_DTYPE)
                     v_vals = jnp.where(filled, v_vals, jnp.inf)
                     dists = jnp.tile(v_vals[jnp.newaxis, :], (action_size, 1)).astype(KEY_DTYPE)
                 else:
