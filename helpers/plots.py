@@ -246,7 +246,8 @@ def _draw_pareto_iqr(
         _draw_placeholder(ax, f"Pareto ({node_metric_label} vs {y_label})", "No search results")
         return
 
-    solved = results_df[results_df["solved"].astype(bool)].copy()
+    plot_columns = results_df.columns.intersection([group_col, y_col, "nodes_generated"])
+    solved = results_df.loc[results_df["solved"].astype(bool), plot_columns].copy()
     if solved.empty or y_col not in solved.columns:
         _draw_placeholder(
             ax, f"Pareto ({node_metric_label} vs {y_label})", "No solved samples to plot"
