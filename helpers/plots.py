@@ -173,19 +173,26 @@ def _draw_accuracy_panels(
     ax_left.grid(True, alpha=_GRID_ALPHA)
 
     m = accuracy_report.metrics
-    parts = [
+    line1 = [
         f"MAE={m.get('mae', float('nan')):.2f}",
         f"Bias={m.get('bias', float('nan')):+.2f}",
         f"Over={m.get('overest_rate', 0.0) * 100:.1f}% (P95={m.get('overest_p95', 0.0):.2f})",
-        f"rho={m.get('spearman', 0.0):.2f}",
     ]
+    line2 = [f"rho={m.get('spearman', 0.0):.2f}"]
+    if "r_squared" in m:
+        line2.append(f"R²={m['r_squared']:.3f}")
+    if "ccc" in m:
+        line2.append(f"CCC={m['ccc']:.3f}")
     if "consistency_violation" in m:
-        parts.append(f"Cons={m['consistency_violation']:.2f}")
+        line2.append(f"Cons={m['consistency_violation']:.2f}")
     if "q_action_regret" in m:
-        parts.append(f"QReg={m['q_action_regret']:.2f}")
+        line2.append(f"QReg={m['q_action_regret']:.2f}")
     ax_left.set_title(
-        f"{accuracy_report.estimator_label} ({source_tier})\n" + " | ".join(parts),
-        fontsize=9.5,
+        f"{accuracy_report.estimator_label} ({source_tier})\n"
+        + " | ".join(line1)
+        + "\n"
+        + " | ".join(line2),
+        fontsize=9.0,
     )
     ax_left.legend(
         loc="upper center",

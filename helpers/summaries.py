@@ -62,6 +62,8 @@ def create_accuracy_panel(accuracy_report: AccuracyReport) -> Panel:
     table.add_row("Overest Rate", _fmt_ratio_pct(metrics.get("overest_rate")))
     table.add_row("Overest P95", _fmt_float(metrics.get("overest_p95"), ".3f"))
     table.add_row("Spearman rho", _fmt_float(metrics.get("spearman"), ".3f"))
+    table.add_row("R-squared (R²)", _fmt_float(metrics.get("r_squared"), ".3f"))
+    table.add_row("CCC (ρc)", _fmt_float(metrics.get("ccc"), ".3f"))
     if "consistency_violation" in metrics:
         table.add_row("Consistency Viol.", _fmt_float(metrics["consistency_violation"], ".3f"))
     if "q_action_regret" in metrics:
