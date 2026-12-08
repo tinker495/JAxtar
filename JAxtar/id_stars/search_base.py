@@ -28,7 +28,7 @@ from JAxtar.solution_trace import (
     SolutionTrace,
     action_pad_int,
 )
-from JAxtar.utils.array_ops import batched_state_equal, stable_partition_three
+from JAxtar.utils.array_ops import batched_state_equal
 
 
 def _bounded_scatter_leaf(stack_arr, update_arr, start, n_write):
@@ -439,26 +439,18 @@ class IDSearchResult:
         """
         n_push = jnp.sum(valid_mask.astype(jnp.int32))
 
-        perm = stable_partition_three(valid_mask, jnp.zeros_like(valid_mask, dtype=jnp.bool_))
-
         current_ptr = self.stack.size.astype(jnp.int32)
         capacity = self.stack.max_size
 
         safe_n_push = jnp.minimum(n_push, capacity - current_ptr)
-
-        items_sorted = self.ItemCls(
-            state=xnp.take(states, perm, axis=0),
-            cost=costs[perm],
-            depth=depths[perm],
-            trail=xnp.take(trails, perm, axis=0),
-            trace_index=trace_indices[perm],
+        # Valid rows keep their input order. Invalid and excess rows fall outside the stack.
+        ranks = jnp.cumsum(valid_mask, dtype=jnp.int32) - 1
+        targets = jnp.where(valid_mask & (ranks < safe_n_push), current_ptr + ranks, capacity)
+        items = self.ItemCls(
+            state=states, cost=costs, depth=depths, trail=trails, trace_index=trace_indices
         )
-
-        new_val_store = _bounded_scatter_leaf(
-            self.stack.val_store,
-            pack_rows(self.stack.value_class, items_sorted),
-            current_ptr,
-            safe_n_push,
+        new_val_store = self.stack.val_store.at[targets].set(
+            pack_rows(self.stack.value_class, items), mode="drop"
         )
 
         new_ptr = (current_ptr + safe_n_push).astype(self.stack.size.dtype)
