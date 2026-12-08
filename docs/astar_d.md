@@ -1,10 +1,11 @@
 # A\* Deferred Command (`astar_d`)
 
-The `astar_d` command solves a puzzle using the A\* Deferred search algorithm. This is a variation of A\* where node expansion is deferred, which can be beneficial in certain search spaces or when using specific types of heuristics (e.g., heavy heuristics). It maintains the optimality guarantees of A\* under consistent heuristics.
+The `astar_d` command solves a puzzle using the A\* Deferred search algorithm. By default (`look_ahead_pruning=True`), it prunes duplicate and already-visited neighbours before queueing compact `(parent, action)` edges and defers hash-table insertion until pop. It maintains the optimality guarantees of A\* under consistent heuristics.
 
 ## Search Correctness Notes
 
-- Deferred pop selection is computed from the merged final key batch, not from the pre-merge pop batch.
+- Look-ahead pruning is enabled by default (`look_ahead_pruning=True`), pruning reverse/visited edges before priority-queue insertion so `min_expand_states` sizes one step to refill ~1 `BGPQ` insert block (`action_size - int(is_reversible)`).
+- Deferred pop selection is computed from the merged final key batch, so `expansion_margin` and `min_expand_states` apply to the actual post-merge frontier.
 - Candidate insertion into the priority queue uses a shared action-major batch helper so deferred variants follow identical insertion semantics.
 - Path reconstruction failures raise a structured diagnostic message (`PATH_RECONSTRUCTION_DIAGNOSTIC`) with loop/cost-drop details.
 

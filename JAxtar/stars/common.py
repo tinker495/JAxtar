@@ -70,11 +70,15 @@ def resolve_min_expand_states(
 
     BGPQ pops and inserts operate on fixed ``batch_size`` blocks, independent of the
     neural evaluator's ``MIN_EVAL_BATCH_SIZE`` padding floor. Expanding ``k`` states
-    produces roughly ``k * estimated_successors`` insertions, so
-    ``ceil(batch_size / estimated_successors)`` targets one full insert block.
-    Capped at ``max(1, int(POP_BATCH_FILLED_RATIO * batch_size))`` so the floor stays
-    aligned with the refill target, and kept at ``1`` when ``expansion_margin == 0`` to
-    avoid expanding beyond the exact minimum-score tier.
+    produces roughly ``k * estimated_successors`` insertions — assuming the default
+    ``look_ahead_pruning=True`` on deferred builders (``astar_d``, ``bi_astar_d``,
+    ``qstar``, ``bi_qstar``) prunes reverse/visited edges before queueing — so
+    ``ceil(batch_size / estimated_successors)`` targets one full insert block
+    (passing ``look_ahead_pruning=False`` queues up to ``k * action_size`` entries
+    and still meets this block target). Capped at
+    ``max(1, int(POP_BATCH_FILLED_RATIO * batch_size))`` so the floor stays aligned
+    with the refill target, and kept at ``1`` when ``expansion_margin == 0`` to avoid
+    expanding beyond the exact minimum-score tier.
     """
     if float(expansion_margin) == 0.0:
         return 1
