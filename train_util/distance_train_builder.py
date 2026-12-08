@@ -173,12 +173,11 @@ def distance_train_builder(
         return new_state, jnp.mean(losses), log_infos, diagnostics
 
     if n_devices > 1:
+        mapped_train = jax.pmap(train, in_axes=(0, 0, None), axis_name="devices")
 
         def pmap_train(key, dataset, state):
             keys = jax.random.split(key, n_devices)
-            new_state, loss, log_infos, diagnostics = jax.pmap(
-                train, in_axes=(0, 0, None), axis_name="devices"
-            )(keys, dataset, state)
+            new_state, loss, log_infos, diagnostics = mapped_train(keys, dataset, state)
             return (
                 jax.tree_util.tree_map(lambda xs: xs[0], new_state),
                 jnp.mean(loss),
