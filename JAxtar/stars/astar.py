@@ -57,22 +57,11 @@ def _row_heuristics(
     n_full = n_new // batch_size
     heurs = dist[vals.hashidx.index]
 
-    def _full_cond(carry):
-        j, _, _ = carry
-        return j < n_full
-
-    def _full_body(carry):
-        j, dist, heurs = carry
+    def _full_body(j, heurs):
         row_heur = heuristic_fn(params, xnp.take(neighbours, j, axis=0)).astype(KEY_DTYPE)
-        # cache the heuristic value; each newly inserted state owns one index
-        dist = xnp.update_on_condition(
-            dist, vals.hashidx.index[j], new_states_mask[j], row_heur, unique_indices=True
-        )
-        return j + 1, dist, heurs.at[j].set(row_heur)
+        return heurs.at[j].set(row_heur)
 
-    _, dist, heurs = jax.lax.while_loop(
-        _full_cond, _full_body, (jnp.array(0, dtype=jnp.int32), dist, heurs)
-    )
+    heurs = jax.lax.fori_loop(0, n_full, _full_body, heurs)
 
     has_mixed_row = jnp.logical_and(n_full < action_size, n_new % batch_size != 0)
     mixed = jnp.minimum(n_full, action_size - 1)
@@ -88,10 +77,15 @@ def _row_heuristics(
         lambda _: heurs[mixed],
         None,
     )
-    dist = xnp.update_on_condition(
-        dist, vals.hashidx.index[mixed], mixed_mask, mixed_heur, unique_indices=True
-    )
     heurs = heurs.at[mixed].set(jnp.where(mixed_mask, mixed_heur, heurs[mixed]))
+    # parallel_insert gives each new state one slot across the entire candidate batch.
+    dist = xnp.update_on_condition(
+        dist,
+        vals.hashidx.index.reshape(-1),
+        new_states_mask.reshape(-1),
+        heurs.reshape(-1),
+        unique_indices=True,
+    )
     return dist, heurs
 
 
