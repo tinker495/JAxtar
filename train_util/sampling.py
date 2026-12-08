@@ -44,12 +44,12 @@ def minibatch_datasets(
 
 def calculate_dataset_params(dataset_size: int, k_max: int, max_batch_size: int):
     """Calculate optimal minibatch size and shuffle parameters for dataset generation."""
-    # Calculate optimal nn_minibatch_size
-    # It must be <= max_batch_size and divide dataset_size
-    n_batches = math.ceil(dataset_size / max_batch_size)
-    while dataset_size % n_batches != 0:
-        n_batches += 1
-    nn_minibatch_size = dataset_size // n_batches
+    nn_minibatch_size = min(dataset_size, max_batch_size)
+    while dataset_size % nn_minibatch_size:
+        # Any smaller divisor needs at least this many batches. Skip widths
+        # too large to fit that count instead of trying each batch count.
+        n_batches = dataset_size // nn_minibatch_size + 1
+        nn_minibatch_size = dataset_size // n_batches
 
     # Calculate optimal shuffle_parallel and steps to respect max_batch_size
     max_shuffle_parallel = max(1, int(max_batch_size / k_max))
