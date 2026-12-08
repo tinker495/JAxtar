@@ -513,11 +513,6 @@ def build_deferred_loop_body(
         action_size = search_result.action_size
         sr_batch_size = search_result.batch_size
         flat_size = action_size * sr_batch_size
-        idx_tiles = xnp.tile(hash_idx, (action_size, 1))  # [action_size, batch_size, ...]
-        action = jnp.tile(
-            jnp.arange(action_size, dtype=ACTION_DTYPE)[:, jnp.newaxis],
-            (1, sr_batch_size),
-        )  # [n_neighbours, batch_size]
         costs = jnp.tile(cost[jnp.newaxis, :], (action_size, 1))  # [action_size, batch_size]
         filled_tiles = jnp.tile(
             filled[jnp.newaxis, :], (action_size, 1)
@@ -537,20 +532,22 @@ def build_deferred_loop_body(
             cost_weight,
         )
 
-        flattened_vals = DeferredEdge(
-            parent=Parent(hashidx=idx_tiles.flatten(), action=action.flatten()),
-            dist=dists.flatten(),
-        )
-
         flattened_neighbour_keys = jnp.where(
             optimal_mask.flatten(), neighbour_keys.flatten(), jnp.inf
         )
 
         # Sort to keep best candidates
         sorted_key, sorted_idx = jax.lax.sort_key_val(
-            flattened_neighbour_keys, jnp.arange(flat_size)
+            flattened_neighbour_keys, jnp.arange(flat_size, dtype=jnp.uint32)
         )
-        sorted_vals = flattened_vals[sorted_idx]
+        # Action-major flattening encodes both coordinates in the sort permutation.
+        sorted_vals = DeferredEdge(
+            parent=Parent(
+                hashidx=hash_idx[sorted_idx % sr_batch_size],
+                action=(sorted_idx // sr_batch_size).astype(ACTION_DTYPE),
+            ),
+            dist=dists.flatten()[sorted_idx],
+        )
         optimal_mask_sorted = optimal_mask.flatten()[sorted_idx]
 
         neighbour_keys_out = sorted_key.reshape(action_size, sr_batch_size)
