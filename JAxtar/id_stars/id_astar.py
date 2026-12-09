@@ -214,7 +214,6 @@ def _id_astar_frontier_builder(
             # chunked_masked_eval already clamps values to >= 0.
             flat_h = _chunked_heuristic_eval(h_params, flat_states, flat_valid)
             flat_f = (cost_weight * flat_g + flat_h).astype(KEY_DTYPE)
-            f_safe = jnp.where(flat_valid, jnp.nan_to_num(flat_f, nan=1e5, posinf=1e5), jnp.inf)
 
             flat_batch = IDNodeBatch(
                 state=flat_states,
@@ -227,12 +226,13 @@ def _id_astar_frontier_builder(
             new_frontier = frontier.select_top_k(
                 flat_batch,
                 flat_valid,
-                f_safe,
+                flat_f,
                 batch_size,
                 new_solved,
                 new_sol_state,
                 new_sol_cost,
                 new_sol_actions,
+                sanitize_scores=True,
             )
             return (new_frontier, i + 1)
 

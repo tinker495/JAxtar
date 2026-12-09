@@ -88,18 +88,28 @@ class IDFrontier:
         new_sol_state: Xtructurable,
         new_sol_cost: jax.Array,
         new_sol_actions: jax.Array,
+        *,
+        sanitize_scores: bool = False,
     ) -> "IDFrontier":
-        # Rank all rows in their original order. An eligible fp16 score can
-        # overflow to +inf; it must keep its payload ahead of padding.
-        rank_f = jnp.where(jnp.isposinf(f_safe), jnp.finfo(jnp.float32).max, f_safe)
-        rank_f = jnp.where(flat_valid, rank_f, jnp.inf)
-        _, top_indices = jax.lax.top_k(-rank_f, batch_size)
-        eligible = flat_valid[top_indices]
-        selected_f = jnp.where(eligible, f_safe[top_indices], jnp.inf).astype(KEY_DTYPE)
-        selected_valid = jnp.isfinite(selected_f)
-
-        # compact_by_valid pads its index array with the first input row.
-        selected = xnp.take(flat_batch, jnp.where(eligible, top_indices, 0), axis=0)
+        if sanitize_scores:
+            f_safe = jnp.where(flat_valid, jnp.nan_to_num(f_safe, nan=1e5, posinf=1e5), jnp.inf)
+        if sanitize_scores and f_safe.dtype == jnp.float16:
+            # An eligible fp16 score can overflow to +inf; it must sort ahead
+            # of padding. Sanitization has removed NaNs before widening keys.
+            rank_f = jnp.where(jnp.isposinf(f_safe), jnp.finfo(jnp.float32).max, f_safe)
+            rank_f = jnp.where(flat_valid, rank_f, jnp.inf)
+            _, indices = jax.lax.top_k(-rank_f, batch_size)
+            eligible = flat_valid[indices]
+            selected_f = jnp.where(eligible, f_safe[indices], jnp.inf).astype(KEY_DTYPE)
+            selected_valid = jnp.isfinite(selected_f)
+            selected = xnp.take(flat_batch, jnp.where(eligible, indices, 0), axis=0)
+        else:
+            packed, eligible, _, rows = compact_by_valid(flat_batch, flat_valid)
+            rank_f = jnp.where(eligible, f_safe[rows], jnp.inf)
+            neg_f, indices = jax.lax.top_k(-rank_f, batch_size)
+            selected_f = (-neg_f).astype(KEY_DTYPE)
+            selected_valid = jnp.isfinite(selected_f) & eligible[indices]
+            selected = xnp.take(packed, indices, axis=0)
 
         return IDFrontier(
             states=selected.state,

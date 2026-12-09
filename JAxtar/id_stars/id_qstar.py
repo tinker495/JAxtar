@@ -199,17 +199,16 @@ def _id_qstar_frontier_builder(
                 action_history=flat_action_history,
             )
 
-            f_safe = jnp.where(flat_valid, jnp.nan_to_num(flat_f, nan=1e5, posinf=1e5), jnp.inf)
-
             new_frontier = frontier.select_top_k(
                 flat_batch,
                 flat_valid,
-                f_safe,
+                flat_f,
                 batch_size,
                 new_solved,
                 new_sol_state,
                 new_sol_cost,
                 new_sol_actions,
+                sanitize_scores=True,
             )
 
             return (new_frontier, i + 1)
