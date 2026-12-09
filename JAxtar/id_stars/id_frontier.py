@@ -89,16 +89,17 @@ class IDFrontier:
         new_sol_cost: jax.Array,
         new_sol_actions: jax.Array,
     ) -> "IDFrontier":
-        packed_batch, packed_valid, _, packed_idx = compact_by_valid(flat_batch, flat_valid)
-        packed_f = jnp.where(packed_valid, f_safe[packed_idx], jnp.inf)
-
-        neg_f = -packed_f
-        top_vals, top_indices = jax.lax.top_k(neg_f, batch_size)
-        selected_f = (-top_vals).astype(KEY_DTYPE)
+        # Rank all rows in their original order. An eligible fp16 score can
+        # overflow to +inf; it must keep its payload ahead of padding.
+        rank_f = jnp.where(jnp.isposinf(f_safe), jnp.finfo(jnp.float32).max, f_safe)
+        rank_f = jnp.where(flat_valid, rank_f, jnp.inf)
+        _, top_indices = jax.lax.top_k(-rank_f, batch_size)
+        eligible = flat_valid[top_indices]
+        selected_f = jnp.where(eligible, f_safe[top_indices], jnp.inf).astype(KEY_DTYPE)
         selected_valid = jnp.isfinite(selected_f)
 
-        selected = xnp.take(packed_batch, top_indices, axis=0)
-        selected_valid = jnp.logical_and(selected_valid, packed_valid[top_indices])
+        # compact_by_valid pads its index array with the first input row.
+        selected = xnp.take(flat_batch, jnp.where(eligible, top_indices, 0), axis=0)
 
         return IDFrontier(
             states=selected.state,
