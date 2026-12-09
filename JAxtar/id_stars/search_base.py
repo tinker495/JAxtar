@@ -11,6 +11,7 @@ import chex
 import jax
 import jax.numpy as jnp
 import xtructure.numpy as xnp
+from jax.typing import DTypeLike
 from puxle import Puzzle
 from xtructure import FieldDescriptor, Stack, Xtructurable, base_dataclass
 from xtructure.core.packing import pack_rows
@@ -175,7 +176,7 @@ class IDSearchResult:
     generated_count: jax.Array  # Scalar - count of generated nodes
     solution_actions_arr: jax.Array  # [max_path_len]
     solved_trace_index: jax.Array  # Scalar - arena row of the solution node
-    depth_dtype: type = jnp.int32
+    depth_dtype: DTypeLike = jnp.int32
 
     @staticmethod
     @partial(jax.jit, static_argnums=(0, 1, 2, 3, 4, 5, 6, 7))
