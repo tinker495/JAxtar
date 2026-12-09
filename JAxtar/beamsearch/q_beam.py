@@ -19,7 +19,7 @@ from JAxtar.beamsearch.search_base import (
     select_beam,
 )
 from JAxtar.utils.batch_switcher import variable_batch_switcher_builder
-from qfunction.q_base import QFunction
+from qfunction.q_base import QFromHeuristic, QFunction
 
 
 def _qbeam_loop_builder(
@@ -38,6 +38,7 @@ def _qbeam_loop_builder(
     denom = max(1, action_size // 2)
     min_keep = 1 if expansion_margin == 0.0 else max(1, beam_width // denom)
     max_depth = max(1, (max_nodes + beam_width - 1) // beam_width)
+    score_neighbours = q_fn.neighbour_scorer(puzzle) if type(q_fn) is QFromHeuristic else None
     variable_q_batch_switcher = variable_batch_switcher_builder(
         q_fn.batched_q_value,
         max_batch_size=beam_width,
@@ -90,9 +91,12 @@ def _qbeam_loop_builder(
         child_costs = jnp.where(child_valid, child_costs, jnp.inf)
 
         # Q(s,a) = h(s') + c(s,a), so h(s') = Q(s,a) - c(s,a).
-        parent_q = variable_q_batch_switcher(q_parameters, beam_states, filled_mask)
+        if score_neighbours is not None:
+            action_q = score_neighbours(q_parameters, neighbours, transition_cost)
+        else:
+            action_q = variable_q_batch_switcher(q_parameters, beam_states, filled_mask).T
         q_vals = (
-            jnp.where(child_valid, parent_q.T.astype(KEY_DTYPE), jnp.inf) - transition_cost
+            jnp.where(child_valid, action_q.astype(KEY_DTYPE), jnp.inf) - transition_cost
         ).astype(KEY_DTYPE)
 
         scores = (cost_weight * child_costs + q_vals).astype(KEY_DTYPE)

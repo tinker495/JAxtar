@@ -106,6 +106,25 @@ class QFromHeuristic(QFunction):
         neighbors, costs = self.puzzle.get_neighbours(solve_config, current)
         return self.heuristic.batched_distance(heuristic_parameters, neighbors) + costs
 
+    def neighbour_scorer(self, puzzle: Puzzle):
+        """Reuse expanded successors when distances are independent across rows."""
+        if (
+            self.puzzle is not puzzle
+            or type(self.heuristic).batched_distance is not Heuristic.batched_distance
+        ):
+            return None
+
+        def score(q_parameters, neighbours, costs):
+            heuristic_parameters, _ = self._split_q_parameters(q_parameters)
+            # Bound temporary storage to a single action across the parent batch.
+            distances = jax.lax.map(
+                lambda states: self.heuristic.batched_distance(heuristic_parameters, states),
+                neighbours,
+            )
+            return distances + costs
+
+        return score
+
     def _split_q_parameters(
         self, q_parameters: Union[Puzzle.SolveConfig, tuple[Any, Puzzle.SolveConfig]]
     ) -> tuple[Any, Puzzle.SolveConfig]:
