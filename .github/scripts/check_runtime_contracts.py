@@ -10,6 +10,7 @@ import importlib
 import importlib.util
 import io
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -30,6 +31,7 @@ EXPECTED_GIT_DEPS: dict[str, str] = {
     "puxle": "git+https://github.com/tinker495/PuXle.git@main",
     "xtructure": "git+https://github.com/tinker495/xtructure.git@main",
 }
+VERSION_ASSIGNMENT_FILES: tuple[tuple[str, str], ...] = ()
 EXTRA_CLI_HELP_INVOCATIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("JAxtar.entrypoints:cli", ("test", "--help")),
     ("JAxtar.entrypoints:cli", ("benchmark", "--help")),
@@ -101,7 +103,68 @@ def check_pyproject_contracts(root: Path) -> list[str]:
     return errors
 
 
-def check_lockfile_main_commits(root: Path, offline: bool) -> list[str]:
+def _extract_top_level_str_assign(path: Path, name: str) -> str | None:
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if (
+                    isinstance(target, ast.Name)
+                    and target.id == name
+                    and isinstance(node.value, ast.Constant)
+                    and isinstance(node.value.value, str)
+                ):
+                    return node.value.value
+        elif (
+            isinstance(node, ast.AnnAssign)
+            and isinstance(node.target, ast.Name)
+            and node.target.id == name
+            and isinstance(node.value, ast.Constant)
+            and isinstance(node.value.value, str)
+        ):
+            return node.value.value
+    return None
+
+
+def check_version_consistency(root: Path) -> list[str]:
+    errors: list[str] = []
+    manifest = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    expected = manifest.get("project", {}).get("version")
+    if not isinstance(expected, str) or not expected.strip():
+        return ["pyproject.toml is missing a string `[project].version`."]
+
+    citation_path = root / "CITATION.cff"
+    if not citation_path.is_file():
+        errors.append("CITATION.cff is missing.")
+    else:
+        citation_version: str | None = None
+        for line in citation_path.read_text(encoding="utf-8").splitlines():
+            match = re.match(r'^version\s*:\s*["\']?([^"\'#\s]+)["\']?', line)
+            if match:
+                citation_version = match.group(1)
+                break
+        if citation_version != expected:
+            errors.append(
+                f"CITATION.cff version `{citation_version}` does not match "
+                f"pyproject.toml version `{expected}`."
+            )
+
+    for rel_path, attr_name in VERSION_ASSIGNMENT_FILES:
+        file_path = root / rel_path
+        if not file_path.is_file():
+            errors.append(f"Expected version file `{rel_path}` is missing.")
+            continue
+        found = _extract_top_level_str_assign(file_path, attr_name)
+        if found != expected:
+            errors.append(
+                f"`{rel_path}` `{attr_name}` (`{found}`) does not match "
+                f"pyproject.toml version `{expected}`."
+            )
+
+    return errors
+
+
+def check_lockfile_main_commits(root: Path, *, check_upstream_main: bool = False) -> list[str]:
     errors: list[str] = []
     lock_path = root / "uv.lock"
     if not lock_path.is_file():
@@ -132,7 +195,7 @@ def check_lockfile_main_commits(root: Path, offline: bool) -> list[str]:
             continue
         repo_part, locked_sha = git_src.split("#", 1)
         repo_url = repo_part.split("?", 1)[0]
-        if offline:
+        if not check_upstream_main:
             continue
         proc = subprocess.run(
             ["git", "ls-remote", repo_url, "refs/heads/main"],
@@ -404,16 +467,27 @@ def main() -> int:
         help="Repository root directory",
     )
     parser.add_argument(
+        "--check-upstream-main",
+        action="store_true",
+        help="Query remote upstream main branches via `git ls-remote` and verify uv.lock matches HEAD",
+    )
+    parser.add_argument(
         "--offline",
         action="store_true",
-        help="Skip network `git ls-remote` check against upstream main branches",
+        help="Skip network `git ls-remote` check (default; kept for CI compatibility)",
     )
     args = parser.parse_args()
     root = args.root.resolve()
 
     errors: list[str] = []
     errors.extend(check_pyproject_contracts(root))
-    errors.extend(check_lockfile_main_commits(root, offline=args.offline))
+    errors.extend(check_version_consistency(root))
+    errors.extend(
+        check_lockfile_main_commits(
+            root,
+            check_upstream_main=args.check_upstream_main and not args.offline,
+        )
+    )
     errors.extend(check_runtime_imports_and_cli(root))
 
     if errors:
