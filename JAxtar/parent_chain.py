@@ -13,6 +13,7 @@ from typing import Any
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 from JAxtar.stars.common import Parent
 
@@ -30,12 +31,46 @@ def _read_parent_block(indices: jax.Array, actions: jax.Array, idx: jax.Array) -
     return jnp.stack((indices[slot_array], actions[slot_array]), axis=1)
 
 
+@jax.jit
+def _read_meeting_blocks(forward: Parent, backward: Parent, idx: jax.Array) -> jax.Array:
+    return jnp.stack(
+        (
+            _read_parent_block(forward.hashidx.index, forward.action, idx),
+            _read_parent_block(backward.hashidx.index, backward.action, idx),
+        )
+    )
+
+
+def walk_meeting_chains(
+    forward: Parent, backward: Parent, start_index: int, forward_limit: int, backward_limit: int
+) -> tuple[tuple[list[int], list[int]], tuple[list[int], list[int]]]:
+    """Both chains start at the same slot, so fetch their first blocks in one transfer."""
+    forward_block = backward_block = None
+    if (
+        all(
+            isinstance(parent, Parent)
+            and parent.hashidx.index.ndim == 1
+            and 0 <= start_index < len(parent.hashidx.index)
+            for parent in (forward, backward)
+        )
+        and min(forward_limit, backward_limit) > 0
+    ):
+        forward_block, backward_block = jax.device_get(
+            _read_meeting_blocks(forward, backward, jnp.uint32(start_index))
+        )
+    return (
+        walk_parent_chain(forward, start_index, forward_limit, _first_block=forward_block),
+        walk_parent_chain(backward, start_index, backward_limit, _first_block=backward_block),
+    )
+
+
 def walk_parent_chain(
     parent_records: Any,
     start_index: int,
     max_steps: int,
     *,
     invalid_sentinel: int = INVALID_PARENT_SENTINEL,
+    _first_block: np.ndarray | None = None,
 ) -> tuple[list[int], list[int]]:
     """Walk a parent-pointer chain from ``start_index`` toward the root.
 
@@ -67,7 +102,12 @@ def walk_parent_chain(
         index_column = parent_records.hashidx.index
         action_column = parent_records.action
         while len(actions) < max_steps and 0 <= idx < len(index_column):
-            block = jax.device_get(_read_parent_block(index_column, action_column, jnp.uint32(idx)))
+            block = _first_block
+            if block is None:
+                block = jax.device_get(
+                    _read_parent_block(index_column, action_column, jnp.uint32(idx))
+                )
+            _first_block = None
             for parent_idx, action in block[: max_steps - len(actions)]:
                 idx = int(parent_idx)
                 if idx == invalid_sentinel:
@@ -89,4 +129,4 @@ def walk_parent_chain(
     raise RuntimeError("Path reconstruction exceeded max_steps (cycle/corruption suspected)")
 
 
-__all__ = ["INVALID_PARENT_SENTINEL", "walk_parent_chain"]
+__all__ = ["INVALID_PARENT_SENTINEL", "walk_meeting_chains", "walk_parent_chain"]
