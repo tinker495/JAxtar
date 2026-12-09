@@ -295,6 +295,7 @@ def _id_astar_loop_builder(
             non_backtracking_steps,
             max_path_len,
             batch_size,
+            bounded_depth=True,
         )
         heuristic_parameters = heuristic.prepare_heuristic_parameters(solve_config, **kwargs)
 

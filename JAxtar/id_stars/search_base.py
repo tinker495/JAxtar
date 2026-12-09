@@ -30,6 +30,8 @@ from JAxtar.solution_trace import (
 )
 from JAxtar.utils.array_ops import batched_state_equal, stable_partition_three
 
+FRONTIER_MAX_STEPS = 100
+
 
 def _bounded_scatter_leaf(stack_arr, update_arr, start, n_write):
     """Scatter ``update_arr[:n_write]`` into ``stack_arr`` at ``[start, start + n_write)``.
@@ -81,7 +83,7 @@ def apply_non_backtracking(
     return jnp.logical_and(valid_mask, jnp.logical_not(blocked))
 
 
-def build_frontier_cond(batch_size: int, max_steps: int = 100):
+def build_frontier_cond(batch_size: int, max_steps: int = FRONTIER_MAX_STEPS):
     def cond_bounded(val: tuple["IDFrontier", jax.Array]):
         frontier, i = val
         num_valid = jnp.sum(frontier.valid_mask)
@@ -125,7 +127,14 @@ class IDLoopState:
 
 
 @base_dataclass(
-    static_fields=("capacity", "action_size", "ItemCls", "max_path_len", "trace_prefix")
+    static_fields=(
+        "capacity",
+        "action_size",
+        "ItemCls",
+        "max_path_len",
+        "trace_prefix",
+        "depth_dtype",
+    )
 )
 class IDSearchResult:
     """
@@ -166,9 +175,10 @@ class IDSearchResult:
     generated_count: jax.Array  # Scalar - count of generated nodes
     solution_actions_arr: jax.Array  # [max_path_len]
     solved_trace_index: jax.Array  # Scalar - arena row of the solution node
+    depth_dtype: type = jnp.int32
 
     @staticmethod
-    @partial(jax.jit, static_argnums=(0, 1, 2, 3, 4, 5, 6))
+    @partial(jax.jit, static_argnums=(0, 1, 2, 3, 4, 5, 6, 7))
     def build(
         statecls: Puzzle.State,
         capacity: int,
@@ -177,6 +187,7 @@ class IDSearchResult:
         max_path_len: int = 256,
         frontier_size: int = 1,
         seed: int = 42,
+        bounded_depth: bool = False,
     ) -> "IDSearchResult":
         """
         Initialize the IDSearchResult with an empty stack and an empty trace arena.
@@ -187,10 +198,20 @@ class IDSearchResult:
 
         trail_shape = (int(non_backtracking_steps),)
 
+        # Search builders seed from a bounded BFS and reject deeper DFS
+        # children before pushing them. Keep standalone stacks unrestricted.
+        depth_dtype = jnp.int32
+        if bounded_depth:
+            max_depth = max(FRONTIER_MAX_STEPS, max_path_len)
+            if max_depth <= jnp.iinfo(jnp.uint8).max:
+                depth_dtype = jnp.uint8
+            elif max_depth <= jnp.iinfo(jnp.uint16).max:
+                depth_dtype = jnp.uint16
+
         class IDStackItem(Xtructurable):
             state: Annotated[Xtructurable, FieldDescriptor.scalar(dtype=statecls)]
             cost: Annotated[jax.Array, FieldDescriptor.scalar(dtype=KEY_DTYPE)]
-            depth: Annotated[jax.Array, FieldDescriptor.scalar(dtype=jnp.int32)]
+            depth: Annotated[jax.Array, FieldDescriptor.scalar(dtype=depth_dtype, default=0)]
             trail: Annotated[
                 Xtructurable, FieldDescriptor.tensor(dtype=statecls, shape=trail_shape)
             ]
@@ -223,6 +244,7 @@ class IDSearchResult:
             ItemCls=IDStackItem,
             max_path_len=int(max_path_len),
             trace_prefix=trace_prefix,
+            depth_dtype=depth_dtype,
             bound=bound,
             next_bound=next_bound,
             solved=solved,
@@ -413,7 +435,7 @@ class IDSearchResult:
             replace(self, stack=new_stack),
             popped_items.state,
             popped_items.cost,
-            popped_items.depth,
+            popped_items.depth.astype(jnp.int32),
             popped_items.trail,
             popped_items.trace_index,
             valid_mask,
@@ -449,7 +471,7 @@ class IDSearchResult:
         items_sorted = self.ItemCls(
             state=xnp.take(states, perm, axis=0),
             cost=costs[perm],
-            depth=depths[perm],
+            depth=depths[perm].astype(self.depth_dtype),
             trail=xnp.take(trails, perm, axis=0),
             trace_index=trace_indices[perm],
         )
@@ -494,7 +516,7 @@ class IDSearchResult:
         items = self.ItemCls(
             state=states,
             cost=costs,
-            depth=depths,
+            depth=depths.astype(self.depth_dtype),
             trail=trails,
             trace_index=trace_indices,
         )

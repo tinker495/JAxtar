@@ -273,6 +273,7 @@ def _id_qstar_loop_builder(
             non_backtracking_steps=non_backtracking_steps,
             max_path_len=max_path_len,
             frontier_size=batch_size,
+            bounded_depth=True,
         )
 
         q_parameters = q_fn.prepare_q_parameters(solve_config, **kwargs)
