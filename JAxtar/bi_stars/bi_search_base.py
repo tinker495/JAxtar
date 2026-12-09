@@ -30,7 +30,7 @@ from xtructure import FieldDescriptor, HashIdx, Xtructurable, base_dataclass
 
 from JAxtar.annotate import ACTION_DTYPE, KEY_DTYPE
 from JAxtar.expansion_trace import ExpansionTrace
-from JAxtar.parent_chain import walk_parent_chain
+from JAxtar.parent_chain import walk_meeting_chains
 from JAxtar.solution_trace import (
     SolutionTrace,
     action_pad_int,
@@ -647,17 +647,21 @@ def _bidirectional_path_parts(
 ) -> tuple[list[int], list[Puzzle.State], list[int], list[int]]:
     """Read actions, states and per-direction indices after a confirmed meeting."""
 
-    def _walk(sr: SearchResult, target: HashIdx) -> tuple[list[int], list[int]]:
-        max_steps = max(1, int(jax.device_get(sr.hashtable.size)) + 1)
-        return walk_parent_chain(
-            sr.parent,
-            int(jax.device_get(target.index)),
-            max_steps,
+    meeting_slot, forward_size, backward_size = jax.device_get(
+        (
+            bi_result.meeting.hashidx.index,
+            bi_result.forward.hashtable.size,
+            bi_result.backward.hashtable.size,
         )
-
-    # Forward half: start -> meeting. walk_parent_chain returns target-to-root
-    # order, so reverse to get root-to-target ordering for the merged path.
-    fwd_t2r_indices, fwd_t2r_actions = _walk(bi_result.forward, bi_result.meeting.hashidx)
+    )
+    (fwd_t2r_indices, fwd_t2r_actions), (bwd_indices, bwd_actions) = walk_meeting_chains(
+        bi_result.forward.parent,
+        bi_result.backward.parent,
+        int(meeting_slot),
+        max(1, int(forward_size) + 1),
+        max(1, int(backward_size) + 1),
+    )
+    # Forward pointers run meeting-to-start; reverse them to emit start-to-meeting.
     fwd_indices = list(reversed(fwd_t2r_indices))
     fwd_actions = list(reversed(fwd_t2r_actions))
     fwd_states = [bi_result.forward.hashtable[HashIdx(index=jnp.uint32(i))] for i in fwd_indices]
@@ -667,7 +671,6 @@ def _bidirectional_path_parts(
     # applying *forward* action i reaches the current state.
     # With that convention, the stored actions are already forward actions (no inversion needed).
     # If a puzzle violates this convention, reconstructed action sequences will be incorrect.
-    bwd_indices, bwd_actions = _walk(bi_result.backward, bi_result.meeting.hashidx)
     bwd_states = [
         bi_result.backward.hashtable[HashIdx(index=jnp.uint32(i))] for i in bwd_indices[1:]
     ]
