@@ -257,7 +257,7 @@ def _reconstruct_path_arrays(
     dists: jax.Array,
     solved_index: jax.Array,
     max_steps: int,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
     parent_indices = parent_indices.astype(jnp.int32)
     path_idx = jnp.full((max_steps,), -1, dtype=jnp.int32)
     path_costs = jnp.full((max_steps,), jnp.nan, dtype=costs.dtype)
@@ -284,24 +284,10 @@ def _reconstruct_path_arrays(
     )
     _, length, path_idx, path_costs, path_dists = jax.lax.while_loop(_cond, _body, init)
 
-    def _detect_loop():
-        valid_mask = jnp.arange(max_steps) < length
-        sentinel_base = jnp.iinfo(jnp.int32).max
-        sentinel = sentinel_base - jnp.arange(max_steps, dtype=jnp.int32)
-        safe_used = jnp.where(valid_mask, path_idx, sentinel)
-        sorted_used = jnp.sort(safe_used)
-        return jnp.any(sorted_used[1:] == sorted_used[:-1])
-
-    def _detect_corruption():
-        valid_mask = jnp.arange(max_steps) < length
-        pair_valid = jnp.logical_and(valid_mask[1:], valid_mask[:-1])
-        next_costs = path_costs[1:]
-        prev_costs = path_costs[:-1]
-        return jnp.any(jnp.logical_and(next_costs > prev_costs, pair_valid))
-
-    loop_detected = jax.lax.cond(length > 1, _detect_loop, lambda: jnp.array(False))
-    corruption_detected = jax.lax.cond(length > 1, _detect_corruption, lambda: jnp.array(False))
-    return path_idx, path_costs, path_dists, length, loop_detected, corruption_detected
+    # A zero- or one-slot path has no adjacent pair to check.
+    pairs_used = jnp.arange(1, max_steps) < length
+    cost_drop = jnp.any((path_costs[1:] > path_costs[:-1]) & pairs_used)
+    return path_idx, path_costs, path_dists, length, cost_drop
 
 
 class Parent(Xtructurable):
@@ -504,33 +490,31 @@ class SearchResult:
         # Most traces fit a small fixed buffer. If the walk fills it, retry with
         # the original full budget to preserve long paths and cycle diagnostics.
         for budget in (min(64, max_steps), max_steps):
-            (
-                path_idx,
-                path_costs,
-                path_dists,
-                length,
-                loop_detected,
-                corruption_detected,
-            ) = _reconstruct_path_arrays(
+            path_idx, path_costs, path_dists, length, cost_drop = _reconstruct_path_arrays(
                 search_result.parent.hashidx.index,
                 search_result.cost,
                 search_result.dist,
                 jnp.array(solved_index, dtype=jnp.int32),
                 max_steps=budget,
             )
-            path_idx, length = jax.device_get((path_idx, length))
+            path_idx, length, cost_drop = jax.device_get((path_idx, length, cost_drop))
             length = int(length)
             if budget == max_steps:
                 break
-            if length < budget:
-                # The full-budget loop check pads with INT_MAX - lane. Corrupt
-                # positive indices may alias those sentinels even on a short walk.
-                if length < 2 or int(path_idx[:length].max()) <= (1 << 31) - 1 - max_steps:
-                    break
-        loop_detected = bool(jax.device_get(loop_detected))
-        corruption_detected = bool(jax.device_get(corruption_detected))
+            if length < budget and (
+                length < 2 or int(path_idx[:length].max()) <= np.iinfo(np.int32).max - max_steps
+            ):
+                break
 
-        loop_idx = int(path_idx[length - 1]) if length > 0 else -1
+        visited = path_idx[:length]
+        loop_idx = int(visited[-1]) if length else -1
+        # Every slot has one parent. Once the walk enters a cycle, its final slot repeats.
+        # Preserve the original diagnostic for malformed slots colliding with padded indices.
+        int_max = np.iinfo(np.int32).max
+        loop_detected = length > 1 and (
+            np.any(visited[:-1] == loop_idx)
+            or np.any((visited > int_max - max_steps) & (visited <= int_max - length))
+        )
         if loop_detected:
             print(
                 "PATH_RECONSTRUCTION_DIAGNOSTIC | "
@@ -539,7 +523,7 @@ class SearchResult:
             )
 
         # Check that costs are monotonically increasing to prevent path corruption
-        if corruption_detected:
+        if cost_drop:
             path_costs = jax.device_get(path_costs)
             path_dists = jax.device_get(path_dists)
             costs = [float(val) for val in path_costs[:length]]
