@@ -44,6 +44,7 @@ Combine multiple JAxtar training PRs or branches onto a single non-mergeable `[D
 ## 3. Build the Preset-First, Compact-Blueprint Shell Matrix
 
 Inspect `config/train_presets.py` and `neural_util/blueprints/` **inside `<abs_worktree_dir>`** (capturing any presets or blueprints added by bundled PRs), then draft the copy-pasteable `uv run distance_train ...` command list and arm summary table strictly following [`references/matrix-and-template.md`](references/matrix-and-template.md) §3 (preset-first `-pre`, smallest representative blueprint `-bp`, unified `--logger wandb --logger-project <project> --run-name <arm>`, balanced arm density, and explicit notes for always-on PRs and skipped incompatible pairs).
+Exclude arms already falsified or shown to be high-variance/regressive during pre-screening (`jaxtar-train-performance`), and separate facts already established by deterministic equivalence or short-horizon throughput checks from the full-convergence questions that require a full training run.
 
 **Done when:** Every bundled PR is accounted for (by an explicit arm or global-invariant note), every arm has a unique path-safe `--run-name` under one shared `--logger-project`, and the full command list is drafted for Step 4 validation.
 
