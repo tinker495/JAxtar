@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from heuristic import EmptyHeuristic
 from qfunction import EmptyQFunction
 from train_util.optimizer import LRScheduleName
+from train_util.sampling import DedupTrainStatesMode
 
 
 class PuzzleOptions(BaseModel):
@@ -205,6 +206,16 @@ class DistTrainOptions(BaseModel):
         description=(
             "Additive noise slack added to the diffusion upper-bound cap on TD targets "
             "(min(td_target, diffusion + slack)). Default 0.2."
+        ),
+    )
+    dedup_train_states: DedupTrainStatesMode = Field(
+        "none",
+        description=(
+            "Compact duplicate states in each generated training dataset into unique rows "
+            "with multiplicity weights and skip padding minibatches: 'none' (default, "
+            "disabled), 'exact' (multiplicity weights matching full-dataset expected MSE "
+            "loss and gradient), 'sqrt' (sqrt-multiplicity weights), or 'uniform' (weight "
+            "1.0 per unique state)."
         ),
     )
     debug: bool = False

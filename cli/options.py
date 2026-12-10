@@ -27,6 +27,7 @@ from neural_util.blueprint import Blueprint, resolve_blueprint_for_puzzle
 from neural_util.util import download_model, is_model_downloaded, resolve_model_path
 from qfunction.neuralq import NeuralQFunction
 from train_util.optimizer import LRScheduleName, OPTIMIZERS
+from train_util.sampling import DedupTrainStatesMode
 
 
 def parse_bool(value: str) -> bool:
@@ -397,6 +398,16 @@ class TrainArgs:
             help=(
                 "Additive noise slack on the diffusion upper-bound cap for TD targets "
                 "(min(td_target, diffusion + slack)); default 0.2."
+            )
+        ),
+    ] = None
+    dedup_train_states: Annotated[
+        DedupTrainStatesMode | None,
+        tyro.conf.DisallowNone,
+        tyro.conf.arg(
+            help=(
+                "Compact duplicate training states into unique rows with multiplicity weights "
+                "and skip padding minibatches: 'none' (default), 'exact', 'sqrt', or 'uniform'."
             )
         ),
     ] = None

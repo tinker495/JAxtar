@@ -55,13 +55,17 @@ def build_distance_train_loss(
     loss_type: str,
     loss_args: Any,
     n_devices: int = 1,
+    weighted: bool = False,
 ) -> Callable:
     """Build the per-minibatch train loss shared by distance-style trainers.
 
     The returned function has signature
-    ``(params, batch_stats, solve_configs, states, *loss_inputs, key)`` and
-    routes through ``model.train_loss`` with conditionally mutable batch_stats,
-    returning ``(mean_loss, (new_batch_stats, log_infos))``.
+    ``(params, batch_stats, solve_configs, states, *loss_inputs, key)`` when
+    ``weighted=False`` or
+    ``(params, batch_stats, solve_configs, states, *loss_inputs, sample_weight, key)``
+    when ``weighted=True``. It routes through ``model.train_loss`` with
+    conditionally mutable ``batch_stats`` and returns
+    ``(mean_loss, (new_batch_stats, log_infos))``.
     """
 
     def train_loss(
@@ -71,7 +75,11 @@ def build_distance_train_loss(
         states: chex.Array,
         *loss_inputs_and_key: Any,
     ):
-        *loss_inputs, key = loss_inputs_and_key
+        if weighted:
+            *loss_inputs, sample_weight, key = loss_inputs_and_key
+        else:
+            *loss_inputs, key = loss_inputs_and_key
+            sample_weight = None
         full_params = {"params": params}
         if batch_stats is not None:
             full_params["batch_stats"] = batch_stats
@@ -90,7 +98,18 @@ def build_distance_train_loss(
             rngs={"params": key},
         )
         new_batch_stats = variable_updates.get("batch_stats", batch_stats)
-        return jnp.mean(per_sample_loss), (new_batch_stats, log_infos)
+        if sample_weight is not None:
+            per_row_loss = (
+                jnp.mean(per_sample_loss, axis=tuple(range(1, per_sample_loss.ndim)))
+                if per_sample_loss.ndim > 1
+                else per_sample_loss
+            )
+            weights = jnp.asarray(sample_weight, dtype=per_row_loss.dtype).reshape((-1,))
+            eps = jnp.asarray(1e-8, dtype=per_row_loss.dtype)
+            mean_loss = jnp.sum(per_row_loss * weights) / jnp.maximum(jnp.sum(weights), eps)
+        else:
+            mean_loss = jnp.mean(per_sample_loss)
+        return mean_loss, (new_batch_stats, log_infos)
 
     return train_loss
 
