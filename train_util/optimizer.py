@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -18,9 +18,10 @@ OptimizerBuilder = Callable[
 
 _MIN_MUON_DIM = 4
 _MUON_EXCLUDED_SUBTREES = frozenset({"final_dense"})
-_MUON_PASSTHROUGH_KEYS = frozenset({"beta", "eps", "mu_dtype", "nesterov", "adaptive"})
+_MUON_PASSTHROUGH_KEYS = frozenset({"eps", "mu_dtype", "nesterov", "adaptive"})
 _MUON_EXTRA_KEYS = frozenset(
     {
+        "beta",
         "preconditioning",
         "ns_coeffs",
         "ns_steps",
@@ -31,6 +32,9 @@ _MUON_EXTRA_KEYS = frozenset(
         "adam_b2",
         "adam_eps_root",
         "adam_weight_decay",
+        "normuon",
+        "normuon_beta2",
+        "normuon_eps",
     }
 )
 _MUON_ALLOWED_KEYS = _MUON_PASSTHROUGH_KEYS | _MUON_EXTRA_KEYS
@@ -340,6 +344,81 @@ def _cast_muon_ns_dtype(
     return optax.GradientTransformation(inner_tx.init, update_fn)
 
 
+class _NorMuonState(NamedTuple):
+    v: tuple[jax.Array | optax.EmptyState, ...]
+
+
+def _as_axis_tuple(axis: int | Sequence[int]) -> tuple[int, ...]:
+    return (axis,) if isinstance(axis, int) else tuple(axis)
+
+
+def _is_muon_dim_leaf(node: Any) -> bool:
+    return node is None or isinstance(node, optax.contrib.MuonDimensionNumbers)
+
+
+def _scale_by_normuon(
+    *,
+    beta2: float,
+    eps: float,
+    dim_nums: Any,
+) -> optax.GradientTransformation:
+    """Post-NS neuron-wise second-moment normalization (NorMuon, arXiv:2510.05491).
+
+    Reduces along each leaf's ``MuonDimensionNumbers.reduction_axis`` (Flax ``fan_in``)
+    and rescales each matrix to preserve its Frobenius norm over
+    ``reduction_axis + output_axis``, keeping stacked ``(K, ...)`` leaves invariant.
+    """
+
+    def _resolve_dims(tree: Any) -> list[optax.contrib.MuonDimensionNumbers | None]:
+        resolved = dim_nums(tree) if callable(dim_nums) else dim_nums
+        return jax.tree_util.tree_leaves(resolved, is_leaf=_is_muon_dim_leaf)
+
+    def init_fn(params: optax.Params) -> optax.OptState:
+        leaves = jax.tree_util.tree_leaves(params)
+        dim_leaves = _resolve_dims(params)
+        v_leaves: list[jax.Array | optax.EmptyState] = []
+        for leaf, dim_num in zip(leaves, dim_leaves, strict=True):
+            if dim_num is None:
+                v_leaves.append(optax.EmptyState())
+                continue
+            red_axes = {ax % leaf.ndim for ax in _as_axis_tuple(dim_num.reduction_axis)}
+            v_shape = tuple(1 if ax in red_axes else size for ax, size in enumerate(leaf.shape))
+            v_leaves.append(jnp.zeros(v_shape, dtype=jnp.float32))
+        return _NorMuonState(v=tuple(v_leaves))
+
+    def update_fn(
+        updates: optax.Updates,
+        state: optax.OptState,
+        params: optax.Params | None = None,
+    ) -> tuple[optax.Updates, optax.OptState]:
+        del params
+        if not isinstance(state, _NorMuonState):
+            raise TypeError(f"Expected _NorMuonState for NorMuon, got {type(state).__name__}")
+        leaves_u, treedef = jax.tree_util.tree_flatten(updates)
+        dim_leaves = _resolve_dims(updates)
+        out_u: list[Any] = []
+        out_v: list[jax.Array | optax.EmptyState] = []
+        for u, v, dim_num in zip(leaves_u, state.v, dim_leaves, strict=True):
+            if dim_num is None or isinstance(v, optax.EmptyState):
+                out_u.append(u)
+                out_v.append(v)
+                continue
+            red_axes = _as_axis_tuple(dim_num.reduction_axis)
+            mat_axes = red_axes + _as_axis_tuple(dim_num.output_axis)
+            u_f32 = u.astype(jnp.float32)
+            mean_sq = jnp.mean(jnp.square(u_f32), axis=red_axes, keepdims=True)
+            new_v = beta2 * v + (1.0 - beta2) * mean_sq
+            u_hat = u_f32 / (jnp.sqrt(new_v) + eps)
+            # Bias correction on new_v cancels under Frobenius-norm rescaling (arXiv:2510.05491).
+            norm_before = jnp.sqrt(jnp.sum(jnp.square(u_f32), axis=mat_axes, keepdims=True))
+            norm_after = jnp.sqrt(jnp.sum(jnp.square(u_hat), axis=mat_axes, keepdims=True))
+            out_u.append((u_hat * (norm_before / (norm_after + eps))).astype(u.dtype))
+            out_v.append(new_v)
+        return jax.tree_util.tree_unflatten(treedef, out_u), _NorMuonState(v=tuple(out_v))
+
+    return optax.GradientTransformation(init_fn, update_fn)
+
+
 def _build_muon(
     learning_rate: optax.ScalarOrSchedule,
     weight_decay: float,
@@ -364,15 +443,44 @@ def _build_muon(
         arg_name="ns_dtype",
         supported_dtypes=_MUON_NS_SUPPORTED_DTYPES,
     )
+    raw_beta = opts.pop("beta", 0.85)
+    if isinstance(raw_beta, bool) or not isinstance(raw_beta, (int, float)):
+        raise ValueError(f"muon 'beta' must be a float in [0, 1), got {raw_beta!r}.")
+    beta = float(raw_beta)
+    if not (math.isfinite(beta) and 0.0 <= beta < 1.0):
+        raise ValueError(f"muon 'beta' must be in [0, 1), got {beta!r}.")
     preconditioning = opts.pop("preconditioning", "aol")
     ns_coeffs = opts.pop("ns_coeffs", "standard")
     ns_steps = int(opts.pop("ns_steps", 4 if ns_coeffs == "standard" else 5))
     consistent_rms = opts.pop("consistent_rms", 0.2)
     adam_lr_ratio = float(opts.pop("adam_lr_ratio", 1.0))
     adam_b1 = float(opts.pop("adam_b1", 0.9))
-    adam_b2 = float(opts.pop("adam_b2", 0.999))
+    adam_b2 = float(opts.pop("adam_b2", 0.95))
     adam_eps_root = float(opts.pop("adam_eps_root", 0.0))
-    adam_weight_decay = float(opts.pop("adam_weight_decay", weight_decay))
+    adam_weight_decay = float(opts.pop("adam_weight_decay", 0.0))
+
+    has_normuon_beta2 = "normuon_beta2" in opts
+    has_normuon_eps = "normuon_eps" in opts
+    raw_normuon = opts.pop("normuon", True)
+    if not isinstance(raw_normuon, bool):
+        raise ValueError(f"muon 'normuon' must be a bool, got {raw_normuon!r}.")
+    normuon = raw_normuon
+    raw_normuon_beta2 = opts.pop("normuon_beta2", 0.95)
+    raw_normuon_eps = opts.pop("normuon_eps", 1e-10)
+    if not normuon and (has_normuon_beta2 or has_normuon_eps):
+        raise ValueError("muon 'normuon_beta2' and 'normuon_eps' require normuon=True.")
+    if isinstance(raw_normuon_beta2, bool) or not isinstance(raw_normuon_beta2, (int, float)):
+        raise ValueError(
+            f"muon 'normuon_beta2' must be a float in [0, 1), got {raw_normuon_beta2!r}."
+        )
+    normuon_beta2 = float(raw_normuon_beta2)
+    if not (math.isfinite(normuon_beta2) and 0.0 <= normuon_beta2 < 1.0):
+        raise ValueError(f"muon 'normuon_beta2' must be in [0, 1), got {normuon_beta2!r}.")
+    if isinstance(raw_normuon_eps, bool) or not isinstance(raw_normuon_eps, (int, float)):
+        raise ValueError(f"muon 'normuon_eps' must be a positive float, got {raw_normuon_eps!r}.")
+    normuon_eps = float(raw_normuon_eps)
+    if not (math.isfinite(normuon_eps) and normuon_eps > 0.0):
+        raise ValueError(f"muon 'normuon_eps' must be positive and finite, got {normuon_eps!r}.")
 
     if ns_coeffs == "dion" and ns_steps < 5:
         raise ValueError(
@@ -415,21 +523,54 @@ def _build_muon(
         dim_nums: Any,
         branch_wd_mask: optax.MaskOrFn,
     ) -> optax.GradientTransformation:
-        inner_tx = optax.contrib.muon(
-            learning_rate=learning_rate,
+        if not normuon:
+            inner_tx = optax.contrib.muon(
+                learning_rate=learning_rate,
+                ns_coeffs=ns_coeffs,
+                ns_steps=ns_steps,
+                beta=beta,
+                mu_dtype=mu_dtype,
+                preconditioning=preconditioning,
+                weight_decay=weight_decay,
+                weight_decay_mask=branch_wd_mask,
+                consistent_rms=consistent_rms,
+                muon_weight_dimension_numbers=dim_nums,
+                **opts,
+            )
+            if ns_dtype is None:
+                return inner_tx
+            return _cast_muon_ns_dtype(inner_tx, ns_dtype=ns_dtype)
+
+        # optax.contrib.muon(lr=1.0, wd=0.0) outputs negated scaled orthogonal updates u = -s * O_t.
+        # Wrap only the inner Muon NS transform with ns_dtype casting so NorMuon, post-negation WD,
+        # and LR scaling run on restored float32 updates.
+        base_muon_tx = optax.contrib.muon(
+            learning_rate=1.0,
             ns_coeffs=ns_coeffs,
             ns_steps=ns_steps,
+            beta=beta,
             mu_dtype=mu_dtype,
             preconditioning=preconditioning,
-            weight_decay=weight_decay,
-            weight_decay_mask=branch_wd_mask,
+            weight_decay=0.0,
+            weight_decay_mask=None,
             consistent_rms=consistent_rms,
             muon_weight_dimension_numbers=dim_nums,
             **opts,
         )
-        if ns_dtype is None:
-            return inner_tx
-        return _cast_muon_ns_dtype(inner_tx, ns_dtype=ns_dtype)
+        if ns_dtype is not None:
+            base_muon_tx = _cast_muon_ns_dtype(base_muon_tx, ns_dtype=ns_dtype)
+        transforms: list[optax.GradientTransformation] = [
+            base_muon_tx,
+            _scale_by_normuon(
+                beta2=normuon_beta2,
+                eps=normuon_eps,
+                dim_nums=dim_nums,
+            ),
+        ]
+        if weight_decay > 0.0:
+            transforms.append(optax.add_decayed_weights(-weight_decay, branch_wd_mask))
+        transforms.append(optax.scale_by_learning_rate(learning_rate, flip_sign=False))
+        return optax.chain(*transforms)
 
     # optax.contrib.scale_by_muon's adaptive=True sums dual norms across all axes of each leaf,
     # so bypass cross-layer stacking when adaptive scaling is enabled.
