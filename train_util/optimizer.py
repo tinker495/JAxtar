@@ -11,6 +11,7 @@ import optax
 
 PyTree = Any
 LRScheduleName = Literal["exponential", "constant"]
+MuonPreconditioning = Literal["frobenius", "spectral", "aol", "schatten"]
 OptimizerBuilder = Callable[
     [optax.ScalarOrSchedule, float, optax.MaskOrFn, Mapping[str, Any]],
     optax.GradientTransformation,
@@ -18,9 +19,13 @@ OptimizerBuilder = Callable[
 
 _MIN_MUON_DIM = 4
 _MUON_EXCLUDED_SUBTREES = frozenset({"final_dense"})
-_MUON_PASSTHROUGH_KEYS = frozenset({"beta", "eps", "mu_dtype", "nesterov", "adaptive"})
-_MUON_EXTRA_KEYS = frozenset(
+_MUON_ALLOWED_KEYS = frozenset(
     {
+        "beta",
+        "eps",
+        "mu_dtype",
+        "nesterov",
+        "adaptive",
         "preconditioning",
         "ns_coeffs",
         "ns_steps",
@@ -32,7 +37,27 @@ _MUON_EXTRA_KEYS = frozenset(
         "adam_weight_decay",
     }
 )
-_MUON_ALLOWED_KEYS = _MUON_PASSTHROUGH_KEYS | _MUON_EXTRA_KEYS
+_MUON_PRECONDITIONINGS: dict[str, MuonPreconditioning] = {
+    "frobenius": "frobenius",
+    "spectral": "spectral",
+    "aol": "aol",
+    "schatten": "schatten",
+}
+_MUON_DEFAULT_NS_COEFFS: tuple[float, float, float] = (3.4445, -4.7750, 2.0315)
+_MUON_DION_NS_COEFFS: tuple[tuple[float, float, float], ...] = (
+    (4.0848, -6.8946, 2.9270),
+    (3.9505, -6.3029, 2.6377),
+    (3.7418, -5.5913, 2.3037),
+    (2.8769, -3.1427, 1.2046),
+    (2.8366, -3.0525, 1.2012),
+)
+_MUON_NS_COEFFS_PRESETS: dict[
+    str, tuple[float, float, float] | tuple[tuple[float, float, float], ...]
+] = {
+    "standard": _MUON_DEFAULT_NS_COEFFS,
+    "dion": _MUON_DION_NS_COEFFS,
+}
+_MUON_AOL_SCHATTEN_EPS = 1e-8
 _MAX_CONSECUTIVE_NONFINITE = 10
 
 
@@ -88,6 +113,239 @@ def _muon_dimension_numbers(params: PyTree) -> PyTree:
     return jax.tree_util.tree_map_with_path(_muon_leaf_dimension_numbers, params)
 
 
+def _compute_muon_reshape(
+    x: jax.Array, dim_nums: optax.contrib.MuonDimensionNumbers
+) -> tuple[Callable[[jax.Array], jax.Array], Callable[[jax.Array], jax.Array]]:
+    if x.ndim < 2:
+        raise ValueError(f"Muon optimized parameters must have rank >= 2, got {x.ndim=}")
+    raw_red = (
+        (dim_nums.reduction_axis,)
+        if isinstance(dim_nums.reduction_axis, int)
+        else tuple(dim_nums.reduction_axis)
+    )
+    raw_out = (
+        (dim_nums.output_axis,)
+        if isinstance(dim_nums.output_axis, int)
+        else tuple(dim_nums.output_axis)
+    )
+    reduction_axes = tuple(ax % x.ndim for ax in raw_red)
+    output_axes = tuple(ax % x.ndim for ax in raw_out)
+    if set(reduction_axes) & set(output_axes):
+        raise ValueError(
+            "Normalized reduction axes and output axes must be disjoint, "
+            f"got {reduction_axes} and {output_axes}. Originally {dim_nums=} and {x.shape=}"
+        )
+    batch_axes = tuple(sorted(set(range(x.ndim)) - set(reduction_axes) - set(output_axes)))
+    transpose = batch_axes + reduction_axes + output_axes
+    inv_transpose = tuple(sorted(range(x.ndim), key=lambda i: transpose[i]))
+    flat_shape = (
+        math.prod(x.shape[ax] for ax in batch_axes),
+        math.prod(x.shape[ax] for ax in reduction_axes),
+        math.prod(x.shape[ax] for ax in output_axes),
+    )
+    unflat_shape = tuple(x.shape[ax] for ax in transpose)
+
+    def reshape_fn(arr: jax.Array) -> jax.Array:
+        return arr.transpose(transpose).reshape(flat_shape)
+
+    def inverse_fn(arr: jax.Array) -> jax.Array:
+        return arr.reshape(unflat_shape).transpose(inv_transpose)
+
+    return reshape_fn, inverse_fn
+
+
+def _batched_aol_first_ns_step(x: jax.Array, coeffs: jax.Array) -> jax.Array:
+    a = x @ jnp.swapaxes(x, -2, -1).conj()
+    # Mirror optax.contrib.muon, which clamps AOL rescaling with a fixed 1e-8 floor.
+    rescaling = jnp.clip(jnp.abs(a).sum(axis=-1), min=_MUON_AOL_SCHATTEN_EPS)
+    s = jnp.expand_dims(jax.lax.rsqrt(rescaling), -1)
+    x = x * s
+    a = a * s * jnp.swapaxes(s, -1, -2)
+    b = coeffs[1] * a + coeffs[2] * a @ a
+    return coeffs[0] * x + b @ x
+
+
+def _batched_schatten_first_ns_step(x: jax.Array, coeffs: jax.Array) -> jax.Array:
+    a = x @ jnp.swapaxes(x, -2, -1)
+    # Mirror optax.contrib.muon, which clamps Schatten-4 rescaling with a fixed 1e-8 floor.
+    rescaling = jnp.clip(
+        jnp.linalg.norm(a, ord="fro", axis=(-2, -1), keepdims=True),
+        min=_MUON_AOL_SCHATTEN_EPS,
+    )
+    s = jax.lax.rsqrt(rescaling)
+    x = x * s
+    a = a * s**2
+    b = coeffs[1] * a + coeffs[2] * a @ a
+    return coeffs[0] * x + b @ x
+
+
+def _batched_base_ns_step(x: jax.Array, coeffs: jax.Array) -> jax.Array:
+    a = x @ jnp.swapaxes(x, -2, -1).conj()
+    b = coeffs[1] * a + coeffs[2] * a @ a
+    return coeffs[0] * x + b @ x
+
+
+def _orthogonalize_batched_via_newton_schulz(
+    x: jax.Array,
+    ns_coeffs: jax.Array,
+    ns_steps: int,
+    preconditioning: MuonPreconditioning,
+    eps: jax.typing.ArrayLike,
+) -> jax.Array:
+    transposed = x.shape[-2] > x.shape[-1]
+    if transposed:
+        x = jnp.swapaxes(x, -2, -1)
+
+    if preconditioning == "frobenius":
+        x = x / (jnp.linalg.norm(x, ord="fro", axis=(-2, -1), keepdims=True) + eps)
+    elif preconditioning == "spectral":
+        x = x / (jnp.linalg.norm(x, ord=2, axis=(-2, -1), keepdims=True) + eps)
+
+    coeffs = ns_coeffs.astype(x.dtype)
+    step_coeffs = (
+        [coeffs] * ns_steps if coeffs.ndim == 1 else [coeffs[i] for i in range(coeffs.shape[0])]
+    )
+    # Unroll NS steps in Python so step-0 preconditioning resolves statically without lax.cond.
+    for i, coeffs_step in enumerate(step_coeffs):
+        if i == 0 and preconditioning == "aol":
+            x = _batched_aol_first_ns_step(x, coeffs_step)
+        elif i == 0 and preconditioning == "schatten":
+            x = _batched_schatten_first_ns_step(x, coeffs_step)
+        else:
+            x = _batched_base_ns_step(x, coeffs_step)
+
+    if transposed:
+        x = jnp.swapaxes(x, -2, -1)
+    return x
+
+
+def _scale_by_batched_muon(
+    ns_coeffs: Any = _MUON_DEFAULT_NS_COEFFS,
+    ns_steps: int = 5,
+    beta: jax.typing.ArrayLike = 0.95,
+    eps: jax.typing.ArrayLike = 1e-8,
+    mu_dtype: jax.typing.DTypeLike | None = None,
+    *,
+    nesterov: bool = True,
+    adaptive: bool = False,
+    preconditioning: MuonPreconditioning = "frobenius",
+    consistent_rms: jax.typing.ArrayLike | None = None,
+) -> optax.GradientTransformation:
+    if preconditioning not in _MUON_PRECONDITIONINGS:
+        raise ValueError(f"Unknown preconditioning {preconditioning}")
+    if ns_steps < 0:
+        raise ValueError(f"ns_steps must be non-negative, got {ns_steps}")
+    canonical_mu_dtype = jax.dtypes.canonicalize_dtype(mu_dtype) if mu_dtype is not None else None
+
+    def init_fn(params: optax.Params) -> optax.contrib.MuonState:
+        mu = optax.tree.zeros_like(params, dtype=canonical_mu_dtype)
+        ns_coeffs_ = jnp.asarray(ns_coeffs)
+        if ns_coeffs_.ndim not in (1, 2) or ns_coeffs_.shape[-1] != 3:
+            raise ValueError(f"ns_coeffs must have shape (3,) or (n, 3), got {ns_coeffs_.shape}")
+        if ns_coeffs_.ndim == 2:
+            if ns_coeffs_.shape[0] > ns_steps:
+                raise ValueError(f"Not enough coeffs to perform {ns_steps} steps")
+            ns_coeffs_ = ns_coeffs_[-ns_steps:]
+        return optax.contrib.MuonState(
+            count=jnp.zeros([], jnp.int32),
+            mu=mu,
+            ns_coeffs=ns_coeffs_,
+        )
+
+    def update_fn(
+        updates: optax.Updates,
+        state: optax.OptState,
+        params: optax.Params | None = None,
+    ) -> tuple[optax.Updates, optax.contrib.MuonState]:
+        del params
+        if not isinstance(state, optax.contrib.MuonState):
+            raise TypeError(f"Expected MuonState, got {type(state).__name__}")
+
+        mu = optax.tree.update_moment(updates, state.mu, beta, 1)
+        count_inc = optax.safe_increment(state.count)
+        if nesterov:
+            mu_hat = jax.tree.map(
+                lambda m, g: beta * m + (1 - beta) * g,
+                optax.tree.bias_correction(mu, beta, optax.safe_increment(count_inc)),
+                optax.tree.bias_correction(updates, beta, count_inc),
+            )
+        else:
+            mu_hat = optax.tree.bias_correction(mu, beta, count_inc)
+
+        mu_hat_leaves, treedef = jax.tree_util.tree_flatten(mu_hat)
+        dim_nums = jax.tree_util.tree_leaves(
+            _muon_dimension_numbers(mu_hat),
+            is_leaf=lambda x: isinstance(x, optax.contrib.MuonDimensionNumbers),
+        )
+        if len(mu_hat_leaves) != len(dim_nums):
+            raise ValueError(
+                "Muon dimension numbers tree mismatch: "
+                f"got {len(dim_nums)} specs for {len(mu_hat_leaves)} leaves."
+            )
+
+        ortho_leaves: list[jax.Array | None] = [None] * len(mu_hat_leaves)
+        leaf_fan_dims: list[tuple[int, int]] = []
+        shape_groups: dict[
+            tuple[int, int, Any],
+            list[tuple[int, jax.Array, Callable[[jax.Array], jax.Array]]],
+        ] = {}
+
+        for idx, (leaf, dim_num) in enumerate(zip(mu_hat_leaves, dim_nums)):
+            if not isinstance(dim_num, optax.contrib.MuonDimensionNumbers):
+                raise ValueError(
+                    f"Expected MuonDimensionNumbers for muon leaf at index {idx}, got {dim_num!r}."
+                )
+            reshape_fn, inverse_fn = _compute_muon_reshape(leaf, dim_num)
+            reshaped = reshape_fn(leaf)
+            fan_in, fan_out = reshaped.shape[1], reshaped.shape[2]
+            leaf_fan_dims.append((fan_in, fan_out))
+            shape_groups.setdefault((fan_in, fan_out, reshaped.dtype), []).append(
+                (idx, reshaped, inverse_fn)
+            )
+
+        ns_coeffs_arr = jnp.asarray(state.ns_coeffs)
+        for group in shape_groups.values():
+            if len(group) == 1:
+                idx, reshaped, inverse_fn = group[0]
+                ortho = _orthogonalize_batched_via_newton_schulz(
+                    reshaped, ns_coeffs_arr, ns_steps, preconditioning, eps
+                )
+                ortho_leaves[idx] = inverse_fn(ortho)
+                continue
+            batched = jnp.concatenate([item[1] for item in group], axis=0)
+            ortho_batched = _orthogonalize_batched_via_newton_schulz(
+                batched, ns_coeffs_arr, ns_steps, preconditioning, eps
+            )
+            offset = 0
+            for idx, reshaped, inverse_fn in group:
+                batch_size = reshaped.shape[0]
+                ortho_leaves[idx] = inverse_fn(ortho_batched[offset : offset + batch_size])
+                offset += batch_size
+
+        scaled_leaves: list[jax.Array] = []
+        for x, y, (fan_in, fan_out) in zip(mu_hat_leaves, ortho_leaves, leaf_fan_dims):
+            if y is None:
+                raise RuntimeError("Missing orthogonalized leaf in Muon update.")
+            if adaptive:
+                y = jnp.sum(x.conj() * y) * y
+            scale = (
+                jnp.sqrt(jnp.maximum(fan_in, fan_out)) * consistent_rms
+                if consistent_rms is not None
+                else jnp.sqrt(jnp.maximum(1, fan_out / fan_in))
+            )
+            scaled_leaves.append(scale * y)
+
+        new_updates = jax.tree_util.tree_unflatten(treedef, scaled_leaves)
+        mu = optax.tree.cast(mu, canonical_mu_dtype)
+        return new_updates, optax.contrib.MuonState(
+            count=count_inc,
+            mu=mu,
+            ns_coeffs=state.ns_coeffs,
+        )
+
+    return optax.GradientTransformation(init_fn, update_fn)
+
+
 def _build_muon(
     learning_rate: optax.ScalarOrSchedule,
     weight_decay: float,
@@ -102,20 +360,40 @@ def _build_muon(
         )
 
     opts = dict(extra)
-    preconditioning = opts.pop("preconditioning", "aol")
+    raw_preconditioning = opts.pop("preconditioning", "aol")
+    if (
+        not isinstance(raw_preconditioning, str)
+        or raw_preconditioning not in _MUON_PRECONDITIONINGS
+    ):
+        raise ValueError(f"Unknown preconditioning {raw_preconditioning}")
+    preconditioning = _MUON_PRECONDITIONINGS[raw_preconditioning]
+
     ns_coeffs = opts.pop("ns_coeffs", "standard")
-    ns_steps = int(opts.pop("ns_steps", 4 if ns_coeffs == "standard" else 5))
+    ns_steps = int(
+        opts.pop("ns_steps", 4 if isinstance(ns_coeffs, str) and ns_coeffs == "standard" else 5)
+    )
     consistent_rms = opts.pop("consistent_rms", 0.2)
+    beta = opts.pop("beta", 0.95)
+    eps = opts.pop("eps", 1e-8)
+    mu_dtype = opts.pop("mu_dtype", None)
+    nesterov = bool(opts.pop("nesterov", True))
+    adaptive = bool(opts.pop("adaptive", False))
     adam_lr_ratio = float(opts.pop("adam_lr_ratio", 1.0))
     adam_b1 = float(opts.pop("adam_b1", 0.9))
     adam_b2 = float(opts.pop("adam_b2", 0.999))
     adam_eps_root = float(opts.pop("adam_eps_root", 0.0))
     adam_weight_decay = float(opts.pop("adam_weight_decay", weight_decay))
 
-    if ns_coeffs == "dion" and ns_steps < 5:
-        raise ValueError(
-            f"muon 'dion' ns_coeffs preset requires ns_steps >= 5; got ns_steps={ns_steps}."
-        )
+    if isinstance(ns_coeffs, str):
+        if ns_coeffs not in _MUON_NS_COEFFS_PRESETS:
+            raise ValueError(f"Unknown ns_coeff preset string: {ns_coeffs}")
+        if ns_coeffs == "dion" and ns_steps < 5:
+            raise ValueError(
+                f"muon 'dion' ns_coeffs preset requires ns_steps >= 5; got ns_steps={ns_steps}."
+            )
+        resolved_ns_coeffs: Any = _MUON_NS_COEFFS_PRESETS[ns_coeffs]
+    else:
+        resolved_ns_coeffs = ns_coeffs
 
     adam_lr: optax.ScalarOrSchedule
     if adam_lr_ratio == 1.0:
@@ -128,20 +406,24 @@ def _build_muon(
         def adam_lr(count: jax.typing.ArrayLike) -> jax.Array:
             return jnp.asarray(base_schedule(count)) * adam_lr_ratio
 
-    # Route hidden 2D/4D kernels to Muon and final_dense + 0D/1D parameters to masked NAdamW.
-    # optax.contrib.muon's internal Adam branch applies adam_weight_decay unmasked.
+    # Route hidden 2D/4D kernels to batched Muon and final_dense + 0D/1D parameters to masked NAdamW.
+    # Avoid optax.contrib.muon's inner partition so the masked Adam branch is not duplicated.
     return optax.partition(
         {
-            "muon": optax.contrib.muon(
-                learning_rate=learning_rate,
-                ns_coeffs=ns_coeffs,
-                ns_steps=ns_steps,
-                preconditioning=preconditioning,
-                weight_decay=weight_decay,
-                weight_decay_mask=wd_mask,
-                consistent_rms=consistent_rms,
-                muon_weight_dimension_numbers=_muon_dimension_numbers,
-                **opts,
+            "muon": optax.chain(
+                _scale_by_batched_muon(
+                    ns_coeffs=resolved_ns_coeffs,
+                    ns_steps=ns_steps,
+                    beta=beta,
+                    eps=eps,
+                    mu_dtype=mu_dtype,
+                    nesterov=nesterov,
+                    adaptive=adaptive,
+                    preconditioning=preconditioning,
+                    consistent_rms=consistent_rms,
+                ),
+                optax.add_decayed_weights(weight_decay, wd_mask),
+                optax.scale_by_learning_rate(learning_rate),
             ),
             "adam": optax.nadamw(
                 learning_rate=adam_lr,
