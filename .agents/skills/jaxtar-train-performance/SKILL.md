@@ -107,8 +107,18 @@ discarded locally, and combined Track A stacking is verified.
 1. Push only surviving KEEP branches and open one Korean `pr`-format PR per
    branch (`--body-file` under `$HOME` for snap `gh`, zero `/home/` or `runs/`
    paths). Stack dependent Track B PRs cleanly onto their Track A parent.
-2. For surviving Track B opt-in PRs whose convergence quality requires full
-   training evaluation, build a compact W&B ablation matrix via
+   - **Mandatory opt-in PR experiment CLI block:** Every Track B (opt-in) PR
+     body must itself include a self-contained, copy-pasteable preset-first
+     experiment shell list (`uv run distance_train ...` fenced `bash` block
+     with `--logger wandb --logger-project <project> --run-name <arm>`,
+     baseline + surviving pre-screened opt-in arms, and an arm-purpose table,
+     following
+     [`../jaxtar-train-pr-bundle/references/matrix-and-template.md`](../jaxtar-train-pr-bundle/references/matrix-and-template.md)
+     §3 and omitting falsified modes), verified by 1-step CPU CLI smoke before
+     publishing — regardless of whether a multi-PR bundle Draft PR is created.
+2. For multiple surviving Track B opt-in PRs whose convergence quality should
+   be compared jointly on one checkout, optionally build a compact W&B
+   ablation bundle via
    [`../jaxtar-train-pr-bundle/SKILL.md`](../jaxtar-train-pr-bundle/SKILL.md),
    omitting modes already falsified or shown to be high-variance during
    short-horizon screening.

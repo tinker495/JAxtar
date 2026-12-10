@@ -93,3 +93,8 @@ Keep reproduction scripts, independent validation tools, traces, diffs, and
 reports in Git-excluded local storage; do not commit or upload them. Report tests
 actually run, unverified scope, remaining failures, and decisions needed from
 the user. Include a short normal CLI verification command and a local record.
+For every opt-in PR (training, optimizer, loss, sampling, or search behavior
+gated behind a non-default flag), include a copy-pasteable experiment CLI
+command-list block (baseline vs. opt-in arms plus an arm-purpose table,
+omitting pre-screened losers) directly in the PR body and verify representative
+commands with a CLI smoke before publishing.
