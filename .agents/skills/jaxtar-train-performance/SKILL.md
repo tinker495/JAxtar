@@ -42,6 +42,12 @@ each surviving candidate maps cleanly to one isolated PR and owning repository.
 
 Classify every candidate before writing code:
 
+- **Upstream-library-first rule:** Before re-implementing or forking internals
+  of `jax`, `flax`, `optax`, or other dependencies, inspect the installed
+  official implementation and public API (native batch/axis specs, built-in
+  transforms, or a thin adapter). Benchmark the minimal official-API wrapper
+  against any custom re-implementation and keep custom code only when its
+  measured marginal gain clearly outweighs duplication and maintenance cost.
 - **Track A (Execution Equivalence — always-on Ready PR):** Strictly preserves
   the training algorithm, mathematical updates, and default quality. Scope each
   PR to one isolated hypothesis with disjoint files whenever possible.
