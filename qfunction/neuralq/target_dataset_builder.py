@@ -24,6 +24,355 @@ from train_util.trajectory_dataset_adapter import (
 from train_util.util import boltzmann_action_selection
 
 
+def _deduplicate_pairs(
+    pairs: Xtructurable,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Return collision-checked ``(indices, inverse, count)`` for ``pairs``.
+
+    ``xnp.unique_mask`` hashes wide keys to 128 bits, so we verify exact
+    ``uint32ed`` equality against each row's representative and fall back to
+    the identity mapping on any mismatch. Because ``preproc_fn`` is a pure
+    function of ``(solve_config, state)`` whose full bit representation is
+    encoded in ``uint32ed``, key equality guarantees identical preprocessed
+    inputs without materializing feature arrays for comparison.
+    """
+    total = pairs.shape[0]
+    mask, indices, inverse = xnp.unique_mask(pairs, return_index=True, return_inverse=True)
+    count = jnp.sum(mask, dtype=jnp.int32)
+    keys = pairs.uint32ed
+    representatives = indices[jnp.clip(inverse, 0, total - 1)]
+    safe_representatives = jnp.clip(representatives, 0, total - 1)
+    mapping_valid = (
+        (count >= 1)
+        & (count <= total)
+        & jnp.all(
+            (inverse >= 0) & (inverse < count) & (representatives >= 0) & (representatives < total)
+        )
+        & jnp.all(keys == keys[safe_representatives])
+    )
+    identity = jnp.arange(total, dtype=jnp.int32)
+    indices = jnp.where(mapping_valid, indices, identity)
+    inverse = jnp.where(mapping_valid, inverse, identity)
+    count = jnp.where(mapping_valid, count, jnp.int32(total))
+    return indices, inverse, count
+
+
+def _sample_boltzmann_actions(
+    q_values: jax.Array,
+    cost: jax.Array,
+    subkey: chex.PRNGKey,
+    temperature: float,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    valid_action_mask = jnp.isfinite(cost)
+    has_valid_action = jnp.any(valid_action_mask, axis=1)
+    q_sum_cost = jnp.where(valid_action_mask, q_values, jnp.inf)
+
+    probs = boltzmann_action_selection(q_sum_cost, temperature=temperature)
+    probs = jnp.where(valid_action_mask, probs, 0.0)
+    probs_sum = jnp.sum(probs, axis=1, keepdims=True)
+    probs = jnp.where(probs_sum > 0.0, probs / (probs_sum + 1e-8), probs)
+    uniform_all = jnp.ones_like(probs) / jnp.maximum(probs.shape[1], 1)
+    probs = jnp.where(has_valid_action[:, jnp.newaxis], probs, uniform_all)
+
+    idxs = jnp.arange(q_values.shape[1])
+    actions = jax.vmap(lambda action_key, p: jax.random.choice(action_key, idxs, p=p))(
+        jax.random.split(subkey, q_values.shape[0]), probs
+    )
+    selected_cost = jnp.take_along_axis(cost, actions[:, jnp.newaxis], axis=1).squeeze(1)
+    selected_cost = jnp.where(has_valid_action, selected_cost, 0.0)
+    return actions, selected_cost, has_valid_action
+
+
+def _compute_min_next_q(
+    puzzle: Puzzle,
+    preproc_fn: Callable,
+    q_model: DistanceModel,
+    target_q_params: Any,
+    q_params: Any,
+    chunk_sc: Xtructurable,
+    chunk_s_next: Xtructurable,
+    target_key: chex.PRNGKey,
+    online_key: chex.PRNGKey,
+    use_double_dqn: bool,
+) -> jax.Array:
+    _, neighbor_cost = puzzle.batched_get_neighbours(
+        chunk_sc,
+        chunk_s_next,
+        filleds=jnp.ones(chunk_sc.shape[0]),
+        multi_solve_config=True,
+    )
+    neighbor_cost = jnp.transpose(neighbor_cost, (1, 0))
+    neighbor_valid_mask = jnp.isfinite(neighbor_cost)
+    has_valid_neighbor = jnp.any(neighbor_valid_mask, axis=1)
+
+    preproc_neighbors = jax.vmap(preproc_fn)(chunk_sc, chunk_s_next)
+    q = q_model.apply(
+        target_q_params,
+        preproc_neighbors,
+        training=False,
+        rngs={"params": target_key},
+    )
+    q = jnp.nan_to_num(q, posinf=1e6, neginf=-1e6)
+    q_next = jnp.where(neighbor_valid_mask, q, jnp.inf)
+
+    if use_double_dqn:
+        q_online = q_model.apply(
+            q_params,
+            preproc_neighbors,
+            training=False,
+            rngs={"params": online_key},
+        )
+        q_online = jnp.nan_to_num(q_online, posinf=1e6, neginf=-1e6)
+        q_online = jnp.where(neighbor_valid_mask, q_online, jnp.inf)
+        best_actions = jnp.argmin(q_online, axis=1)
+        min_next_q = jnp.take_along_axis(q_next, best_actions[:, jnp.newaxis], axis=1).squeeze(1)
+    else:
+        min_next_q = jnp.min(q_next, axis=1)
+
+    min_next_q = jnp.maximum(min_next_q, 0.0)
+    return jnp.where(has_valid_neighbor, min_next_q, 0.0)
+
+
+def _compute_row_independent_policy_targets(
+    puzzle: Puzzle,
+    preproc_fn: Callable,
+    SolveConfigsAndStates: type[Xtructurable],
+    q_model: DistanceModel,
+    minibatch_size: int,
+    target_q_params: Any,
+    q_params: Any,
+    solve_configs: Xtructurable,
+    states: Xtructurable,
+    key: chex.PRNGKey,
+    temperature: float,
+    use_double_dqn: bool,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    total = solve_configs.shape[0]
+    is_solved = puzzle.batched_is_solved(solve_configs, states, multi_solve_config=True).reshape(
+        (-1,)
+    )
+    state_pairs = SolveConfigsAndStates(solveconfigs=solve_configs, states=states)
+    unique_state_indices, inverse_state_indices, unique_state_count = _deduplicate_pairs(
+        state_pairs
+    )
+
+    def eval_online_q(
+        chunk_sc: Xtructurable, chunk_st: Xtructurable, chunk_key: chex.PRNGKey
+    ) -> jax.Array:
+        preproc = jax.vmap(preproc_fn)(chunk_sc, chunk_st)
+        q_vals = q_model.apply(q_params, preproc, training=False, rngs={"params": chunk_key})
+        return jnp.nan_to_num(q_vals, posinf=1e6, neginf=-1e6)
+
+    q_spec = jax.eval_shape(
+        eval_online_q, solve_configs[:minibatch_size], states[:minibatch_size], key
+    )
+
+    def q_state_cond(carry):
+        chunk_idx, _ = carry
+        return chunk_idx * minibatch_size < unique_state_count
+
+    def q_state_body(carry):
+        chunk_idx, unique_q = carry
+        offset = chunk_idx * minibatch_size
+        selected = jax.lax.dynamic_slice(unique_state_indices, (offset,), (minibatch_size,))
+        safe_selected = jnp.clip(selected, 0, total - 1)
+        chunk_q = eval_online_q(
+            solve_configs[safe_selected],
+            states[safe_selected],
+            jax.random.fold_in(key, chunk_idx),
+        )
+        unique_q = jax.lax.dynamic_update_slice(unique_q, chunk_q, (offset, 0))
+        return chunk_idx + 1, unique_q
+
+    _, unique_state_q = jax.lax.while_loop(
+        q_state_cond,
+        q_state_body,
+        (jnp.int32(0), jnp.zeros((total, q_spec.shape[1]), dtype=q_spec.dtype)),
+    )
+
+    minibatched_solve_configs = solve_configs.reshape((-1, minibatch_size))
+    minibatched_states = states.reshape((-1, minibatch_size))
+    minibatched_inv_states = inverse_state_indices.reshape((-1, minibatch_size))
+
+    def sample_actions_chunk(scan_key, vals):
+        # Preserve the 3-way PRNG split cadence so per-row Boltzmann action sampling
+        # matches the non-deduplicated scan path identically.
+        scan_key, subkey, _ = jax.random.split(scan_key, 3)
+        chunk_sc, chunk_st, chunk_inv = vals
+        neighbors, cost = puzzle.batched_get_neighbours(
+            chunk_sc, chunk_st, filleds=jnp.ones(minibatch_size), multi_solve_config=True
+        )
+        actions, selected_cost, has_valid_action = _sample_boltzmann_actions(
+            unique_state_q[chunk_inv], jnp.transpose(cost, (1, 0)), subkey, temperature
+        )
+        selected_neighbors = jax.tree_util.tree_map(
+            lambda leaf: leaf[actions, jnp.arange(minibatch_size)],
+            neighbors,
+        )
+        return scan_key, (actions, selected_neighbors, selected_cost, has_valid_action)
+
+    next_key, (actions, selected_neighbors, selected_cost, has_valid_action) = jax.lax.scan(
+        sample_actions_chunk,
+        key,
+        (minibatched_solve_configs, minibatched_states, minibatched_inv_states),
+    )
+    actions = actions.reshape((-1,))
+    selected_neighbors = selected_neighbors.reshape((-1,))
+    selected_cost = selected_cost.reshape((-1,))
+    has_valid_action = has_valid_action.reshape((-1,))
+
+    next_is_solved = puzzle.batched_is_solved(
+        solve_configs, selected_neighbors, multi_solve_config=True
+    ).reshape((-1,))
+    next_pairs = SolveConfigsAndStates(solveconfigs=solve_configs, states=selected_neighbors)
+    unique_next_indices, inverse_next_indices, _ = _deduplicate_pairs(next_pairs)
+
+    # Evaluate next-state transitions and Q(s') only for unique (solve_config, s') groups
+    # referenced by at least one active row; solved or dead-end rows mask min_next_q to 0.
+    row_needs_next_q = (~is_solved) & has_valid_action & (~next_is_solved)
+    group_needs_eval = (
+        jnp.zeros((total,), dtype=jnp.bool_)
+        .at[jnp.where(row_needs_next_q, inverse_next_indices, total)]
+        .set(True, mode="drop")
+    )
+    eval_next_count = jnp.sum(group_needs_eval, dtype=jnp.int32)
+    group_ids = jnp.arange(total, dtype=jnp.int32)
+    eval_next_slots = jnp.maximum(jnp.cumsum(group_needs_eval.astype(jnp.int32)) - 1, 0)
+    active_next_groups = (
+        jnp.full((total,), total, dtype=jnp.int32)
+        .at[eval_next_slots]
+        .min(jnp.where(group_needs_eval, group_ids, total))
+    )
+    safe_unique_next_indices = jnp.clip(unique_next_indices, 0, total - 1)
+    target_root_key, online_root_key = jax.random.split(next_key)
+
+    min_next_q_dtype = jax.eval_shape(
+        lambda sc, s_next, tk, ok: _compute_min_next_q(
+            puzzle,
+            preproc_fn,
+            q_model,
+            target_q_params,
+            q_params,
+            sc,
+            s_next,
+            tk,
+            ok,
+            use_double_dqn,
+        ),
+        solve_configs[:minibatch_size],
+        selected_neighbors[:minibatch_size],
+        target_root_key,
+        online_root_key,
+    ).dtype
+
+    def q_next_cond(carry):
+        chunk_idx, _ = carry
+        return chunk_idx * minibatch_size < eval_next_count
+
+    def q_next_body(carry):
+        chunk_idx, unique_min_next_q = carry
+        offset = chunk_idx * minibatch_size
+        chunk_groups = jax.lax.dynamic_slice(active_next_groups, (offset,), (minibatch_size,))
+        slot_valid = chunk_groups < total
+        safe_groups = jnp.where(slot_valid, chunk_groups, chunk_groups[0])
+        chunk_rows = safe_unique_next_indices[safe_groups]
+        chunk_min_next_q = _compute_min_next_q(
+            puzzle,
+            preproc_fn,
+            q_model,
+            target_q_params,
+            q_params,
+            solve_configs[chunk_rows],
+            selected_neighbors[chunk_rows],
+            jax.random.fold_in(target_root_key, chunk_idx),
+            jax.random.fold_in(online_root_key, chunk_idx),
+            use_double_dqn,
+        )
+        unique_min_next_q = unique_min_next_q.at[chunk_groups].set(chunk_min_next_q, mode="drop")
+        return chunk_idx + 1, unique_min_next_q
+
+    _, unique_min_next_q = jax.lax.while_loop(
+        q_next_cond,
+        q_next_body,
+        (jnp.int32(0), jnp.zeros((total,), dtype=min_next_q_dtype)),
+    )
+
+    selected_neighbors_solved = jnp.logical_or(next_is_solved, jnp.logical_not(has_valid_action))
+    target_q = selected_cost + jnp.where(
+        selected_neighbors_solved, 0.0, unique_min_next_q[inverse_next_indices]
+    )
+    target_q = jnp.where(is_solved, 0.0, target_q)
+    target_q = jnp.where(has_valid_action, target_q, 0.0)
+
+    return target_q.reshape((-1, 1)), actions.reshape((-1, 1)), is_solved, inverse_state_indices
+
+
+def _compute_scan_policy_targets(
+    puzzle: Puzzle,
+    preproc_fn: Callable,
+    q_model: DistanceModel,
+    minibatch_size: int,
+    target_q_params: Any,
+    q_params: Any,
+    solve_configs: Xtructurable,
+    states: Xtructurable,
+    key: chex.PRNGKey,
+    temperature: float,
+    use_double_dqn: bool,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    minibatched_solve_configs = solve_configs.reshape((-1, minibatch_size))
+    minibatched_states = states.reshape((-1, minibatch_size))
+
+    def get_minibatched_datasets(scan_key, vals):
+        scan_key, subkey, model_key = jax.random.split(scan_key, 3)
+        policy_key, target_key, online_key = jax.random.split(model_key, 3)
+        chunk_sc, chunk_st = vals
+        solved = puzzle.batched_is_solved(chunk_sc, chunk_st, multi_solve_config=True)
+
+        preproc = jax.vmap(preproc_fn)(chunk_sc, chunk_st)
+        q_values = q_model.apply(q_params, preproc, training=False, rngs={"params": policy_key})
+        q_values = jnp.nan_to_num(q_values, posinf=1e6, neginf=-1e6)
+        neighbors, cost = puzzle.batched_get_neighbours(
+            chunk_sc, chunk_st, filleds=jnp.ones(minibatch_size), multi_solve_config=True
+        )
+        actions, selected_cost, has_valid_action = _sample_boltzmann_actions(
+            q_values, jnp.transpose(cost, (1, 0)), subkey, temperature
+        )
+        selected_neighbors = jax.tree_util.tree_map(
+            lambda leaf: leaf[actions, jnp.arange(minibatch_size)],
+            neighbors,
+        )
+        selected_neighbors_solved = puzzle.batched_is_solved(
+            chunk_sc, selected_neighbors, multi_solve_config=True
+        )
+        selected_neighbors_solved = jnp.logical_or(
+            selected_neighbors_solved, jnp.logical_not(has_valid_action)
+        )
+        min_next_q = _compute_min_next_q(
+            puzzle,
+            preproc_fn,
+            q_model,
+            target_q_params,
+            q_params,
+            chunk_sc,
+            selected_neighbors,
+            target_key,
+            online_key,
+            use_double_dqn,
+        )
+        target_q = selected_cost + jnp.where(selected_neighbors_solved, 0.0, min_next_q)
+        target_q = jnp.where(solved, 0.0, target_q)
+        target_q = jnp.where(has_valid_action, target_q, 0.0)
+        return scan_key, (target_q, actions, solved)
+
+    _, (target_q, actions, solved) = jax.lax.scan(
+        get_minibatched_datasets,
+        key,
+        (minibatched_solve_configs, minibatched_states),
+    )
+    return target_q.reshape((-1, 1)), actions.reshape((-1, 1)), solved.reshape((-1,))
+
+
 def _get_datasets_with_policy(
     puzzle: Puzzle,
     preproc_fn: Callable,
@@ -33,140 +382,48 @@ def _get_datasets_with_policy(
     minibatch_size: int,
     target_q_params: Any,
     q_params: Any,
-    shuffled_path: dict[str, chex.Array],
+    shuffled_path: dict[str, Any],
     key: chex.PRNGKey,
     k_max: int,
     temperature: float = 1.0 / 3.0,
     use_double_dqn: bool = False,
     diffusion_cap_slack: float = 0.2,
 ):
-    solve_configs = shuffled_path["solve_configs"]
-    states = shuffled_path["states"]
+    solve_configs = shuffled_path["solve_configs"].reshape((-1,))
+    states = shuffled_path["states"].reshape((-1,))
 
-    minibatched_solve_configs = solve_configs.reshape((-1, minibatch_size))
-    minibatched_states = states.reshape((-1, minibatch_size))
-
-    def get_minibatched_datasets(key, vals):
-        key, subkey, model_key = jax.random.split(key, 3)
-        policy_key, target_key, online_key = jax.random.split(model_key, 3)
-        solve_configs, states = vals
-        # Check if the current states are already in a solved configuration.
-        solved = puzzle.batched_is_solved(solve_configs, states, multi_solve_config=True)
-
-        # Preprocess the states to be suitable for neural network input.
-        preproc = jax.vmap(preproc_fn)(solve_configs, states)
-        # Get the Q-values Q(s,a) for all actions 'a' in the current state 's' using the online Q-network.
-        q_values = q_model.apply(q_params, preproc, training=False, rngs={"params": policy_key})
-        q_values = jnp.nan_to_num(q_values, posinf=1e6, neginf=-1e6)
-        # Get all possible neighbor states (s') and the costs c(s,a,s') to move to them.
-        neighbors, cost = puzzle.batched_get_neighbours(
-            solve_configs, states, filleds=jnp.ones(minibatch_size), multi_solve_config=True
-        )  # [action_size, batch_size] [action_size, batch_size]
-        cost = jnp.transpose(cost, (1, 0))
-        valid_action_mask = jnp.isfinite(cost)
-        has_valid_action = jnp.any(valid_action_mask, axis=1)
-        q_sum_cost = jnp.where(jnp.isfinite(cost), q_values, jnp.inf)
-
-        # Select an action 'a' probabilistically using a Boltzmann (softmax) exploration policy.
-        # Actions with lower Q-values (lower cost-to-go) are more likely to be chosen.
-        # Epsilon-greedy exploration is also mixed in.
-        probs = boltzmann_action_selection(q_sum_cost, temperature=temperature)
-        probs = jnp.where(valid_action_mask, probs, 0.0)
-        probs_sum = jnp.sum(probs, axis=1, keepdims=True)
-        probs = jnp.where(probs_sum > 0.0, probs / (probs_sum + 1e-8), probs)
-        uniform_all = jnp.ones_like(probs) / jnp.maximum(probs.shape[1], 1)
-        probs = jnp.where(has_valid_action[:, jnp.newaxis], probs, uniform_all)
-
-        idxs = jnp.arange(q_values.shape[1])  # action_size
-        actions = jax.vmap(lambda key, p: jax.random.choice(key, idxs, p=p), in_axes=(0, 0))(
-            jax.random.split(subkey, q_values.shape[0]), probs
-        )
-        batch_size = actions.shape[0]
-        # Determine the next state (s') by applying the selected action 'a'.
-        selected_neighbors = jax.tree_util.tree_map(
-            lambda x: x[actions, jnp.arange(batch_size), :],
-            neighbors,
-        )
-        # Get all possible actions (a') and their costs c(s',a',s'') from the next state (s').
-        _, neighbor_cost = puzzle.batched_get_neighbours(
-            solve_configs,
-            selected_neighbors,
-            filleds=jnp.ones(minibatch_size),
-            multi_solve_config=True,
-        )  # [action_size, batch_size] [action_size, batch_size]
-        neighbor_cost = jnp.transpose(neighbor_cost, (1, 0))  # [batch_size, action_size]
-        neighbor_valid_mask = jnp.isfinite(neighbor_cost)
-        has_valid_neighbor = jnp.any(neighbor_valid_mask, axis=1)
-        # Check if the next state (s') is a solved state.
-        selected_neighbors_solved = puzzle.batched_is_solved(
-            solve_configs, selected_neighbors, multi_solve_config=True
-        )
-        selected_neighbors_solved = jnp.logical_or(
-            selected_neighbors_solved, jnp.logical_not(has_valid_action)
-        )
-
-        # Preprocess the next states (s') for neural network input.
-        preproc_neighbors = jax.vmap(preproc_fn, in_axes=(0, 0))(solve_configs, selected_neighbors)
-
-        # --- Target Q-Value Calculation (Bellman Optimality Equation) ---
-        # Use the target Q-network (with frozen parameters `target_q_params`)
-        # to get the Q-values for the next state, Q_target(s', a').
-        # Using a separate target network stabilizes training.
-        q = q_model.apply(
-            target_q_params, preproc_neighbors, training=False, rngs={"params": target_key}
-        )  # [minibatch_size, action_shape]
-        q = jnp.nan_to_num(q, posinf=1e6, neginf=-1e6)
-        # Invalidate actions that are not reachable from the next state.
-        valid_neighbor_cost = jnp.where(neighbor_valid_mask, neighbor_cost, jnp.inf)
-
-        # Modified for Q(s,a) = c(s,a) + min_a'(Q(s',a'))
-        q_next = jnp.where(neighbor_valid_mask, q, jnp.inf)
-
-        if use_double_dqn:
-            q_online = q_model.apply(
-                q_params, preproc_neighbors, training=False, rngs={"params": online_key}
+    if isinstance(q_model, DistanceModel) and q_model.supports_row_independent_inference:
+        target_q, actions, is_solved, inverse_state_indices = (
+            _compute_row_independent_policy_targets(
+                puzzle,
+                preproc_fn,
+                SolveConfigsAndStates,
+                q_model,
+                minibatch_size,
+                target_q_params,
+                q_params,
+                solve_configs,
+                states,
+                key,
+                temperature,
+                use_double_dqn,
             )
-            q_online = jnp.nan_to_num(q_online, posinf=1e6, neginf=-1e6)
-            q_online = jnp.where(jnp.isfinite(valid_neighbor_cost), q_online, jnp.inf)
-            best_actions = jnp.argmin(q_online, axis=1)
-            min_next_q = jnp.take_along_axis(q_next, best_actions[:, jnp.newaxis], axis=1).squeeze(
-                1
-            )
-        else:
-            min_next_q = jnp.min(q_next, axis=1)
-
-        # Ensure non-negative future cost
-        min_next_q = jnp.maximum(min_next_q, 0.0)
-        min_next_q = jnp.where(has_valid_neighbor, min_next_q, 0.0)
-
-        # Base case: If the next state (s') is the solution, the future cost is 0.
-        # Q(s,a) = c(s,a) + (0 if solved else min Q(s',a'))
-        selected_cost = jnp.take_along_axis(cost, actions[:, jnp.newaxis], axis=1).squeeze(1)
-        selected_cost = jnp.where(has_valid_action, selected_cost, 0.0)
-        target_q = selected_cost + jnp.where(selected_neighbors_solved, 0.0, min_next_q)
-        # If the current state (s) was already solved, its Q-value should also be 0.
-        target_q = jnp.where(solved, 0.0, target_q)
-        target_q = jnp.where(has_valid_action, target_q, 0.0)
-
-        return key, (
+        )
+    else:
+        target_q, actions, is_solved = _compute_scan_policy_targets(
+            puzzle,
+            preproc_fn,
+            q_model,
+            minibatch_size,
+            target_q_params,
+            q_params,
             solve_configs,
             states,
-            target_q,
-            actions,
-            solved,
+            key,
+            temperature,
+            use_double_dqn,
         )
-
-    _, (solve_configs, states, target_q, actions, solved) = jax.lax.scan(
-        get_minibatched_datasets,
-        key,
-        (minibatched_solve_configs, minibatched_states),
-    )
-
-    solve_configs = solve_configs.reshape((-1,))
-    states = states.reshape((-1,))
-    target_q = target_q.reshape((-1, 1))
-    actions = actions.reshape((-1, 1))
-    is_solved = solved.reshape((-1,))
+        inverse_state_indices = None
 
     trajectory_actions = shuffled_path["actions"].reshape((-1, 1))
     diffusion_q = _compute_diffusion_q(
@@ -180,6 +437,7 @@ def _get_datasets_with_policy(
         SolveConfigsAndStatesAndActions,
         SolveConfigsAndStates,
         k_max,
+        inverse_state_indices=inverse_state_indices,
     )
     # Diffusion Q values describe the trajectory action; cap only rows where the
     # sampled action matches it, with optional slack to avoid one-sided noise truncation.
@@ -197,8 +455,8 @@ def _get_datasets_with_policy(
 
 
 def _compute_diffusion_q(
-    solve_configs: chex.Array,
-    states: chex.Array,
+    solve_configs: Xtructurable,
+    states: Xtructurable,
     is_solved: chex.Array,
     trajectory_actions: chex.Array,
     move_costs: chex.Array,
@@ -207,37 +465,33 @@ def _compute_diffusion_q(
     SolveConfigsAndStatesAndActions: type[Xtructurable],
     SolveConfigsAndStates: type[Xtructurable],
     k_max: int,
+    inverse_state_indices: chex.Array | None = None,
 ):
     raw_move_costs = move_costs.reshape((-1,))
+    num_rows = solve_configs.shape[0]
     solve_configs_and_states_and_actions = SolveConfigsAndStatesAndActions(
         solveconfigs=solve_configs,
         states=states,
         actions=trajectory_actions.astype(jnp.int32),
     )
 
-    # 1. Unique state-action pairs
-    _, unique_state_action_idx, inverse_indices = xnp.unique_mask(
+    _, inverse_indices = xnp.unique_mask(
         val=solve_configs_and_states_and_actions,
-        key=raw_move_costs,
-        return_index=True,
+        return_index=False,
         return_inverse=True,
     )
-    num_unique_state_actions = unique_state_action_idx.shape[0]
 
-    # 2. Unique states (for state-min-over-actions propagation)
-    solve_configs_and_states = SolveConfigsAndStates(
-        solveconfigs=solve_configs,
-        states=states,
-    )
-    _, unique_state_idx, inverse_state_indices = xnp.unique_mask(
-        val=solve_configs_and_states,
-        key=raw_move_costs,
-        return_index=True,
-        return_inverse=True,
-    )
-    num_unique_states = unique_state_idx.shape[0]
+    if inverse_state_indices is None:
+        solve_configs_and_states = SolveConfigsAndStates(
+            solveconfigs=solve_configs,
+            states=states,
+        )
+        _, inverse_state_indices = xnp.unique_mask(
+            val=solve_configs_and_states,
+            return_index=False,
+            return_inverse=True,
+        )
 
-    # 3. Compute diffusion using common utility
     return compute_diffusion_targets(
         initial_values=raw_move_costs[:, jnp.newaxis],
         is_solved=is_solved,
@@ -246,9 +500,9 @@ def _compute_diffusion_q(
         raw_move_costs=raw_move_costs,
         k_max=k_max,
         inverse_indices=inverse_indices,
-        num_unique=num_unique_state_actions,
+        num_unique=num_rows,
         inverse_state_indices=inverse_state_indices,
-        num_unique_states=num_unique_states,
+        num_unique_states=num_rows,
     )
 
 
@@ -261,7 +515,7 @@ def _get_datasets_with_diffusion_distance(
     minibatch_size: int,
     target_q_params: Any,
     q_params: Any,
-    shuffled_path: dict[str, chex.Array],
+    shuffled_path: dict[str, Any],
     key: chex.PRNGKey,
     k_max: int,
     temperature: float = 1.0 / 3.0,
