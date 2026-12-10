@@ -101,13 +101,31 @@ _TARGET_MEAN_TAG = "Metrics/target/mean"
 
 @jax.jit
 def _distance_scalars(
-    log_info_leaves: list[TrainLogInfo], target: jax.Array
+    log_info_leaves: list[TrainLogInfo],
+    target: jax.Array,
+    sample_weight: jax.Array | None = None,
 ) -> tuple[dict[str, jax.Array], tuple[jax.Array, ...]]:
-    scalars = {
-        _TARGET_MEAN_TAG: jnp.mean(target),
-        "Metrics/target/std": jnp.std(target),
-        "Metrics/target/p95": jnp.percentile(target, 95),
-    }
+    if sample_weight is not None:
+        flat_target = target.reshape((-1,)).astype(jnp.float32)
+        flat_weight = sample_weight.reshape((-1,)).astype(jnp.float32)
+        weight_sum = jnp.maximum(jnp.sum(flat_weight), jnp.float32(1e-8))
+        target_mean = jnp.sum(flat_target * flat_weight) / weight_sum
+        target_var = jnp.sum(flat_weight * jnp.square(flat_target - target_mean)) / weight_sum
+        sorted_target, sorted_weight = jax.lax.sort_key_val(flat_target, flat_weight)
+        p95_idx = jnp.searchsorted(jnp.cumsum(sorted_weight), jnp.float32(0.95) * weight_sum)
+        scalars = {
+            _TARGET_MEAN_TAG: target_mean,
+            "Metrics/target/std": jnp.sqrt(jnp.maximum(target_var, jnp.float32(0.0))),
+            "Metrics/target/p95": sorted_target[
+                jnp.clip(p95_idx, 0, max(sorted_target.shape[0] - 1, 0))
+            ],
+        }
+    else:
+        scalars = {
+            _TARGET_MEAN_TAG: jnp.mean(target),
+            "Metrics/target/std": jnp.std(target),
+            "Metrics/target/p95": jnp.percentile(target, 95),
+        }
     td_error = next((info for info in log_info_leaves if info.name == LOSS_DIFF_LOG_NAME), None)
     if td_error is not None:
         scalars["Metrics/td_error/rms"] = td_error.rms
@@ -275,6 +293,7 @@ def _run_distance_training(
         loss_type=train_options.loss,
         loss_args=train_options.loss_args,
         replay_ratio=train_options.replay_ratio,
+        weighted=train_options.dedup_train_states != "none",
     )
 
     diffusion_warmup_steps = 0
@@ -288,6 +307,7 @@ def _run_distance_training(
         "diffusion_warmup_steps": diffusion_warmup_steps,
         "non_backtracking_steps": train_options.sampling_non_backtracking_steps,
         "diffusion_cap_slack": train_options.diffusion_cap_slack,
+        "dedup_train_states": train_options.dedup_train_states,
     }
     if dataset_extra_kwargs:
         dataset_kwargs.update(dataset_extra_kwargs)
@@ -345,6 +365,7 @@ def _run_distance_training(
         key, subkey = jax.random.split(key)
         dataset = get_datasets(state, subkey, i)
         target = dataset["distance"]
+        sample_weight = dataset["sample_weight"] if "sample_weight" in dataset else None
         state, loss, log_infos, diagnostics = train_fn(key, dataset, state)
         del dataset
         log_info_leaves = jax.tree_util.tree_leaves(
@@ -355,7 +376,7 @@ def _run_distance_training(
                 loss,
                 get_learning_rate(state.opt_state),
                 diagnostics["scalars"],
-                *_distance_scalars(log_info_leaves, target),
+                *_distance_scalars(log_info_leaves, target, sample_weight),
             )
         )
         mean_log_infos = [info for info in log_info_leaves if info.log_mean]
@@ -389,7 +410,14 @@ def _run_distance_training(
                     logger.log_histogram(v.histogram_name, v.data, i)
             for name, values in diagnostics["histograms"].items():
                 logger.log_histogram(name, values, i)
-            logger.log_histogram("Metrics/target/dist", target, i)
+            if sample_weight is not None:
+                active_target = np.asarray(target).reshape(-1)[
+                    np.asarray(sample_weight).reshape(-1) > 0.0
+                ]
+                if active_target.size > 0:
+                    logger.log_histogram("Metrics/target/dist", active_target, i)
+            else:
+                logger.log_histogram("Metrics/target/dist", target, i)
 
         target_updated = False
         if _should_sync_warmup_transition(train_options.label, i, diffusion_warmup_steps):

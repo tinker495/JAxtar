@@ -12,7 +12,7 @@ import optax
 
 from neural_util.basemodel import DistanceModel
 from train_util.optimizer import get_eval_params, get_skipped_nonfinite_steps
-from train_util.sampling import minibatch_datasets
+from train_util.sampling import minibatch_datasets, take_rows
 from train_util.train_logs import (
     LOSS_DIFF_LOG_NAME,
     PRED_LOG_NAME,
@@ -98,7 +98,68 @@ def _update_log_leaf(acc_leaf: Any, step_leaf: Any, new_count: chex.Array) -> An
     return jnp.asarray(step_leaf, dtype=acc_leaf.dtype)
 
 
-def _finalize_log_leaf(acc_leaf: Any, struct_leaf: Any, total_steps: int) -> Any:
+def _weighted_row_moments(
+    data_f32: chex.Array, weights: chex.Array, minibatch_size: int
+) -> tuple[chex.Array, chex.Array]:
+    if data_f32.ndim >= 1 and data_f32.shape[0] == minibatch_size:
+        row_vals = (
+            jnp.mean(data_f32, axis=tuple(range(1, data_f32.ndim)))
+            if data_f32.ndim > 1
+            else data_f32
+        )
+        w_sum = jnp.maximum(jnp.sum(weights), jnp.float32(1e-8))
+        batch_mean = jnp.sum(row_vals * weights) / w_sum
+        batch_var = jnp.sum(weights * jnp.square(row_vals - batch_mean)) / w_sum
+        return batch_mean, batch_var
+    batch_mean = jnp.mean(data_f32)
+    batch_var = (
+        jnp.zeros((), dtype=jnp.float32)
+        if data_f32.size <= 1
+        else jnp.mean(jnp.square(data_f32 - batch_mean))
+    )
+    return batch_mean, batch_var
+
+
+def _update_weighted_log_leaf(
+    acc_leaf: Any,
+    step_leaf: Any,
+    weights: chex.Array,
+    batch_has_active: chex.Array,
+    active_count: chex.Array,
+    is_sample_batch: chex.Array,
+    minibatch_size: int,
+) -> Any:
+    if isinstance(acc_leaf, _MomentAccum):
+        data_f32 = jnp.asarray(step_leaf.data, dtype=jnp.float32)
+        batch_mean, batch_var = _weighted_row_moments(data_f32, weights, minibatch_size)
+        delta = batch_mean - acc_leaf.mean
+        safe_count = jnp.maximum(active_count, jnp.float32(1.0))
+        new_mean = jnp.where(batch_has_active, acc_leaf.mean + delta / safe_count, acc_leaf.mean)
+        new_m2 = jnp.where(
+            batch_has_active,
+            acc_leaf.m2 + batch_var + delta * (batch_mean - new_mean),
+            acc_leaf.m2,
+        )
+        sample = jnp.where(
+            is_sample_batch,
+            jnp.asarray(step_leaf.data, dtype=acc_leaf.sample.dtype),
+            acc_leaf.sample,
+        )
+        return _MomentAccum(mean=new_mean, m2=new_m2, sample=sample)
+    if isinstance(acc_leaf, _MeanAccum):
+        data_f32 = jnp.asarray(step_leaf.data, dtype=jnp.float32)
+        batch_mean, _ = _weighted_row_moments(data_f32, weights, minibatch_size)
+        return _MeanAccum(
+            total=acc_leaf.total + jnp.where(batch_has_active, batch_mean, jnp.float32(0.0))
+        )
+    return jnp.where(
+        batch_has_active,
+        jnp.asarray(step_leaf, dtype=acc_leaf.dtype),
+        acc_leaf,
+    )
+
+
+def _finalize_log_leaf(acc_leaf: Any, struct_leaf: Any, total_steps: int | chex.Array) -> Any:
     if isinstance(acc_leaf, _MomentAccum):
         return TrainLogInfo(
             struct_leaf.name,
@@ -164,6 +225,63 @@ def target_online_gap(state: TrainStateExtended) -> chex.Array:
     return _relative_tree_gap(eval_params, state.target_params)
 
 
+def _init_diag_accum(params: Any) -> _DiagAccum:
+    init_param_sq_sums, init_param_leaf_sizes, init_param_total_size = _tree_leaf_sq_sums(params)
+    _, _, init_param_rms, init_param_leaf_rms = _sq_sums_to_stats(
+        init_param_sq_sums, init_param_leaf_sizes, init_param_total_size
+    )
+    zero_f32 = jnp.zeros((), dtype=jnp.float32)
+    zero_leaves = jnp.zeros_like(init_param_leaf_rms)
+    return _DiagAccum(
+        loss_sum=zero_f32,
+        grad_norm_sum=zero_f32,
+        grad_norm_max=zero_f32,
+        update_rms_sum=zero_f32,
+        relative_update_sum=zero_f32,
+        grad_leaf_rms_sum=zero_leaves,
+        update_leaf_rms_sum=zero_leaves,
+        relative_update_leaf_sum=zero_leaves,
+        max_nonfinite_count=jnp.zeros((), dtype=jnp.int32),
+        param_rms=init_param_rms,
+        param_leaf_rms=init_param_leaf_rms,
+        step_count=zero_f32,
+    )
+
+
+def _build_diagnostics(
+    new_state: TrainStateExtended,
+    final_diag: _DiagAccum,
+    step_denom: int | chex.Array,
+    extra_scalars: dict[str, chex.Array] | None = None,
+) -> dict[str, dict[str, chex.Array]]:
+    grad_norm_mean = final_diag.grad_norm_sum / step_denom
+    scalars: dict[str, chex.Array] = {
+        "Diagnostics/param/rms": final_diag.param_rms,
+        "Diagnostics/grad/norm_mean": grad_norm_mean,
+        "Diagnostics/grad/norm_max": final_diag.grad_norm_max,
+        "Diagnostics/grad/agg_norm_mean": grad_norm_mean,
+        "Diagnostics/grad/agg_norm_max": final_diag.grad_norm_max,
+        "Diagnostics/update/rms": final_diag.update_rms_sum / step_denom,
+        "Diagnostics/update/to_param_ratio": final_diag.relative_update_sum / step_denom,
+        "Diagnostics/health/nonfinite_count": final_diag.max_nonfinite_count,
+        "Diagnostics/health/skipped_steps": get_skipped_nonfinite_steps(new_state.opt_state),
+    }
+    if extra_scalars is not None:
+        scalars.update(extra_scalars)
+    scalars[TARGET_GAP_BEFORE_TAG] = target_online_gap(new_state)
+    return {
+        "scalars": scalars,
+        "histograms": {
+            "Diagnostics/param/layer_rms": final_diag.param_leaf_rms,
+            "Diagnostics/grad/layer_rms": final_diag.grad_leaf_rms_sum / step_denom,
+            "Diagnostics/update/layer_rms": final_diag.update_leaf_rms_sum / step_denom,
+            "Diagnostics/update/layer_to_param_ratio": (
+                final_diag.relative_update_leaf_sum / step_denom
+            ),
+        },
+    }
+
+
 def distance_train_builder(
     *,
     minibatch_size: int,
@@ -175,10 +293,22 @@ def distance_train_builder(
     loss_type: str = "mse",
     loss_args: dict[str, Any] | None = None,
     replay_ratio: int = 1,
+    weighted: bool = False,
 ):
     """Build a train step. Single-device calls consume the supplied training state."""
-    train_loss = build_distance_train_loss(
-        model, preproc_fn, loss_type, loss_args, n_devices=n_devices
+    # Omit the `weighted` keyword on the default unweighted path so monkeypatched
+    # loss builders with the legacy 5-argument signature keep working.
+    base_train_loss: Callable | None = (
+        None
+        if weighted
+        else build_distance_train_loss(model, preproc_fn, loss_type, loss_args, n_devices=n_devices)
+    )
+    weighted_train_loss: Callable | None = (
+        build_distance_train_loss(
+            model, preproc_fn, loss_type, loss_args, n_devices=n_devices, weighted=True
+        )
+        if weighted
+        else None
     )
 
     def train(key: chex.PRNGKey, dataset: dict[str, chex.Array], state: TrainStateExtended):
@@ -186,8 +316,18 @@ def distance_train_builder(
         states = dataset["state"]
         targets = tuple(dataset[name] for name in target_keys)
         data_size = targets[0].shape[0]
-        batch_size = math.ceil(data_size / minibatch_size)
-        total_steps = replay_ratio * batch_size
+
+        has_sample_weight = "sample_weight" in dataset
+        has_num_active = "num_active" in dataset
+        if has_sample_weight != has_num_active:
+            raise ValueError(
+                "Weighted training datasets must include both 'sample_weight' and 'num_active'."
+            )
+        if weighted and not has_sample_weight:
+            raise ValueError(
+                "weighted=True requires dataset keys 'sample_weight' and 'num_active'."
+            )
+        use_weighted = weighted or has_sample_weight
 
         def _minibatch_shape(tree: Any) -> Any:
             return jax.tree.map(
@@ -195,55 +335,22 @@ def distance_train_builder(
                 tree,
             )
 
-        _, (_, log_info_struct) = jax.eval_shape(
-            train_loss,
-            state.params,
-            state.batch_stats,
-            _minibatch_shape(solve_configs),
-            _minibatch_shape(states),
-            *(_minibatch_shape(target) for target in targets),
-            key,
-        )
-
-        init_param_sq_sums, init_param_leaf_sizes, init_param_total_size = _tree_leaf_sq_sums(
-            state.params
-        )
-        _, _, init_param_rms, init_param_leaf_rms = _sq_sums_to_stats(
-            init_param_sq_sums, init_param_leaf_sizes, init_param_total_size
-        )
-        zero_f32 = jnp.zeros((), dtype=jnp.float32)
-        zero_leaves = jnp.zeros_like(init_param_leaf_rms)
-        init_diag = _DiagAccum(
-            loss_sum=zero_f32,
-            grad_norm_sum=zero_f32,
-            grad_norm_max=zero_f32,
-            update_rms_sum=zero_f32,
-            relative_update_sum=zero_f32,
-            grad_leaf_rms_sum=zero_leaves,
-            update_leaf_rms_sum=zero_leaves,
-            relative_update_leaf_sum=zero_leaves,
-            max_nonfinite_count=jnp.zeros((), dtype=jnp.int32),
-            param_rms=init_param_rms,
-            param_leaf_rms=init_param_leaf_rms,
-            step_count=zero_f32,
-        )
-        init_log_accum = jax.tree_util.tree_map(
-            _init_log_leaf, log_info_struct, is_leaf=_is_log_accum_leaf
-        )
-
-        def train_loop(carry, batched_dataset):
-            state, key, diag, log_accum = carry
-            step_key, key = jax.random.split(key)
-            solve_configs_b, states_b, *target_batches = batched_dataset
-
-            (loss, (new_batch_stats, log_infos)), grads = jax.value_and_grad(
-                train_loss, has_aux=True
-            )(
-                state.params,
-                state.batch_stats,
+        def apply_step(
+            cur_state: TrainStateExtended,
+            step_key: chex.PRNGKey,
+            diag: _DiagAccum,
+            loss_fn: Callable,
+            solve_configs_b: Any,
+            states_b: Any,
+            loss_args_b: tuple[Any, ...],
+            loss_active: chex.Array | None = None,
+        ) -> tuple[TrainStateExtended, Any, _DiagAccum]:
+            (loss, (new_batch_stats, log_infos)), grads = jax.value_and_grad(loss_fn, has_aux=True)(
+                cur_state.params,
+                cur_state.batch_stats,
                 solve_configs_b,
                 states_b,
-                *target_batches,
+                *loss_args_b,
                 step_key,
             )
 
@@ -255,8 +362,10 @@ def distance_train_builder(
                 grad_sq_sums, grad_leaf_sizes, grad_total_size
             )
 
-            updates, opt_state = optimizer.update(grads, state.opt_state, params=state.params)
-            params = optax.apply_updates(state.params, updates)
+            updates, opt_state = optimizer.update(
+                grads, cur_state.opt_state, params=cur_state.params
+            )
+            params = optax.apply_updates(cur_state.params, updates)
 
             update_sq_sums, update_leaf_sizes, update_total_size = _tree_leaf_sq_sums(updates)
             update_sq_total, _, update_rms, update_leaf_rms = _sq_sums_to_stats(
@@ -288,10 +397,16 @@ def distance_train_builder(
 
             relative_update = update_rms / (diag.param_rms + _METRIC_EPSILON)
             relative_update_leaf = update_leaf_rms / (diag.param_leaf_rms + _METRIC_EPSILON)
-            new_count = diag.step_count + jnp.float32(1.0)
+            loss_f32 = jnp.asarray(loss, dtype=jnp.float32)
+            if loss_active is None:
+                loss_inc = loss_f32
+                count_inc = jnp.float32(1.0)
+            else:
+                loss_inc = jnp.where(loss_active, loss_f32, jnp.float32(0.0))
+                count_inc = loss_active.astype(jnp.float32)
 
             new_diag = _DiagAccum(
-                loss_sum=diag.loss_sum + jnp.asarray(loss, dtype=jnp.float32),
+                loss_sum=diag.loss_sum + loss_inc,
                 grad_norm_sum=diag.grad_norm_sum + grad_norm,
                 grad_norm_max=jnp.maximum(diag.grad_norm_max, grad_norm),
                 update_rms_sum=diag.update_rms_sum + update_rms,
@@ -302,79 +417,229 @@ def distance_train_builder(
                 max_nonfinite_count=jnp.maximum(diag.max_nonfinite_count, nonfinite_count),
                 param_rms=param_rms_after,
                 param_leaf_rms=param_leaf_rms_after,
-                step_count=new_count,
+                step_count=diag.step_count + count_inc,
             )
-            new_log_accum = jax.tree_util.tree_map(
-                lambda acc, step: _update_log_leaf(acc, step, new_count),
-                log_accum,
-                log_infos,
-                is_leaf=_is_log_accum_leaf,
-            )
-            new_state = state.replace(
+            new_state = cur_state.replace(
                 params=params,
                 batch_stats=new_batch_stats,
                 opt_state=opt_state,
-                step=state.step + 1,
+                step=cur_state.step + 1,
+            )
+            return new_state, log_infos, new_diag
+
+        init_diag = _init_diag_accum(state.params)
+
+        if not use_weighted:
+            assert base_train_loss is not None
+            batch_size = math.ceil(data_size / minibatch_size)
+            total_steps = replay_ratio * batch_size
+            _, (_, log_info_struct) = jax.eval_shape(
+                base_train_loss,
+                state.params,
+                state.batch_stats,
+                _minibatch_shape(solve_configs),
+                _minibatch_shape(states),
+                *(_minibatch_shape(target) for target in targets),
+                key,
+            )
+            init_log_accum = jax.tree_util.tree_map(
+                _init_log_leaf, log_info_struct, is_leaf=_is_log_accum_leaf
             )
 
-            return (new_state, key, new_diag, new_log_accum), None
+            def train_loop(carry, batched_dataset):
+                cur_state, cur_key, diag, log_accum = carry
+                step_key, next_key = jax.random.split(cur_key)
+                solve_configs_b, states_b, *target_batches = batched_dataset
+                new_state, log_infos, new_diag = apply_step(
+                    cur_state,
+                    step_key,
+                    diag,
+                    base_train_loss,
+                    solve_configs_b,
+                    states_b,
+                    tuple(target_batches),
+                )
+                new_log_accum = jax.tree_util.tree_map(
+                    lambda acc, step: _update_log_leaf(acc, step, new_diag.step_count),
+                    log_accum,
+                    log_infos,
+                    is_leaf=_is_log_accum_leaf,
+                )
+                return (new_state, next_key, new_diag, new_log_accum), None
 
-        def replay_loop(carry, replay_key):
-            state, diag, log_accum = carry
+            def replay_loop(carry, replay_key):
+                cur_state, diag, log_accum = carry
+                key_replay, key_train = jax.random.split(replay_key)
+                batched = minibatch_datasets(
+                    solve_configs,
+                    states,
+                    *targets,
+                    data_size=data_size,
+                    batch_size=batch_size,
+                    minibatch_size=minibatch_size,
+                    key=key_replay,
+                )
+                (cur_state, _, diag, log_accum), _ = jax.lax.scan(
+                    train_loop,
+                    (cur_state, key_train, diag, log_accum),
+                    batched,
+                )
+                return (cur_state, diag, log_accum), None
+
+            replay_keys = jax.random.split(key, replay_ratio)
+            (new_state, final_diag, final_log_accum), _ = jax.lax.scan(
+                replay_loop, (state, init_diag, init_log_accum), replay_keys
+            )
+            diagnostics = _build_diagnostics(new_state, final_diag, total_steps)
+            log_infos = jax.tree_util.tree_map(
+                lambda acc, struct: _finalize_log_leaf(acc, struct, total_steps),
+                final_log_accum,
+                log_info_struct,
+                is_leaf=_is_log_accum_leaf,
+            )
+            return new_state, final_diag.loss_sum / total_steps, log_infos, diagnostics
+
+        active_train_loss = (
+            weighted_train_loss
+            if weighted_train_loss is not None
+            else build_distance_train_loss(
+                model, preproc_fn, loss_type, loss_args, n_devices=n_devices, weighted=True
+            )
+        )
+        weights = jnp.asarray(dataset["sample_weight"], dtype=jnp.float32).reshape((-1,))
+        if weights.shape[0] != data_size:
+            raise ValueError(
+                f"sample_weight length ({weights.shape[0]}) must match dataset length ({data_size})."
+            )
+        n_active = jnp.clip(
+            jnp.asarray(dataset["num_active"], dtype=jnp.int32).reshape(()),
+            jnp.int32(0),
+            jnp.int32(data_size),
+        )
+        n_active_safe = jnp.maximum(n_active, jnp.int32(1))
+        local_active_batches = jnp.maximum(
+            (n_active + minibatch_size - 1) // minibatch_size, jnp.int32(1)
+        )
+        # Synchronize while_loop trip counts across devices so pmean inside the body cannot deadlock.
+        sync_active_batches = (
+            jax.lax.pmax(local_active_batches, axis_name="devices")
+            if n_devices > 1
+            else local_active_batches
+        )
+        # Prefer the penultimate local batch so histogram logs come from a full unwrapped batch
+        # whenever at least two active batches exist.
+        sample_batch_idx = jnp.maximum(local_active_batches - jnp.int32(2), jnp.int32(0))
+
+        _, (_, log_info_struct) = jax.eval_shape(
+            active_train_loss,
+            state.params,
+            state.batch_stats,
+            _minibatch_shape(solve_configs),
+            _minibatch_shape(states),
+            *(_minibatch_shape(target) for target in targets),
+            jax.ShapeDtypeStruct((minibatch_size,), jnp.float32),
+            key,
+        )
+        init_log_accum = jax.tree_util.tree_map(
+            _init_log_leaf, log_info_struct, is_leaf=_is_log_accum_leaf
+        )
+
+        def weighted_replay_loop(carry, replay_key):
+            cur_state, diag, log_accum = carry
             key_replay, key_train = jax.random.split(replay_key)
-            batched = minibatch_datasets(
-                solve_configs,
-                states,
-                *targets,
-                data_size=data_size,
-                batch_size=batch_size,
-                minibatch_size=minibatch_size,
-                key=key_replay,
+            iota = jnp.arange(data_size, dtype=jnp.int32)
+            # Active rows draw 31-bit keys strictly below the 0xFFFFFFFF sentinel so argsort
+            # places a uniform random permutation of [0, n_active) in perm[:n_active].
+            rand_keys = jax.random.bits(key_replay, shape=(data_size,), dtype=jnp.uint32) >> (
+                jnp.uint32(1)
             )
+            sort_keys = jnp.where(iota < n_active, rand_keys, jnp.uint32(0xFFFFFFFF))
+            perm = jnp.argsort(sort_keys)
 
-            (state, _, diag, log_accum), _ = jax.lax.scan(
-                train_loop,
-                (state, key_train, diag, log_accum),
-                batched,
+            def cond_fn(loop_carry):
+                return loop_carry[0] < sync_active_batches
+
+            def body_fn(loop_carry):
+                batch_idx, loop_state, loop_key, loop_diag, loop_log_accum = loop_carry
+                step_key, next_key = jax.random.split(loop_key)
+                raw_pos = batch_idx * minibatch_size + jnp.arange(minibatch_size, dtype=jnp.int32)
+                in_range = raw_pos < n_active
+                # Wrap tail positions modulo n_active so BatchNorm only observes valid states
+                # while zeroing their sample weights removes all gradient contribution.
+                safe_pos = jnp.where(in_range, raw_pos, raw_pos % n_active_safe)
+                idx = perm[safe_pos]
+                sc_b = take_rows(solve_configs, idx)
+                st_b = take_rows(states, idx)
+                tgt_b = tuple(take_rows(t, idx) for t in targets)
+                w_b = jnp.where(in_range, weights[idx], jnp.float32(0.0))
+                batch_has_active = jnp.sum(w_b) > jnp.float32(0.0)
+
+                next_state, step_log_infos, next_diag = apply_step(
+                    loop_state,
+                    step_key,
+                    loop_diag,
+                    active_train_loss,
+                    sc_b,
+                    st_b,
+                    (*tgt_b, w_b),
+                    loss_active=batch_has_active,
+                )
+                is_sample_batch = batch_idx == sample_batch_idx
+                next_log_accum = jax.tree_util.tree_map(
+                    lambda acc, step_leaf: _update_weighted_log_leaf(
+                        acc,
+                        step_leaf,
+                        w_b,
+                        batch_has_active,
+                        next_diag.step_count,
+                        is_sample_batch,
+                        minibatch_size,
+                    ),
+                    loop_log_accum,
+                    step_log_infos,
+                    is_leaf=_is_log_accum_leaf,
+                )
+                return (
+                    batch_idx + jnp.int32(1),
+                    next_state,
+                    next_key,
+                    next_diag,
+                    next_log_accum,
+                )
+
+            _, final_state, _, final_diag, final_log_accum = jax.lax.while_loop(
+                cond_fn,
+                body_fn,
+                (jnp.int32(0), cur_state, key_train, diag, log_accum),
             )
-            return (state, diag, log_accum), None
+            return (final_state, final_diag, final_log_accum), None
 
         replay_keys = jax.random.split(key, replay_ratio)
         (new_state, final_diag, final_log_accum), _ = jax.lax.scan(
-            replay_loop, (state, init_diag, init_log_accum), replay_keys
+            weighted_replay_loop, (state, init_diag, init_log_accum), replay_keys
         )
-        grad_norm_mean = final_diag.grad_norm_sum / total_steps
-        diagnostics = {
-            "scalars": {
-                "Diagnostics/param/rms": final_diag.param_rms,
-                "Diagnostics/grad/norm_mean": grad_norm_mean,
-                "Diagnostics/grad/norm_max": final_diag.grad_norm_max,
-                "Diagnostics/grad/agg_norm_mean": grad_norm_mean,
-                "Diagnostics/grad/agg_norm_max": final_diag.grad_norm_max,
-                "Diagnostics/update/rms": final_diag.update_rms_sum / total_steps,
-                "Diagnostics/update/to_param_ratio": final_diag.relative_update_sum / total_steps,
-                "Diagnostics/health/nonfinite_count": final_diag.max_nonfinite_count,
-                "Diagnostics/health/skipped_steps": get_skipped_nonfinite_steps(
-                    new_state.opt_state
-                ),
-                TARGET_GAP_BEFORE_TAG: target_online_gap(new_state),
+        loss_denom = jnp.maximum(final_diag.step_count, jnp.float32(1.0))
+        step_denom = jnp.maximum(
+            (sync_active_batches * jnp.int32(replay_ratio)).astype(jnp.float32),
+            jnp.float32(1.0),
+        )
+        diagnostics = _build_diagnostics(
+            new_state,
+            final_diag,
+            step_denom,
+            extra_scalars={
+                "Diagnostics/train/active_unique_ratio": n_active.astype(jnp.float32)
+                / jnp.float32(max(data_size, 1)),
+                "Diagnostics/train/active_batches": sync_active_batches,
             },
-            "histograms": {
-                "Diagnostics/param/layer_rms": final_diag.param_leaf_rms,
-                "Diagnostics/grad/layer_rms": final_diag.grad_leaf_rms_sum / total_steps,
-                "Diagnostics/update/layer_rms": final_diag.update_leaf_rms_sum / total_steps,
-                "Diagnostics/update/layer_to_param_ratio": (
-                    final_diag.relative_update_leaf_sum / total_steps
-                ),
-            },
-        }
+        )
         log_infos = jax.tree_util.tree_map(
-            lambda acc, struct: _finalize_log_leaf(acc, struct, total_steps),
+            lambda acc, struct: _finalize_log_leaf(acc, struct, loss_denom),
             final_log_accum,
             log_info_struct,
             is_leaf=_is_log_accum_leaf,
         )
-        return new_state, final_diag.loss_sum / total_steps, log_infos, diagnostics
+        return new_state, final_diag.loss_sum / loss_denom, log_infos, diagnostics
 
     if n_devices > 1:
         mapped_train = jax.pmap(train, in_axes=(0, 0, None), axis_name="devices")
@@ -386,7 +651,7 @@ def distance_train_builder(
                 jax.tree_util.tree_map(lambda xs: xs[0], new_state),
                 jnp.mean(loss),
                 log_infos,
-                jax.tree_util.tree_map(lambda xs: xs[0], diagnostics),
+                diagnostics,
             )
 
         return pmap_train
