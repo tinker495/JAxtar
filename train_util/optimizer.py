@@ -18,9 +18,10 @@ OptimizerBuilder = Callable[
 
 _MIN_MUON_DIM = 4
 _MUON_EXCLUDED_SUBTREES = frozenset({"final_dense"})
-_MUON_PASSTHROUGH_KEYS = frozenset({"beta", "eps", "mu_dtype", "nesterov", "adaptive"})
+_MUON_PASSTHROUGH_KEYS = frozenset({"eps", "mu_dtype", "nesterov", "adaptive"})
 _MUON_EXTRA_KEYS = frozenset(
     {
+        "beta",
         "preconditioning",
         "ns_coeffs",
         "ns_steps",
@@ -442,19 +443,25 @@ def _build_muon(
         arg_name="ns_dtype",
         supported_dtypes=_MUON_NS_SUPPORTED_DTYPES,
     )
+    raw_beta = opts.pop("beta", 0.85)
+    if isinstance(raw_beta, bool) or not isinstance(raw_beta, (int, float)):
+        raise ValueError(f"muon 'beta' must be a float in [0, 1), got {raw_beta!r}.")
+    beta = float(raw_beta)
+    if not (math.isfinite(beta) and 0.0 <= beta < 1.0):
+        raise ValueError(f"muon 'beta' must be in [0, 1), got {beta!r}.")
     preconditioning = opts.pop("preconditioning", "aol")
     ns_coeffs = opts.pop("ns_coeffs", "standard")
     ns_steps = int(opts.pop("ns_steps", 4 if ns_coeffs == "standard" else 5))
     consistent_rms = opts.pop("consistent_rms", 0.2)
     adam_lr_ratio = float(opts.pop("adam_lr_ratio", 1.0))
     adam_b1 = float(opts.pop("adam_b1", 0.9))
-    adam_b2 = float(opts.pop("adam_b2", 0.999))
+    adam_b2 = float(opts.pop("adam_b2", 0.95))
     adam_eps_root = float(opts.pop("adam_eps_root", 0.0))
-    adam_weight_decay = float(opts.pop("adam_weight_decay", weight_decay))
+    adam_weight_decay = float(opts.pop("adam_weight_decay", 0.0))
 
     has_normuon_beta2 = "normuon_beta2" in opts
     has_normuon_eps = "normuon_eps" in opts
-    raw_normuon = opts.pop("normuon", False)
+    raw_normuon = opts.pop("normuon", True)
     if not isinstance(raw_normuon, bool):
         raise ValueError(f"muon 'normuon' must be a bool, got {raw_normuon!r}.")
     normuon = raw_normuon
@@ -521,6 +528,7 @@ def _build_muon(
                 learning_rate=learning_rate,
                 ns_coeffs=ns_coeffs,
                 ns_steps=ns_steps,
+                beta=beta,
                 mu_dtype=mu_dtype,
                 preconditioning=preconditioning,
                 weight_decay=weight_decay,
@@ -540,6 +548,7 @@ def _build_muon(
             learning_rate=1.0,
             ns_coeffs=ns_coeffs,
             ns_steps=ns_steps,
+            beta=beta,
             mu_dtype=mu_dtype,
             preconditioning=preconditioning,
             weight_decay=0.0,
