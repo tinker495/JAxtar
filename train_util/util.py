@@ -1,8 +1,23 @@
+from dataclasses import dataclass, field
+import math
 from typing import Any, Callable
 
 import chex
 import jax
 import jax.numpy as jnp
+
+# Domain salt separating backup-noise PRNG streams from inference keys without
+# changing split cadence when noisy-argmin backup is disabled.
+_BACKUP_NOISE_KEY_SALT = 0x5A17
+
+
+def derive_backup_noise_key(
+    base_key: chex.PRNGKey,
+    chunk_idx: jax.Array | int | None = None,
+) -> chex.PRNGKey:
+    """Derive a statistically independent PRNG key for noisy-argmin backup."""
+    root = jax.random.fold_in(base_key, _BACKUP_NOISE_KEY_SALT)
+    return root if chunk_idx is None else jax.random.fold_in(root, chunk_idx)
 
 
 def round_through_gradient(x: chex.Array) -> chex.Array:
@@ -130,3 +145,78 @@ def build_new_params_from_updates(
     if collection in variable_updates:
         new_params[collection] = variable_updates[collection]
     return new_params
+
+
+def noisy_argmin_backup(
+    selection_values: jax.Array,
+    eval_values: jax.Array,
+    *,
+    noise_std: jax.Array | float,
+    key: chex.PRNGKey,
+    axis: int,
+) -> jax.Array:
+    """Select argmin under 1-sample Gaussian perturbation and evaluate unperturbed values.
+
+    Non-finite entries in ``selection_values`` (invalid actions) stay ``+inf`` so noise
+    can never select an illegal action when any valid action exists.
+    """
+    valid_mask = jnp.isfinite(selection_values)
+    raw_std = jnp.asarray(noise_std, dtype=jnp.float32)
+    safe_std = jnp.where(jnp.isfinite(raw_std), jnp.maximum(raw_std, 0.0), 0.0)
+    noise = jax.random.normal(key, selection_values.shape, dtype=jnp.float32) * safe_std
+    perturbed = jnp.where(valid_mask, selection_values.astype(jnp.float32) + noise, jnp.inf)
+    best_actions = jnp.argmin(perturbed, axis=axis, keepdims=True)
+    return jnp.take_along_axis(eval_values, best_actions, axis=axis).squeeze(axis=axis)
+
+
+@dataclass
+class AdaptiveBackupNoiseTracker:
+    """Track an EMA of debiased per-network noise std and scale it for noisy-argmin backup.
+
+    Uses ``sigma_hat = sqrt(max((Var(y_noisy - pred) - E[(y_noisy - y_hard)^2]) / 2, 0))``.
+    Subtracting ``E[(y_noisy - y_hard)^2]`` removes 1-sample target-jump variance so a
+    converged zero-error network cannot sustain a non-zero feedback fixed point, centering
+    via variance removes drift bias, and dividing by 2 accounts for the two independent
+    state evaluations in ``y - pred``.
+    """
+
+    scale: float
+    ema_decay: float = 0.9
+    _ema_sigma: float | None = field(default=None, init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.scale) or self.scale < 0.0:
+            raise ValueError(f"scale must be finite and non-negative, got {self.scale!r}")
+        if not math.isfinite(self.ema_decay) or not (0.0 <= self.ema_decay < 1.0):
+            raise ValueError(f"ema_decay must be finite and in [0.0, 1.0), got {self.ema_decay!r}")
+
+    @property
+    def enabled(self) -> bool:
+        return self.scale > 0.0
+
+    @property
+    def estimated_sigma(self) -> float:
+        return 0.0 if self._ema_sigma is None else self._ema_sigma
+
+    def current_std(self) -> float:
+        if not self.enabled or self._ema_sigma is None:
+            return 0.0
+        return self.scale * self._ema_sigma
+
+    def update(self, td_error_var: float, backup_shift_ms: float = 0.0) -> None:
+        if not self.enabled:
+            return
+        # Ignore transient non-finite/negative batch diagnostics so a single unstable step
+        # cannot poison the running noise estimate.
+        if (
+            not math.isfinite(td_error_var)
+            or td_error_var < 0.0
+            or not math.isfinite(backup_shift_ms)
+            or backup_shift_ms < 0.0
+        ):
+            return
+        sigma_hat = math.sqrt(max((float(td_error_var) - float(backup_shift_ms)) * 0.5, 0.0))
+        if self._ema_sigma is None:
+            self._ema_sigma = sigma_hat
+        else:
+            self._ema_sigma = self.ema_decay * self._ema_sigma + (1.0 - self.ema_decay) * sigma_hat

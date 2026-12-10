@@ -207,6 +207,16 @@ class DistTrainOptions(BaseModel):
             "(min(td_target, diffusion + slack)). Default 0.2."
         ),
     )
+    noisy_argmin_scale: float = Field(
+        0.0,
+        ge=0.0,
+        allow_inf_nan=False,
+        description=(
+            "Adaptive Gaussian noise multiplier for 1-sample perturbed-argmin Bellman backup "
+            "(sigma_z = scale * EMA(debiased sigma_net); noise perturbs argmin selection only, "
+            "not the backed-up value). 0.0 disables."
+        ),
+    )
     debug: bool = False
     multi_device: bool = True
     learning_rate: float = 1e-3

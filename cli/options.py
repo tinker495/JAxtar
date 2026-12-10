@@ -400,6 +400,16 @@ class TrainArgs:
             )
         ),
     ] = None
+    noisy_argmin_scale: Annotated[
+        HumanFloat | None,
+        tyro.conf.DisallowNone,
+        tyro.conf.arg(
+            help=(
+                "Adaptive Gaussian noise multiplier for 1-sample noisy-argmin TD backup "
+                "(sigma_z = scale * EMA(debiased sigma_net)); 0.0 disables."
+            )
+        ),
+    ] = None
     temperature: Annotated[
         HumanFloat | None,
         tyro.conf.DisallowNone,
