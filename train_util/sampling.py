@@ -128,46 +128,51 @@ def compute_diffusion_targets(
     """Compute diffusion targets using Bellman propagation along trajectories.
 
     This unifies the logic for state-based (heuristic) and state-action-based (Q) diffusion.
+    When ``inverse_state_indices`` is provided, ``inverse_indices`` must refine it (every
+    unique state-action group belongs to a single unique state group).
     """
     initial_values = jnp.asarray(initial_values)
-    is_solved = jnp.asarray(is_solved)
+    is_solved = jnp.asarray(is_solved, dtype=jnp.bool_)
+    parent_indices = jnp.asarray(parent_indices)
     action_costs = jnp.asarray(action_costs)
     raw_move_costs = jnp.asarray(raw_move_costs)
+    inverse_indices = jnp.asarray(inverse_indices)
     dataset_size = initial_values.shape[0]
 
-    # Ensure values are at least 2D [N, D] for consistent handling
+    # Ensure values are at least 2D [N, D] for consistent handling.
     is_1d = initial_values.ndim == 1
     if is_1d:
         initial_values = initial_values[:, jnp.newaxis]
         action_costs = action_costs[:, jnp.newaxis]
 
-    # Always ensure is_solved matches initial_values dimensions for broadcasting
     if is_solved.ndim == 1:
         is_solved = is_solved[:, jnp.newaxis]
 
-    # 1. Edge cost alignment logic
+    # Edge cost alignment logic.
     idx = jnp.arange(dataset_size, dtype=parent_indices.dtype)
     valid_parent = (parent_indices >= 0) & (parent_indices < dataset_size)
-    safe_parent_indices = jnp.where(valid_parent, parent_indices, dataset_size)
+    valid_parent_2d = valid_parent[:, jnp.newaxis]
+    safe_parent_row = jnp.where(valid_parent, parent_indices, 0)
 
-    parent_is_behind = (safe_parent_indices < idx) & valid_parent
-    behind_ratio = jnp.sum(parent_is_behind).astype(jnp.float32) / jnp.maximum(
-        jnp.sum(valid_parent).astype(jnp.float32), 1.0
+    behind_ratio = jnp.sum((safe_parent_row < idx) & valid_parent).astype(
+        jnp.float32
+    ) / jnp.maximum(jnp.sum(valid_parent).astype(jnp.float32), 1.0)
+
+    parent_move_costs = jnp.where(
+        valid_parent,
+        raw_move_costs[safe_parent_row],
+        jnp.asarray(0.0, dtype=raw_move_costs.dtype),
     )
-    default_use_parent_indexed_costs = behind_ratio > 0.5
-
-    padded_action_costs = jnp.pad(action_costs, ((0, 1), (0, 0)), constant_values=0.0)
-    padded_move_costs = jnp.pad(raw_move_costs, (0, 1), constant_values=0.0)
-
-    parent_move_costs = padded_move_costs[safe_parent_indices]
     if parent_move_costs.ndim == 1:
         parent_move_costs = parent_move_costs[:, jnp.newaxis]
 
-    parent_aligned_costs = padded_action_costs[safe_parent_indices]
-    child_aligned_costs = action_costs
+    parent_aligned_costs = jnp.where(
+        valid_parent_2d,
+        action_costs[safe_parent_row],
+        jnp.asarray(0.0, dtype=action_costs.dtype),
+    )
 
-    # Error checks for cost alignment
-    err_child = jnp.abs(raw_move_costs[:, jnp.newaxis] - (parent_move_costs + child_aligned_costs))
+    err_child = jnp.abs(raw_move_costs[:, jnp.newaxis] - (parent_move_costs + action_costs))
     err_parent = jnp.abs(
         raw_move_costs[:, jnp.newaxis] - (parent_move_costs + parent_aligned_costs)
     )
@@ -176,64 +181,87 @@ def compute_diffusion_targets(
     denom = jnp.maximum(jnp.sum(valid_parent_f), 1.0)
     mean_err_child = jnp.sum(err_child * valid_parent_f) / denom
     mean_err_parent = jnp.sum(err_parent * valid_parent_f) / denom
-    min_mean_err = jnp.minimum(mean_err_child, mean_err_parent)
 
-    use_error_based = min_mean_err < 1e-3
     use_parent_indexed_costs = jax.lax.select(
-        use_error_based,
+        jnp.minimum(mean_err_child, mean_err_parent) < 1e-3,
         mean_err_parent < mean_err_child,
-        default_use_parent_indexed_costs,
+        behind_ratio > 0.5,
     )
 
     edge_costs = jax.lax.cond(
         use_parent_indexed_costs,
-        lambda: padded_action_costs[safe_parent_indices],
+        lambda: parent_aligned_costs,
         lambda: action_costs,
     )
 
-    def _collapse(vals, inv_idx, n_unique):
-        return jnp.full((n_unique, vals.shape[1]), jnp.inf, dtype=vals.dtype).at[inv_idx].min(vals)
+    dtype = initial_values.dtype
+    value_dim = initial_values.shape[1]
+    inf_val = jnp.asarray(jnp.inf, dtype=dtype)
+    zero_val = jnp.asarray(0.0, dtype=dtype)
+    edge_costs = edge_costs.astype(dtype)
 
-    def body_fun(_, v):
-        # v is padded [N+1, D]
-        unique_v = _collapse(v[:dataset_size], inverse_indices, num_unique)
-        current_v = unique_v[inverse_indices]
+    unique_v0 = (
+        jnp.full((num_unique, value_dim), inf_val, dtype=dtype)
+        .at[inverse_indices]
+        .min(initial_values)
+    )
+    # Goal anchoring stays inside the loop so k_max == 0 returns the unanchored
+    # initial collapse and iteration 0 propagates from initial_values before anchoring.
+    unique_is_solved = (
+        jnp.zeros((num_unique, is_solved.shape[1]), dtype=jnp.bool_)
+        .at[inverse_indices]
+        .max(is_solved)
+    )
 
-        if inverse_state_indices is not None and num_unique_states is not None:
-            # Q-learning: propagate V(s') = min over all rows at the parent's state.
-            # The trajectory parent's own row is a member of that state group, so its
-            # value is always >= the group min; no separate parent-row lookup needed.
-            state_min_v = _collapse(current_v, inverse_state_indices, num_unique_states)
-            padded_state_min_v = jnp.pad(state_min_v, ((0, 1), (0, 0)), constant_values=jnp.inf)
+    if inverse_state_indices is not None and num_unique_states is not None:
+        state_idx_arr = jnp.asarray(inverse_state_indices)
+        state_idx_dtype = jnp.int32 if state_idx_arr.dtype.itemsize < 4 else state_idx_arr.dtype
+        state_idx_arr = state_idx_arr.astype(state_idx_dtype)
+        parent_state_group = state_idx_arr[safe_parent_row]
+        # Each active (solve_config, state, action) group maps to one (solve_config, state)
+        # group; inactive group slots keep the out-of-bounds sentinel and drop on scatter.
+        sa_to_state = (
+            jnp.full((num_unique,), num_unique_states, dtype=state_idx_dtype)
+            .at[inverse_indices]
+            .set(state_idx_arr)
+        )
 
-            inverse_state_indices_padded = jnp.pad(
-                inverse_state_indices, (0, 1), constant_values=num_unique_states
+        def get_parent_values(unique_v: jax.Array) -> jax.Array:
+            # Propagate V(s') = min_a Q(s', a) directly from unique (s, a) groups without
+            # gathering full N-row values first.
+            state_min_v = (
+                jnp.full((num_unique_states, value_dim), inf_val, dtype=dtype)
+                .at[sa_to_state]
+                .min(unique_v, mode="drop")
             )
-            parent_state_group = inverse_state_indices_padded[safe_parent_indices]
-            v_parents = padded_state_min_v[parent_state_group]
-        else:
-            # Heuristic: simple propagation
-            collapsed_padded_v = jnp.pad(current_v, ((0, 1), (0, 0)), constant_values=jnp.inf)
-            v_parents = collapsed_padded_v[safe_parent_indices]
+            return jnp.where(valid_parent_2d, state_min_v[parent_state_group], inf_val)
+    else:
+        parent_unique_idx = inverse_indices[safe_parent_row]
 
-        new_v = edge_costs + v_parents
-        improved_v = jnp.minimum(current_v, new_v)
+        def get_parent_values(unique_v: jax.Array) -> jax.Array:
+            return jnp.where(valid_parent_2d, unique_v[parent_unique_idx], inf_val)
 
-        # [Goal State Anchoring]
-        improved_v = jnp.where(is_solved, 0.0, improved_v)
+    def cond_fun(carry: tuple[jax.Array, jax.Array, jax.Array]) -> jax.Array:
+        iter_idx, _, changed = carry
+        return (iter_idx < k_max) & changed
 
-        # [Utilizing State Identity]
-        # Consolidate improvements across identical states immediately
-        unique_improved = _collapse(improved_v, inverse_indices, num_unique)
-        improved_v = unique_improved[inverse_indices]
+    def body_fun(
+        carry: tuple[jax.Array, jax.Array, jax.Array],
+    ) -> tuple[jax.Array, jax.Array, jax.Array]:
+        iter_idx, unique_v, _ = carry
+        new_v = edge_costs + get_parent_values(unique_v)
+        next_unique_v = unique_v.at[inverse_indices].min(new_v)
+        next_unique_v = jnp.where(unique_is_solved, zero_val, next_unique_v)
+        changed = jnp.any(next_unique_v != unique_v)
+        return iter_idx + 1, next_unique_v, changed
 
-        return v.at[:dataset_size].set(improved_v)
+    _, final_unique_v, _ = jax.lax.while_loop(
+        cond_fun,
+        body_fun,
+        (jnp.int32(0), unique_v0, jnp.bool_(True)),
+    )
 
-    padded_v = jnp.pad(initial_values, ((0, 1), (0, 0)), constant_values=jnp.inf)
-    final_padded_v = jax.lax.fori_loop(0, k_max, body_fun, padded_v)
-
-    result = _collapse(final_padded_v[:dataset_size], inverse_indices, num_unique)[inverse_indices]
-
+    result = final_unique_v[inverse_indices]
     if is_1d:
         result = result.squeeze(1)
     return result
