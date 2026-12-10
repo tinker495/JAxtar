@@ -451,8 +451,9 @@ def _get_datasets_with_policy(
     )
 
     if dedup_train_states != "none":
-        # Policy-sampled actions differ from trajectory_actions, so deduplicate on
-        # the sampled (solve_config, state, action) tuples rather than reusing diffusion_q's mask.
+        # Policy-sampled actions differ from trajectory_actions, and same_action capping can
+        # produce distinct targets for identical (solve_config, state, action) rows;
+        # compact_unique_training_dataset deduplicates on exact (key, target) pairs.
         key_struct = SolveConfigsAndStatesAndActions(
             solveconfigs=solve_configs,
             states=states,

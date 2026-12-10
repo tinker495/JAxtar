@@ -44,14 +44,30 @@ class DistanceModel(ABC, nn.Module):
         return self.head.shape_logits(raw, self.action_size, self.make_logit_scale())
 
     @abstractmethod
-    def get_logits(self, x, training=False) -> jax.Array:
+    def get_logits(self, x, training=False, mask=None) -> jax.Array:
         pass
 
-    def __call__(self, x, training=False) -> jax.Array:
-        return self.head.decode(self.get_logits(x, training))
+    def __call__(self, x, training=False, mask=None) -> jax.Array:
+        logits = (
+            self.get_logits(x, training)
+            if mask is None
+            else self.get_logits(x, training, mask=mask)
+        )
+        return self.head.decode(logits)
 
     def train_loss(
-        self, x, target, actions=None, loss_type: LossName = "mse", loss_args=None, **kwargs
+        self,
+        x,
+        target,
+        actions=None,
+        loss_type: LossName = "mse",
+        loss_args=None,
+        sample_mask=None,
+        **kwargs,
     ):
-        logits = self.get_logits(x, training=True)
+        logits = (
+            self.get_logits(x, training=True)
+            if sample_mask is None
+            else self.get_logits(x, training=True, mask=sample_mask)
+        )
         return self.head.train_loss(logits, target, actions, loss_type, loss_args)

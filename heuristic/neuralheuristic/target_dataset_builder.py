@@ -313,6 +313,7 @@ def _get_datasets(
     # Cap bootstrap targets with deduplicated trajectory (diffusion) distances plus
     # optional noise slack to suppress overestimation without one-sided truncation bias.
     want_unique = dedup_train_states != "none"
+    reuse_state_unique = want_unique and heuristic_model.supports_row_independent_inference
     diffusion_heuristic, key_struct, precomputed_unique = _compute_diffusion_distance(
         solve_configs,
         states,
@@ -323,12 +324,13 @@ def _get_datasets(
         SolveConfigsAndStates,
         k_max,
         precomputed_unique=td_unique,
-        return_unique=want_unique,
+        return_unique=reuse_state_unique,
     )
     target_heuristic = jnp.minimum(target_heuristic, diffusion_heuristic + diffusion_cap_slack)
 
     if want_unique:
-        assert key_struct is not None
+        if key_struct is None:
+            key_struct = SolveConfigsAndStates(solveconfigs=solve_configs, states=states)
         return compact_unique_training_dataset(
             solve_configs=solve_configs,
             states=states,
@@ -336,7 +338,7 @@ def _get_datasets(
             actions=None,
             key_struct=key_struct,
             mode=dedup_train_states,
-            precomputed_unique=precomputed_unique,
+            precomputed_unique=precomputed_unique if reuse_state_unique else None,
         )
 
     return {

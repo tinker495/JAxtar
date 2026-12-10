@@ -60,7 +60,9 @@ class BatchReNorm(nn.Module):
     use_fast_variance: bool = True
 
     @nn.compact
-    def __call__(self, x, use_running_average: Optional[bool] = None):
+    def __call__(
+        self, x, use_running_average: Optional[bool] = None, *, mask: Optional[Array] = None
+    ):
         use_running_average = nn.merge_param(
             "use_running_average", self.use_running_average, use_running_average
         )
@@ -90,6 +92,7 @@ class BatchReNorm(nn.Module):
                 axis_name=self.axis_name if not self.is_initializing() else None,
                 axis_index_groups=self.axis_index_groups,
                 use_fast_variance=self.use_fast_variance,
+                mask=mask,
             )
             custom_mean = mean
             custom_var = var

@@ -211,11 +211,11 @@ class DistTrainOptions(BaseModel):
     dedup_train_states: DedupTrainStatesMode = Field(
         "none",
         description=(
-            "Compact duplicate states in each generated training dataset into unique rows "
-            "with multiplicity weights and skip padding minibatches: 'none' (default, "
-            "disabled), 'exact' (multiplicity weights matching full-dataset expected MSE "
-            "loss and gradient), 'sqrt' (sqrt-multiplicity weights), or 'uniform' (weight "
-            "1.0 per unique state)."
+            "Compact exact duplicate (input, target) rows in each generated training dataset "
+            "into unique rows with multiplicity weights and skip padding minibatches: 'none' "
+            "(default, disabled), 'exact' (dataset-normalized multiplicity weights preserving "
+            "full-dataset weighted loss and gradient over each epoch), 'sqrt' "
+            "(sqrt-multiplicity weights), or 'uniform' (weight 1.0 per unique row)."
         ),
     )
     debug: bool = False

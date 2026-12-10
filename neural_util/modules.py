@@ -13,12 +13,15 @@ DEFAULT_NORM_FN = partial(nn.BatchNorm, param_dtype=PARAM_DTYPE)
 
 
 # Norm application helper to handle BatchNorm/BatchReNorm running stats.
-def apply_norm(norm_fn, x, training):
+def apply_norm(norm_fn, x, training, mask=None):
     if norm_fn is None:
         return x
     fn = norm_fn.func if isinstance(norm_fn, partial) else norm_fn
     if isinstance(fn, type) and issubclass(fn, (nn.BatchNorm, BatchReNorm)):
-        return norm_fn()(x, use_running_average=not training)
+        if mask is None:
+            return norm_fn()(x, use_running_average=not training)
+        norm_mask = jnp.asarray(mask, dtype=jnp.bool_).reshape((x.shape[0],) + (1,) * (x.ndim - 1))
+        return norm_fn()(x, use_running_average=not training, mask=norm_mask)
     return norm_fn()(x)
 
 
@@ -68,7 +71,7 @@ class Swiglu(nn.Module):
     dot_general_cls: Any = None
 
     @nn.compact
-    def __call__(self, x, training=False):
+    def __call__(self, x, training=False, mask=None):
         dtype = self.dtype
         param_dtype = self.param_dtype if self.param_dtype is not None else PARAM_DTYPE
         if self.node_size is None:
@@ -88,7 +91,7 @@ class Swiglu(nn.Module):
         )(x)
         x, gate = jnp.split(x, 2, axis=-1)
         if self.norm_fn is not None:
-            gate = apply_norm(self.norm_fn, gate, training)
+            gate = apply_norm(self.norm_fn, gate, training, mask=mask)
         return x * Trueswish()(gate)
 
 
@@ -145,14 +148,14 @@ class MLP(nn.Module):
     dot_general_cls: Any = None
 
     @nn.compact
-    def __call__(self, x, training=False):
+    def __call__(self, x, training=False, mask=None):
         x = nn.Dense(
             self.hidden_dim,
             dtype=DTYPE,
             param_dtype=self.param_dtype,
             dot_general_cls=self.dot_general_cls,
         )(x)
-        x = apply_norm(self.norm_fn, x, training)
+        x = apply_norm(self.norm_fn, x, training, mask=mask)
         x = self.activation(x)
         return x
 
@@ -166,8 +169,8 @@ class preactivation_MLP(nn.Module):
     dot_general_cls: Any = None
 
     @nn.compact
-    def __call__(self, x, training=False):
-        x = apply_norm(self.norm_fn, x, training)
+    def __call__(self, x, training=False, mask=None):
+        x = apply_norm(self.norm_fn, x, training, mask=mask)
         x = self.activation(x)
         x = nn.Dense(
             self.hidden_dim,
@@ -190,7 +193,7 @@ class ResBlock(nn.Module):
     dot_general_cls: Any = None
 
     @nn.compact
-    def __call__(self, x0, training=False):
+    def __call__(self, x0, training=False, mask=None):
         dtype = self.dtype
         param_dtype = self.param_dtype if self.param_dtype is not None else PARAM_DTYPE
         x0_cast = x0.astype(dtype)
@@ -204,21 +207,21 @@ class ResBlock(nn.Module):
                     dtype=dtype,
                     param_dtype=param_dtype,
                     dot_general_cls=self.dot_general_cls,
-                )(x, training)
+                )(x, training, mask=mask)
             else:
                 x = MLP(
                     self.node_size,
                     norm_fn=self.norm_fn,
                     activation=self.activation,
                     dot_general_cls=self.dot_general_cls,
-                )(x, training)
+                )(x, training, mask=mask)
         x = nn.Dense(
             out_dim,
             dtype=dtype,
             param_dtype=param_dtype,
             dot_general_cls=self.dot_general_cls,
         )(x)
-        x = apply_norm(self.norm_fn, x, training)
+        x = apply_norm(self.norm_fn, x, training, mask=mask)
         return self.activation(x + x0_cast)
 
 
@@ -235,13 +238,13 @@ class PreActivationResBlock(nn.Module):
     dot_general_cls: Any = None
 
     @nn.compact
-    def __call__(self, x0, training=False):
+    def __call__(self, x0, training=False, mask=None):
         dtype = self.dtype
         param_dtype = self.param_dtype if self.param_dtype is not None else PARAM_DTYPE
         x0_cast = x0.astype(dtype)
         out_dim = x0.shape[-1]
         # Pre-activation: Norm -> Activation -> Dense
-        x = apply_norm(self.norm_fn, x0_cast, training)
+        x = apply_norm(self.norm_fn, x0_cast, training, mask=mask)
         x = self.activation(x)
         for _ in range(self.hidden_N):
             if self.use_swiglu:
@@ -251,14 +254,14 @@ class PreActivationResBlock(nn.Module):
                     dtype=dtype,
                     param_dtype=param_dtype,
                     dot_general_cls=self.dot_general_cls,
-                )(x, training)
+                )(x, training, mask=mask)
             else:
                 x = MLP(
                     self.node_size,
                     norm_fn=self.norm_fn,
                     activation=self.activation,
                     dot_general_cls=self.dot_general_cls,
-                )(x, training)
+                )(x, training, mask=mask)
 
         if self.zero_init_last:
             x = nn.Dense(
@@ -292,7 +295,7 @@ class DeltaResBlock(nn.Module):
     param_dtype: DTypeLike | None = None
     dot_general_cls: Any = None
 
-    def _branch_mlp(self, x, out_dim, training):
+    def _branch_mlp(self, x, out_dim, training, mask=None):
         dtype = self.dtype
         param_dtype = self.param_dtype if self.param_dtype is not None else PARAM_DTYPE
         for _ in range(self.hidden_N):
@@ -303,14 +306,14 @@ class DeltaResBlock(nn.Module):
                     dtype=dtype,
                     param_dtype=param_dtype,
                     dot_general_cls=self.dot_general_cls,
-                )(x, training)
+                )(x, training, mask=mask)
             else:
                 x = MLP(
                     self.node_size,
                     norm_fn=self.norm_fn,
                     activation=self.activation,
                     dot_general_cls=self.dot_general_cls,
-                )(x, training)
+                )(x, training, mask=mask)
         x = nn.Dense(
             out_dim,
             dtype=dtype,
@@ -320,7 +323,7 @@ class DeltaResBlock(nn.Module):
         return x
 
     @nn.compact
-    def __call__(self, x0, training=False):
+    def __call__(self, x0, training=False, mask=None):
         dtype = self.dtype
         x = x0.astype(dtype)
         if x.ndim == 2:
@@ -334,10 +337,12 @@ class DeltaResBlock(nn.Module):
         else:
             raise ValueError(f"DeltaResBlock expects 2D or 3D input, got shape {x.shape}")
 
-        k = self._branch_mlp(pool_d, x.shape[-2] if x.ndim == 3 else x.shape[-1], training)
+        k = self._branch_mlp(
+            pool_d, x.shape[-2] if x.ndim == 3 else x.shape[-1], training, mask=mask
+        )
         k = k / (jnp.linalg.norm(k, axis=-1, keepdims=True) + self.eps_k)
 
-        v = self._branch_mlp(pool_v, dv, training)
+        v = self._branch_mlp(pool_v, dv, training, mask=mask)
 
         param_dtype = self.param_dtype if self.param_dtype is not None else PARAM_DTYPE
         beta_hidden = nn.Dense(
@@ -382,7 +387,7 @@ class KeelResBlock(nn.Module):
     total_layers: int = 1
 
     @nn.compact
-    def __call__(self, x0, training=False):
+    def __call__(self, x0, training=False, mask=None):
         dtype = self.dtype
         param_dtype = self.param_dtype if self.param_dtype is not None else PARAM_DTYPE
         x0_cast = x0.astype(dtype)
@@ -399,14 +404,14 @@ class KeelResBlock(nn.Module):
                         dtype=dtype,
                         param_dtype=param_dtype,
                         dot_general_cls=self.dot_general_cls,
-                    )(x, training)
+                    )(x, training, mask=mask)
                 else:
                     x = MLP(
                         self.node_size,
                         norm_fn=self.norm_fn,
                         activation=self.activation,
                         dot_general_cls=self.dot_general_cls,
-                    )(x, training)
+                    )(x, training, mask=mask)
 
             x = nn.Dense(
                 out_dim,
@@ -420,7 +425,7 @@ class KeelResBlock(nn.Module):
         # x_{l+1} = LN_out(alpha * x_l + F(LN_in(x_l)))
 
         # 1. LN_in
-        x_norm = apply_norm(self.norm_fn, x0_cast, training)
+        x_norm = apply_norm(self.norm_fn, x0_cast, training, mask=mask)
 
         # 2. F(LN_in(x))
         fx = branch_fn(x_norm)
@@ -430,7 +435,7 @@ class KeelResBlock(nn.Module):
         x_combined = alpha * x0_cast + fx
 
         # 4. LN_out
-        return apply_norm(self.norm_fn, x_combined, training)
+        return apply_norm(self.norm_fn, x_combined, training, mask=mask)
 
 
 # ResBlock type registry for config-driven selection
@@ -488,7 +493,7 @@ class ConvResBlock(nn.Module):
     param_dtype: DTypeLike = PARAM_DTYPE
 
     @nn.compact
-    def __call__(self, x0, training=False):
+    def __call__(self, x0, training=False, mask=None):
         x = x0
         for _ in range(self.hidden_N):
             x = nn.Conv(
@@ -499,7 +504,7 @@ class ConvResBlock(nn.Module):
                 dtype=DTYPE,
                 param_dtype=self.param_dtype,
             )(x)
-            x = apply_norm(self.norm_fn, x, training)
+            x = apply_norm(self.norm_fn, x, training, mask=mask)
             x = self.activation(x)
         x = nn.Conv(
             self.filters,
@@ -509,5 +514,5 @@ class ConvResBlock(nn.Module):
             dtype=DTYPE,
             param_dtype=self.param_dtype,
         )(x)
-        x = apply_norm(self.norm_fn, x, training)
+        x = apply_norm(self.norm_fn, x, training, mask=mask)
         return self.activation(x + x0)

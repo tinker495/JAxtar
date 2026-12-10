@@ -33,6 +33,14 @@ def take_rows(array: Xtructurable | chex.Array, indices: chex.Array) -> Any:
     return jnp.take(array, indices, axis=0)
 
 
+def _encode_target_bits(targets: chex.Array) -> jax.Array:
+    """Encode per-row targets as canonical uint32 words for exact target-preserving dedup."""
+    targets_f32 = jnp.asarray(targets, dtype=jnp.float32).reshape((targets.shape[0], -1))
+    # Canonicalize -0.0 to +0.0 so numerically equal zeros share one bit pattern.
+    targets_f32 = jnp.where(targets_f32 == jnp.float32(0.0), jnp.float32(0.0), targets_f32)
+    return jax.lax.bitcast_convert_type(targets_f32, jnp.uint32)
+
+
 def compact_unique_training_dataset(
     solve_configs: Xtructurable | chex.Array,
     states: Xtructurable | chex.Array,
@@ -42,10 +50,13 @@ def compact_unique_training_dataset(
     mode: DedupTrainStatesMode,
     precomputed_unique: tuple[chex.Array, chex.Array, chex.Array] | None = None,
 ) -> dict[str, Any]:
-    """Compact duplicate rows into a unique prefix with multiplicity weights.
+    """Compact exact duplicate ``(key_struct, target)`` rows into a unique prefix.
 
-    Valid unique rows occupy ``[:num_active]``; trailing slots wrap over active rows
-    so BatchNorm never sees invalid states, while their ``sample_weight`` is ``0.0``.
+    Rows are merged only when both ``key_struct`` and their canonicalized target bits
+    match exactly, preserving exact loss values and gradients across linear and nonlinear
+    losses (Huber, log-cosh, asymmetric, HLGHead). Valid unique rows occupy
+    ``[:num_active]``; trailing slots wrap over active rows while their ``sample_weight``
+    is ``0.0``.
     """
     validated_mode = validate_dedup_train_states_mode(mode)
     if validated_mode == "none":
@@ -65,15 +76,24 @@ def compact_unique_training_dataset(
             empty_dataset["action"] = actions
         return empty_dataset
 
+    keys_flat = key_struct.uint32ed.reshape((n_rows, -1))
+    target_bits = _encode_target_bits(targets)
+    full_keys = jnp.concatenate([keys_flat, target_bits], axis=1)
+
     if precomputed_unique is None:
-        u_mask, u_idx, inv_idx = xnp.unique_mask(key_struct, return_index=True, return_inverse=True)
+        u_mask, u_idx, inv_idx = xnp.unique_mask(
+            full_keys,
+            key_fn=lambda row: row,
+            batch_len=n_rows,
+            return_index=True,
+            return_inverse=True,
+        )
     else:
         u_mask, u_idx, inv_idx = precomputed_unique
 
     u_idx = jnp.asarray(u_idx, dtype=jnp.int32)
     inv_idx = jnp.asarray(inv_idx, dtype=jnp.int32)
     n_unique = jnp.sum(u_mask, dtype=jnp.int32)
-    keys_flat = key_struct.uint32ed.reshape((n_rows, -1))
     iota = jnp.arange(n_rows, dtype=jnp.int32)
     safe_inv = jnp.clip(inv_idx, 0, n_rows - 1)
     representatives = u_idx[safe_inv]
@@ -81,7 +101,7 @@ def compact_unique_training_dataset(
     active_slots = iota < n_unique
 
     # Wide uint32 hashing in xnp.unique_mask has near-zero collision probability;
-    # verify exact uint32ed key equality and index bounds before merging rows.
+    # verify exact (key, target) bit equality and index bounds before merging rows.
     mapping_valid = (
         (n_unique >= 1)
         & (n_unique <= n_rows)
@@ -92,18 +112,13 @@ def compact_unique_training_dataset(
             & (representatives < n_rows)
         )
         & jnp.all(~active_slots | ((u_idx >= 0) & (u_idx < n_rows)))
-        & jnp.all(keys_flat == keys_flat[safe_rep])
+        & jnp.all(full_keys == full_keys[safe_rep])
     )
     n_unique = jnp.where(mapping_valid, n_unique, jnp.int32(n_rows))
     u_idx = jnp.where(mapping_valid, u_idx, iota)
     inv_idx = jnp.where(mapping_valid, inv_idx, iota)
 
-    targets_f32 = targets.astype(jnp.float32)
     counts = jnp.zeros((n_rows,), dtype=jnp.float32).at[inv_idx].add(jnp.float32(1.0))
-    counts_bc = counts.reshape((n_rows,) + (1,) * (targets_f32.ndim - 1))
-    mean_targets = jnp.zeros_like(targets_f32).at[inv_idx].add(targets_f32) / jnp.maximum(
-        counts_bc, jnp.float32(1.0)
-    )
 
     is_active = iota < n_unique
     wrapped_slot = iota % jnp.maximum(n_unique, jnp.int32(1))
@@ -121,7 +136,7 @@ def compact_unique_training_dataset(
     dataset: dict[str, Any] = {
         "solve_config": take_rows(solve_configs, gather_idx),
         "state": take_rows(states, gather_idx),
-        "distance": mean_targets[active_slot].astype(targets.dtype),
+        "distance": take_rows(targets, gather_idx),
         "sample_weight": sample_weight,
         "num_active": n_unique,
     }

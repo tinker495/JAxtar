@@ -90,20 +90,20 @@ class ResMLPModel(DistanceModel):
         )
         self.logit_scale = self.make_logit_scale()
 
-    def get_logits(self, x, training=False):
-        x = self.initial_mlp(x, training)
+    def get_logits(self, x, training=False, mask=None):
+        x = self.initial_mlp(x, training, mask=mask)
         if isinstance(self.second_mlp, nn.Dense):
             x = self.second_mlp(x)
         else:
-            x = self.second_mlp(x, training)
+            x = self.second_mlp(x, training, mask=mask)
 
         for resblock in self.resblocks:
-            x = resblock(x, training)
+            x = resblock(x, training, mask=mask)
         for resblock in self.tail_head_resblocks:
-            x = resblock(x, training)
+            x = resblock(x, training, mask=mask)
 
         if isinstance(self.final_dense, nn.Dense):
             x = self.final_dense(x.astype(HEAD_DTYPE))
         else:
-            x = self.final_dense(x, training)
+            x = self.final_dense(x, training, mask=mask)
         return self.head.shape_logits(x, self.action_size, self.logit_scale)
