@@ -41,6 +41,7 @@ Always inspect the merged worktree's `config/train_presets.py` and `neural_util/
 2. Within `neural_util/blueprints/<puzzle>/`, pick the **smallest representative parameter-size variant** (e.g., `rubikscube/resmlp-4m` instead of `rubikscube/resmlp`; for a new backbone PR that provides both a compact and full YAML, pick the compact `*-4m` YAML).
 
 ### Arm Density & Component Routing
+- **Pre-screened arm selection:** Keep lossless execution-only PRs already verified bit-identical (`Gate 0`) globally active on the shared baseline rather than duplicating redundant full-training runs; omit unscreened grid sweeps and focus each opt-in PR on its 1–2 highest-signal arms backed by short-horizon throughput and stability checks.
 - **Tracks:** always include `heuristic` when any bundled PR affects heuristic or shared training. Add a `qfunction` track only when at least one bundled PR introduces Q-specific behavior (e.g., Double Expected SARSA with `-ddn`, Q-action masking, or Q-only dataset logic).
 - **Per-track arms:**
   1. **Baseline (1 arm):** shared `-p`, `-pre`, `-bp`, `--logger wandb --logger-project <project> --run-name <baseline_name>` with zero experimental flags.
