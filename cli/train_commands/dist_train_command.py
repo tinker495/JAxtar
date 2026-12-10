@@ -108,16 +108,14 @@ def _distance_scalars(
         "Metrics/target/std": jnp.std(target),
         "Metrics/target/p95": jnp.percentile(target, 95),
     }
-    td_error = next(
-        (info.data for info in log_info_leaves if info.name == LOSS_DIFF_LOG_NAME), None
-    )
+    td_error = next((info for info in log_info_leaves if info.name == LOSS_DIFF_LOG_NAME), None)
     if td_error is not None:
-        scalars["Metrics/td_error/rms"] = jnp.sqrt(jnp.mean(jnp.square(td_error)))
-        scalars["Metrics/td_error/p95"] = jnp.percentile(jnp.abs(td_error), 95)
-    prediction = next((info.data for info in log_info_leaves if info.name == PRED_LOG_NAME), None)
+        scalars["Metrics/td_error/rms"] = td_error.rms
+        scalars["Metrics/td_error/p95"] = jnp.percentile(jnp.abs(td_error.data), 95)
+    prediction = next((info for info in log_info_leaves if info.name == PRED_LOG_NAME), None)
     if prediction is not None:
-        scalars["Metrics/pred/std"] = jnp.std(prediction)
-        scalars["Metrics/pred/p95"] = jnp.percentile(prediction, 95)
+        scalars["Metrics/pred/std"] = prediction.std
+        scalars["Metrics/pred/p95"] = jnp.percentile(prediction.data, 95)
     return scalars, tuple(info.mean for info in log_info_leaves if info.log_mean)
 
 
