@@ -1,12 +1,133 @@
 import math
 from functools import partial
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 import chex
 import jax
 import jax.numpy as jnp
 import xtructure.numpy as xnp
 from xtructure import Xtructurable
+
+DedupTrainStatesMode = Literal["none", "exact", "sqrt", "uniform"]
+VALID_DEDUP_TRAIN_STATES_MODES: tuple[str, ...] = ("none", "exact", "sqrt", "uniform")
+
+
+def validate_dedup_train_states_mode(mode: str) -> DedupTrainStatesMode:
+    if mode == "none":
+        return "none"
+    if mode == "exact":
+        return "exact"
+    if mode == "sqrt":
+        return "sqrt"
+    if mode == "uniform":
+        return "uniform"
+    raise ValueError(
+        f"Unknown dedup_train_states mode: {mode!r}. "
+        f"Expected one of {VALID_DEDUP_TRAIN_STATES_MODES}."
+    )
+
+
+def take_rows(array: Xtructurable | chex.Array, indices: chex.Array) -> Any:
+    if isinstance(array, Xtructurable):
+        return xnp.take(array, indices, axis=0)
+    return jnp.take(array, indices, axis=0)
+
+
+def compact_unique_training_dataset(
+    solve_configs: Xtructurable | chex.Array,
+    states: Xtructurable | chex.Array,
+    targets: chex.Array,
+    actions: chex.Array | None,
+    key_struct: Xtructurable,
+    mode: DedupTrainStatesMode,
+    precomputed_unique: tuple[chex.Array, chex.Array, chex.Array] | None = None,
+) -> dict[str, Any]:
+    """Compact duplicate rows into a unique prefix with multiplicity weights.
+
+    Valid unique rows occupy ``[:num_active]``; trailing slots wrap over active rows
+    so BatchNorm never sees invalid states, while their ``sample_weight`` is ``0.0``.
+    """
+    validated_mode = validate_dedup_train_states_mode(mode)
+    if validated_mode == "none":
+        raise ValueError("compact_unique_training_dataset requires mode != 'none'.")
+
+    targets = jnp.asarray(targets)
+    n_rows = targets.shape[0]
+    if n_rows == 0:
+        empty_dataset: dict[str, Any] = {
+            "solve_config": solve_configs,
+            "state": states,
+            "distance": targets,
+            "sample_weight": jnp.zeros((0,), dtype=jnp.float32),
+            "num_active": jnp.int32(0),
+        }
+        if actions is not None:
+            empty_dataset["action"] = actions
+        return empty_dataset
+
+    if precomputed_unique is None:
+        u_mask, u_idx, inv_idx = xnp.unique_mask(key_struct, return_index=True, return_inverse=True)
+    else:
+        u_mask, u_idx, inv_idx = precomputed_unique
+
+    u_idx = jnp.asarray(u_idx, dtype=jnp.int32)
+    inv_idx = jnp.asarray(inv_idx, dtype=jnp.int32)
+    n_unique = jnp.sum(u_mask, dtype=jnp.int32)
+    keys_flat = key_struct.uint32ed.reshape((n_rows, -1))
+    iota = jnp.arange(n_rows, dtype=jnp.int32)
+    safe_inv = jnp.clip(inv_idx, 0, n_rows - 1)
+    representatives = u_idx[safe_inv]
+    safe_rep = jnp.clip(representatives, 0, n_rows - 1)
+    active_slots = iota < n_unique
+
+    # Wide uint32 hashing in xnp.unique_mask has near-zero collision probability;
+    # verify exact uint32ed key equality and index bounds before merging rows.
+    mapping_valid = (
+        (n_unique >= 1)
+        & (n_unique <= n_rows)
+        & jnp.all(
+            (inv_idx >= 0)
+            & (inv_idx < n_unique)
+            & (representatives >= 0)
+            & (representatives < n_rows)
+        )
+        & jnp.all(~active_slots | ((u_idx >= 0) & (u_idx < n_rows)))
+        & jnp.all(keys_flat == keys_flat[safe_rep])
+    )
+    n_unique = jnp.where(mapping_valid, n_unique, jnp.int32(n_rows))
+    u_idx = jnp.where(mapping_valid, u_idx, iota)
+    inv_idx = jnp.where(mapping_valid, inv_idx, iota)
+
+    targets_f32 = targets.astype(jnp.float32)
+    counts = jnp.zeros((n_rows,), dtype=jnp.float32).at[inv_idx].add(jnp.float32(1.0))
+    counts_bc = counts.reshape((n_rows,) + (1,) * (targets_f32.ndim - 1))
+    mean_targets = jnp.zeros_like(targets_f32).at[inv_idx].add(targets_f32) / jnp.maximum(
+        counts_bc, jnp.float32(1.0)
+    )
+
+    is_active = iota < n_unique
+    wrapped_slot = iota % jnp.maximum(n_unique, jnp.int32(1))
+    active_slot = jnp.where(is_active, iota, wrapped_slot)
+    gather_idx = jnp.clip(u_idx[active_slot], 0, n_rows - 1)
+
+    if validated_mode == "exact":
+        active_weights = counts
+    elif validated_mode == "sqrt":
+        active_weights = jnp.sqrt(counts)
+    else:
+        active_weights = jnp.ones((n_rows,), dtype=jnp.float32)
+    sample_weight = jnp.where(is_active, active_weights, jnp.float32(0.0))
+
+    dataset: dict[str, Any] = {
+        "solve_config": take_rows(solve_configs, gather_idx),
+        "state": take_rows(states, gather_idx),
+        "distance": mean_targets[active_slot].astype(targets.dtype),
+        "sample_weight": sample_weight,
+        "num_active": n_unique,
+    }
+    if actions is not None:
+        dataset["action"] = take_rows(actions, gather_idx)
+    return dataset
 
 
 def minibatch_datasets(
@@ -31,15 +152,7 @@ def minibatch_datasets(
     )
 
     batch_indexs_replay = jnp.reshape(batch_indexs_replay, (batch_size, minibatch_size))
-
-    batched_train_datasets = []
-    for train_dataset in train_datasets:
-        if isinstance(train_dataset, Xtructurable):
-            batched_train_dataset = xnp.take(train_dataset, batch_indexs_replay, axis=0)
-        else:
-            batched_train_dataset = jnp.take(train_dataset, batch_indexs_replay, axis=0)
-        batched_train_datasets.append(batched_train_dataset)
-    return tuple(batched_train_datasets)
+    return tuple(take_rows(train_dataset, batch_indexs_replay) for train_dataset in train_datasets)
 
 
 def calculate_dataset_params(dataset_size: int, k_max: int, max_batch_size: int):

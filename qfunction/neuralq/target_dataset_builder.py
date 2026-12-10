@@ -11,9 +11,12 @@ from xtructure import FieldDescriptor, Xtructurable
 
 from neural_util.basemodel import DistanceModel
 from train_util.sampling import (
+    DedupTrainStatesMode,
+    compact_unique_training_dataset,
     compute_diffusion_targets,
     make_diffusion_step_selector,
     prepare_shuffled_path_sampling,
+    validate_dedup_train_states_mode,
     wrap_dataset_runner,
 )
 from train_util.trajectory_dataset_adapter import (
@@ -388,6 +391,7 @@ def _get_datasets_with_policy(
     temperature: float = 1.0 / 3.0,
     use_double_dqn: bool = False,
     diffusion_cap_slack: float = 0.2,
+    dedup_train_states: DedupTrainStatesMode = "none",
 ):
     solve_configs = shuffled_path["solve_configs"].reshape((-1,))
     states = shuffled_path["states"].reshape((-1,))
@@ -426,7 +430,7 @@ def _get_datasets_with_policy(
         inverse_state_indices = None
 
     trajectory_actions = shuffled_path["actions"].reshape((-1, 1))
-    diffusion_q = _compute_diffusion_q(
+    diffusion_q, _, _ = _compute_diffusion_q(
         solve_configs,
         states,
         is_solved,
@@ -445,6 +449,23 @@ def _get_datasets_with_policy(
     target_q = jnp.where(
         same_action, jnp.minimum(target_q, diffusion_q + diffusion_cap_slack), target_q
     )
+
+    if dedup_train_states != "none":
+        # Policy-sampled actions differ from trajectory_actions, so deduplicate on
+        # the sampled (solve_config, state, action) tuples rather than reusing diffusion_q's mask.
+        key_struct = SolveConfigsAndStatesAndActions(
+            solveconfigs=solve_configs,
+            states=states,
+            actions=actions.astype(jnp.int32),
+        )
+        return compact_unique_training_dataset(
+            solve_configs=solve_configs,
+            states=states,
+            targets=target_q,
+            actions=actions,
+            key_struct=key_struct,
+            mode=dedup_train_states,
+        )
 
     return {
         "solve_config": solve_configs,
@@ -466,6 +487,7 @@ def _compute_diffusion_q(
     SolveConfigsAndStates: type[Xtructurable],
     k_max: int,
     inverse_state_indices: chex.Array | None = None,
+    return_unique: bool = False,
 ):
     raw_move_costs = move_costs.reshape((-1,))
     num_rows = solve_configs.shape[0]
@@ -475,11 +497,20 @@ def _compute_diffusion_q(
         actions=trajectory_actions.astype(jnp.int32),
     )
 
-    _, inverse_indices = xnp.unique_mask(
-        val=solve_configs_and_states_and_actions,
-        return_index=False,
-        return_inverse=True,
-    )
+    precomputed_unique: tuple[chex.Array, chex.Array, chex.Array] | None = None
+    if return_unique:
+        u_mask, unique_state_action_idx, inverse_indices = xnp.unique_mask(
+            val=solve_configs_and_states_and_actions,
+            return_index=True,
+            return_inverse=True,
+        )
+        precomputed_unique = (u_mask, unique_state_action_idx, inverse_indices)
+    else:
+        _, inverse_indices = xnp.unique_mask(
+            val=solve_configs_and_states_and_actions,
+            return_index=False,
+            return_inverse=True,
+        )
 
     if inverse_state_indices is None:
         solve_configs_and_states = SolveConfigsAndStates(
@@ -492,7 +523,7 @@ def _compute_diffusion_q(
             return_inverse=True,
         )
 
-    return compute_diffusion_targets(
+    diffusion_values = compute_diffusion_targets(
         initial_values=raw_move_costs[:, jnp.newaxis],
         is_solved=is_solved,
         parent_indices=parent_indices,
@@ -504,6 +535,7 @@ def _compute_diffusion_q(
         inverse_state_indices=inverse_state_indices,
         num_unique_states=num_rows,
     )
+    return diffusion_values, solve_configs_and_states_and_actions, precomputed_unique
 
 
 def _get_datasets_with_diffusion_distance(
@@ -520,6 +552,7 @@ def _get_datasets_with_diffusion_distance(
     k_max: int,
     temperature: float = 1.0 / 3.0,
     use_double_dqn: bool = False,
+    dedup_train_states: DedupTrainStatesMode = "none",
 ):
     trajectory_actions = shuffled_path["actions"].reshape((-1, 1))
     solve_configs = shuffled_path["solve_configs"]
@@ -536,7 +569,8 @@ def _get_datasets_with_diffusion_distance(
         solve_configs_flat, states_flat, multi_solve_config=True
     ).reshape((-1,))
 
-    target_q = _compute_diffusion_q(
+    want_unique = dedup_train_states != "none"
+    target_q, key_struct, precomputed_unique = _compute_diffusion_q(
         solve_configs_flat,
         states_flat,
         is_solved,
@@ -547,7 +581,19 @@ def _get_datasets_with_diffusion_distance(
         SolveConfigsAndStatesAndActions,
         SolveConfigsAndStates,
         k_max,
+        return_unique=want_unique,
     )
+
+    if want_unique:
+        return compact_unique_training_dataset(
+            solve_configs=solve_configs_flat,
+            states=states_flat,
+            targets=target_q,
+            actions=trajectory_actions,
+            key_struct=key_struct,
+            mode=dedup_train_states,
+            precomputed_unique=precomputed_unique,
+        )
 
     return {
         "solve_config": solve_configs_flat,
@@ -573,6 +619,7 @@ def get_qfunction_dataset_builder(
     diffusion_warmup_steps: int = 0,
     non_backtracking_steps: int = 3,
     diffusion_cap_slack: float = 0.2,
+    dedup_train_states: DedupTrainStatesMode = "none",
 ):
     if label not in ("td", "diffusion", "warmup_td"):
         raise ValueError(f"Unknown training label: {label!r}")
@@ -582,6 +629,7 @@ def get_qfunction_dataset_builder(
         raise ValueError(
             f"diffusion_cap_slack must be finite and non-negative, got {diffusion_cap_slack!r}"
         )
+    validated_dedup_mode = validate_dedup_train_states_mode(dedup_train_states)
     (
         nn_minibatch_size,
         _,
@@ -624,6 +672,7 @@ def get_qfunction_dataset_builder(
         temperature=temperature,
         use_double_dqn=use_double_dqn,
         diffusion_cap_slack=float(diffusion_cap_slack),
+        dedup_train_states=validated_dedup_mode,
     )
     diffusion_get_datasets = partial(
         _get_datasets_with_diffusion_distance,
@@ -636,6 +685,7 @@ def get_qfunction_dataset_builder(
         k_max=k_max,
         temperature=temperature,
         use_double_dqn=use_double_dqn,
+        dedup_train_states=validated_dedup_mode,
     )
 
     return wrap_dataset_runner(

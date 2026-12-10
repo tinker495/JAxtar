@@ -11,9 +11,12 @@ from xtructure import FieldDescriptor, Xtructurable
 
 from neural_util.basemodel import DistanceModel
 from train_util.sampling import (
+    DedupTrainStatesMode,
+    compact_unique_training_dataset,
     compute_diffusion_targets,
     make_diffusion_step_selector,
     prepare_shuffled_path_sampling,
+    validate_dedup_train_states_mode,
     wrap_dataset_runner,
 )
 from train_util.trajectory_dataset_adapter import (
@@ -123,13 +126,13 @@ def _compute_row_independent_td_targets(
     solve_configs: Xtructurable,
     states: Xtructurable,
     key: chex.PRNGKey,
-) -> tuple[jax.Array, jax.Array, jax.Array]:
+) -> tuple[jax.Array, jax.Array, tuple[jax.Array, jax.Array, jax.Array]]:
     total = solve_configs.shape[0]
     is_solved = puzzle.batched_is_solved(solve_configs, states, multi_solve_config=True).reshape(
         (-1,)
     )
     pairs = SolveConfigsAndStates(solveconfigs=solve_configs, states=states)
-    unique_mask, _, inverse_indices, _ = _deduplicate_pairs(pairs)
+    unique_mask, unique_indices, inverse_indices, _ = _deduplicate_pairs(pairs)
 
     # Compact unsolved unique representatives in original trajectory order rather than
     # hash-sorted unique_indices order so adjacent trajectory states stay in the same
@@ -205,7 +208,7 @@ def _compute_row_independent_td_targets(
         condition, body, (jnp.int32(0), jnp.zeros((total,), dtype=target_dtype))
     )
     target_heuristic = jnp.where(is_solved, 0.0, unique_targets[inverse_indices])
-    return target_heuristic, is_solved, inverse_indices
+    return target_heuristic, is_solved, (unique_mask, unique_indices, inverse_indices)
 
 
 def _compute_scan_td_targets(
@@ -276,12 +279,13 @@ def _get_datasets(
     k_max: int,
     temperature: float = 1.0 / 3.0,
     diffusion_cap_slack: float = 0.2,
+    dedup_train_states: DedupTrainStatesMode = "none",
 ):
     solve_configs = shuffled_path["solve_configs"].reshape((-1,))
     states = shuffled_path["states"].reshape((-1,))
 
     if heuristic_model.supports_row_independent_inference:
-        target_heuristic, is_solved, inverse_indices = _compute_row_independent_td_targets(
+        target_heuristic, is_solved, td_unique = _compute_row_independent_td_targets(
             puzzle,
             preproc_fn,
             SolveConfigsAndStates,
@@ -304,11 +308,12 @@ def _get_datasets(
             states,
             key,
         )
-        inverse_indices = None
+        td_unique = None
 
     # Cap bootstrap targets with deduplicated trajectory (diffusion) distances plus
     # optional noise slack to suppress overestimation without one-sided truncation bias.
-    diffusion_heuristic = _compute_diffusion_distance(
+    want_unique = dedup_train_states != "none"
+    diffusion_heuristic, key_struct, precomputed_unique = _compute_diffusion_distance(
         solve_configs,
         states,
         is_solved,
@@ -317,9 +322,22 @@ def _get_datasets(
         shuffled_path["parent_indices"],
         SolveConfigsAndStates,
         k_max,
-        inverse_indices=inverse_indices,
+        precomputed_unique=td_unique,
+        return_unique=want_unique,
     )
     target_heuristic = jnp.minimum(target_heuristic, diffusion_heuristic + diffusion_cap_slack)
+
+    if want_unique:
+        assert key_struct is not None
+        return compact_unique_training_dataset(
+            solve_configs=solve_configs,
+            states=states,
+            targets=target_heuristic,
+            actions=None,
+            key_struct=key_struct,
+            mode=dedup_train_states,
+            precomputed_unique=precomputed_unique,
+        )
 
     return {
         "solve_config": solve_configs,
@@ -337,21 +355,37 @@ def _compute_diffusion_distance(
     parent_indices: chex.Array,
     SolveConfigsAndStates: type[Xtructurable],
     k_max: int,
-    inverse_indices: chex.Array | None = None,
+    precomputed_unique: tuple[chex.Array, chex.Array, chex.Array] | None = None,
+    return_unique: bool = False,
 ):
     raw_move_costs = move_costs.reshape((-1,))
     action_costs = action_costs.reshape((-1,))
     num_unique_states = solve_configs.shape[0]
+    solve_configs_and_states: Xtructurable | None = None
 
-    if inverse_indices is None:
+    if precomputed_unique is not None:
+        inverse_indices = precomputed_unique[2]
+        if return_unique:
+            solve_configs_and_states = SolveConfigsAndStates(
+                solveconfigs=solve_configs, states=states
+            )
+    else:
         solve_configs_and_states = SolveConfigsAndStates(solveconfigs=solve_configs, states=states)
-        _, inverse_indices = xnp.unique_mask(
-            val=solve_configs_and_states,
-            return_index=False,
-            return_inverse=True,
-        )
+        if return_unique:
+            u_mask, unique_state_idx, inverse_indices = xnp.unique_mask(
+                val=solve_configs_and_states,
+                return_index=True,
+                return_inverse=True,
+            )
+            precomputed_unique = (u_mask, unique_state_idx, inverse_indices)
+        else:
+            _, inverse_indices = xnp.unique_mask(
+                val=solve_configs_and_states,
+                return_index=False,
+                return_inverse=True,
+            )
 
-    return compute_diffusion_targets(
+    diffusion_values = compute_diffusion_targets(
         initial_values=raw_move_costs,
         is_solved=is_solved,
         parent_indices=parent_indices,
@@ -361,6 +395,7 @@ def _compute_diffusion_distance(
         inverse_indices=inverse_indices,
         num_unique=num_unique_states,
     )
+    return diffusion_values, solve_configs_and_states, precomputed_unique
 
 
 def _get_datasets_with_diffusion_distance(
@@ -375,6 +410,7 @@ def _get_datasets_with_diffusion_distance(
     key: chex.PRNGKey,
     k_max: int,
     temperature: float = 1.0 / 3.0,
+    dedup_train_states: DedupTrainStatesMode = "none",
 ):
 
     solve_configs = shuffled_path["solve_configs"]
@@ -391,7 +427,8 @@ def _get_datasets_with_diffusion_distance(
         (-1,)
     )
 
-    target_heuristic = _compute_diffusion_distance(
+    want_unique = dedup_train_states != "none"
+    target_heuristic, key_struct, precomputed_unique = _compute_diffusion_distance(
         solve_configs,
         states,
         is_solved,
@@ -400,7 +437,20 @@ def _get_datasets_with_diffusion_distance(
         parent_indices,
         SolveConfigsAndStates,
         k_max,
+        return_unique=want_unique,
     )
+
+    if want_unique:
+        assert key_struct is not None
+        return compact_unique_training_dataset(
+            solve_configs=solve_configs,
+            states=states,
+            targets=target_heuristic,
+            actions=None,
+            key_struct=key_struct,
+            mode=dedup_train_states,
+            precomputed_unique=precomputed_unique,
+        )
 
     return {
         "solve_config": solve_configs,
@@ -424,6 +474,7 @@ def get_heuristic_dataset_builder(
     diffusion_warmup_steps: int = 0,
     non_backtracking_steps: int = 3,
     diffusion_cap_slack: float = 0.2,
+    dedup_train_states: DedupTrainStatesMode = "none",
 ):
     if label not in ("td", "diffusion", "warmup_td"):
         raise ValueError(f"Unknown training label: {label!r}")
@@ -433,6 +484,7 @@ def get_heuristic_dataset_builder(
         raise ValueError(
             f"diffusion_cap_slack must be finite and non-negative, got {diffusion_cap_slack!r}"
         )
+    validated_dedup_mode = validate_dedup_train_states_mode(dedup_train_states)
     (
         nn_minibatch_size,
         _,
@@ -468,6 +520,7 @@ def get_heuristic_dataset_builder(
         k_max=k_max,
         temperature=temperature,
         diffusion_cap_slack=float(diffusion_cap_slack),
+        dedup_train_states=validated_dedup_mode,
     )
     diffusion_get_datasets = partial(
         _get_datasets_with_diffusion_distance,
@@ -478,6 +531,7 @@ def get_heuristic_dataset_builder(
         nn_minibatch_size,
         k_max=k_max,
         temperature=temperature,
+        dedup_train_states=validated_dedup_mode,
     )
 
     return wrap_dataset_runner(
