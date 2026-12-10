@@ -24,6 +24,7 @@ _MUON_EXTRA_KEYS = frozenset(
         "preconditioning",
         "ns_coeffs",
         "ns_steps",
+        "ns_dtype",
         "consistent_rms",
         "adam_lr_ratio",
         "adam_b1",
@@ -33,6 +34,39 @@ _MUON_EXTRA_KEYS = frozenset(
     }
 )
 _MUON_ALLOWED_KEYS = _MUON_PASSTHROUGH_KEYS | _MUON_EXTRA_KEYS
+_MUON_DTYPE_ALIASES: dict[str, Any] = {
+    "bfloat16": jnp.bfloat16,
+    "bf16": jnp.bfloat16,
+    "float16": jnp.float16,
+    "fp16": jnp.float16,
+    "float32": jnp.float32,
+    "fp32": jnp.float32,
+    "float64": jnp.float64,
+    "fp64": jnp.float64,
+}
+_MUON_MU_SUPPORTED_DTYPES = frozenset(
+    {
+        jnp.dtype(jnp.bfloat16),
+        jnp.dtype(jnp.float16),
+        jnp.dtype(jnp.float32),
+        jnp.dtype(jnp.float64),
+    }
+)
+# optax.contrib.muon's AOL/Schatten step-0 rescaling clamps at 1e-8 and squares X @ X^T,
+# which underflows/overflows float16; bfloat16 preserves float32's exponent range.
+_MUON_NS_SUPPORTED_DTYPES = frozenset(
+    {
+        jnp.dtype(jnp.bfloat16),
+        jnp.dtype(jnp.float32),
+        jnp.dtype(jnp.float64),
+    }
+)
+_MUON_SPECTRAL_SUPPORTED_DTYPES = frozenset(
+    {
+        jnp.dtype(jnp.float32),
+        jnp.dtype(jnp.float64),
+    }
+)
 _MAX_CONSECUTIVE_NONFINITE = 10
 
 
@@ -249,6 +283,63 @@ def _batch_same_shape_muon(
     return optax.GradientTransformation(init_fn, update_fn)
 
 
+def _canonicalize_muon_dtype(
+    raw_dtype: Any,
+    *,
+    arg_name: str,
+    supported_dtypes: frozenset[jnp.dtype],
+) -> jnp.dtype | None:
+    if raw_dtype is None:
+        return None
+    if isinstance(raw_dtype, jax.Array):
+        raise ValueError(
+            f"Unsupported muon {arg_name}: expected a dtype or string name, got jax.Array."
+        )
+    if isinstance(raw_dtype, str):
+        normalized = raw_dtype.strip().lower()
+        if normalized not in _MUON_DTYPE_ALIASES:
+            raise ValueError(
+                f"Unsupported muon {arg_name}: {raw_dtype!r}. "
+                f"Allowed string names: {sorted(_MUON_DTYPE_ALIASES)}."
+            )
+        canonical = jnp.dtype(jax.dtypes.canonicalize_dtype(_MUON_DTYPE_ALIASES[normalized]))
+    else:
+        try:
+            canonical = jnp.dtype(jax.dtypes.canonicalize_dtype(jnp.dtype(raw_dtype)))
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                f"Unsupported muon {arg_name}: {raw_dtype!r}. "
+                f"Expected one of {sorted(_MUON_DTYPE_ALIASES)} or a floating-point dtype."
+            ) from exc
+    if canonical not in supported_dtypes:
+        allowed_names = sorted(dt.name for dt in supported_dtypes)
+        raise ValueError(
+            f"Unsupported muon {arg_name}: {raw_dtype!r} (resolved to {canonical}). "
+            f"Supported dtypes for {arg_name}: {allowed_names}."
+        )
+    return canonical
+
+
+def _cast_muon_ns_dtype(
+    inner_tx: optax.GradientTransformation,
+    *,
+    ns_dtype: jnp.dtype,
+) -> optax.GradientTransformation:
+    """Cast updates to ``ns_dtype`` around ``optax.contrib.muon`` when ``mu_dtype == ns_dtype``."""
+
+    def update_fn(
+        updates: optax.Updates,
+        state: optax.OptState,
+        params: optax.Params | None = None,
+    ) -> tuple[optax.Updates, optax.OptState]:
+        cast_updates = jax.tree.map(lambda leaf: leaf.astype(ns_dtype), updates)
+        out, new_state = inner_tx.update(cast_updates, state, params)
+        restored = jax.tree.map(lambda leaf, orig: leaf.astype(orig.dtype), out, updates)
+        return restored, new_state
+
+    return optax.GradientTransformation(inner_tx.init, update_fn)
+
+
 def _build_muon(
     learning_rate: optax.ScalarOrSchedule,
     weight_decay: float,
@@ -263,6 +354,16 @@ def _build_muon(
         )
 
     opts = dict(extra)
+    mu_dtype = _canonicalize_muon_dtype(
+        opts.pop("mu_dtype", None),
+        arg_name="mu_dtype",
+        supported_dtypes=_MUON_MU_SUPPORTED_DTYPES,
+    )
+    ns_dtype = _canonicalize_muon_dtype(
+        opts.pop("ns_dtype", None),
+        arg_name="ns_dtype",
+        supported_dtypes=_MUON_NS_SUPPORTED_DTYPES,
+    )
     preconditioning = opts.pop("preconditioning", "aol")
     ns_coeffs = opts.pop("ns_coeffs", "standard")
     ns_steps = int(opts.pop("ns_steps", 4 if ns_coeffs == "standard" else 5))
@@ -277,6 +378,27 @@ def _build_muon(
         raise ValueError(
             f"muon 'dion' ns_coeffs preset requires ns_steps >= 5; got ns_steps={ns_steps}."
         )
+    if (
+        preconditioning == "spectral"
+        and ns_dtype is not None
+        and ns_dtype not in _MUON_SPECTRAL_SUPPORTED_DTYPES
+    ):
+        raise ValueError(
+            "Muon preconditioning='spectral' requires float32 or float64 ns_dtype "
+            f"(lax.linalg.svd does not support {ns_dtype})."
+        )
+    if ns_dtype is not None:
+        if mu_dtype is not None and mu_dtype != ns_dtype:
+            raise ValueError(
+                f"Muon ns_dtype ({ns_dtype}) must match mu_dtype ({mu_dtype}) when both are set; "
+                "optax.contrib.muon owns momentum and Newton-Schulz precision jointly."
+            )
+        if ns_dtype == jnp.dtype(jnp.bfloat16) and mu_dtype is None:
+            raise ValueError(
+                "Muon ns_dtype='bfloat16' requires mu_dtype='bfloat16' so optax.contrib.muon "
+                "keeps ownership of momentum and executes Newton-Schulz in bfloat16 without "
+                "promoting back to float32."
+            )
 
     adam_lr: optax.ScalarOrSchedule
     if adam_lr_ratio == 1.0:
@@ -293,10 +415,11 @@ def _build_muon(
         dim_nums: Any,
         branch_wd_mask: optax.MaskOrFn,
     ) -> optax.GradientTransformation:
-        return optax.contrib.muon(
+        inner_tx = optax.contrib.muon(
             learning_rate=learning_rate,
             ns_coeffs=ns_coeffs,
             ns_steps=ns_steps,
+            mu_dtype=mu_dtype,
             preconditioning=preconditioning,
             weight_decay=weight_decay,
             weight_decay_mask=branch_wd_mask,
@@ -304,6 +427,9 @@ def _build_muon(
             muon_weight_dimension_numbers=dim_nums,
             **opts,
         )
+        if ns_dtype is None:
+            return inner_tx
+        return _cast_muon_ns_dtype(inner_tx, ns_dtype=ns_dtype)
 
     # optax.contrib.scale_by_muon's adaptive=True sums dual norms across all axes of each leaf,
     # so bypass cross-layer stacking when adaptive scaling is enabled.
