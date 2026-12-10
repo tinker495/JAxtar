@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Any, Literal, NamedTuple
+from typing import Any, Literal
 
 import jax
 import jax.numpy as jnp
@@ -283,12 +283,6 @@ def _batch_same_shape_muon(
     return optax.GradientTransformation(init_fn, update_fn)
 
 
-class _MuonMomentumState(NamedTuple):
-    count: jax.Array
-    mu: optax.Updates
-    inner_state: optax.OptState
-
-
 def _canonicalize_muon_dtype(
     raw_dtype: Any,
     *,
@@ -346,55 +340,6 @@ def _cast_muon_ns_dtype(
     return optax.GradientTransformation(inner_tx.init, update_fn)
 
 
-def _decouple_muon_momentum_and_ns_dtype(
-    inner_tx: optax.GradientTransformation,
-    *,
-    beta: float,
-    nesterov: bool,
-    mu_dtype: jnp.dtype | None,
-    ns_dtype: jnp.dtype,
-) -> optax.GradientTransformation:
-    """Accumulate momentum in ``mu_dtype`` before delegating ``ns_dtype`` NS to ``optax``."""
-
-    def init_fn(params: optax.Params) -> _MuonMomentumState:
-        return _MuonMomentumState(
-            count=jnp.zeros((), dtype=jnp.int32),
-            mu=optax.tree.zeros_like(params, dtype=mu_dtype),
-            inner_state=inner_tx.init(params),
-        )
-
-    def update_fn(
-        updates: optax.Updates,
-        state: optax.OptState,
-        params: optax.Params | None = None,
-    ) -> tuple[optax.Updates, _MuonMomentumState]:
-        if not isinstance(state, _MuonMomentumState):
-            raise TypeError(
-                f"Expected _MuonMomentumState for decoupled Muon ns_dtype, got {type(state).__name__}"
-            )
-        mu = optax.tree.update_moment(updates, state.mu, beta, 1)
-        count_inc = optax.safe_increment(state.count)
-        if nesterov:
-            mu_hat = jax.tree.map(
-                lambda m, g: beta * m + (1.0 - beta) * g,
-                optax.tree.bias_correction(mu, beta, optax.safe_increment(count_inc)),
-                optax.tree.bias_correction(updates, beta, count_inc),
-            )
-        else:
-            mu_hat = optax.tree.bias_correction(mu, beta, count_inc)
-        cast_mu_hat = jax.tree.map(lambda leaf: leaf.astype(ns_dtype), mu_hat)
-        out, new_inner_state = inner_tx.update(cast_mu_hat, state.inner_state, params)
-        restored = jax.tree.map(lambda leaf, orig: leaf.astype(orig.dtype), out, updates)
-        mu = optax.tree.cast(mu, mu_dtype)
-        return restored, _MuonMomentumState(
-            count=count_inc,
-            mu=mu,
-            inner_state=new_inner_state,
-        )
-
-    return optax.GradientTransformation(init_fn, update_fn)
-
-
 def _build_muon(
     learning_rate: optax.ScalarOrSchedule,
     weight_decay: float,
@@ -409,8 +354,6 @@ def _build_muon(
         )
 
     opts = dict(extra)
-    beta = float(opts.pop("beta", 0.95))
-    nesterov = bool(opts.pop("nesterov", True))
     mu_dtype = _canonicalize_muon_dtype(
         opts.pop("mu_dtype", None),
         arg_name="mu_dtype",
@@ -444,6 +387,18 @@ def _build_muon(
             "Muon preconditioning='spectral' requires float32 or float64 ns_dtype "
             f"(lax.linalg.svd does not support {ns_dtype})."
         )
+    if ns_dtype is not None:
+        if mu_dtype is not None and mu_dtype != ns_dtype:
+            raise ValueError(
+                f"Muon ns_dtype ({ns_dtype}) must match mu_dtype ({mu_dtype}) when both are set; "
+                "optax.contrib.muon owns momentum and Newton-Schulz precision jointly."
+            )
+        if ns_dtype == jnp.dtype(jnp.bfloat16) and mu_dtype is None:
+            raise ValueError(
+                "Muon ns_dtype='bfloat16' requires mu_dtype='bfloat16' so optax.contrib.muon "
+                "keeps ownership of momentum and executes Newton-Schulz in bfloat16 without "
+                "promoting back to float32."
+            )
 
     adam_lr: optax.ScalarOrSchedule
     if adam_lr_ratio == 1.0:
@@ -460,14 +415,11 @@ def _build_muon(
         dim_nums: Any,
         branch_wd_mask: optax.MaskOrFn,
     ) -> optax.GradientTransformation:
-        decoupled = ns_dtype is not None and mu_dtype != ns_dtype
         inner_tx = optax.contrib.muon(
             learning_rate=learning_rate,
             ns_coeffs=ns_coeffs,
             ns_steps=ns_steps,
-            beta=0.0 if decoupled else beta,
-            mu_dtype=ns_dtype if ns_dtype is not None else mu_dtype,
-            nesterov=False if decoupled else nesterov,
+            mu_dtype=mu_dtype,
             preconditioning=preconditioning,
             weight_decay=weight_decay,
             weight_decay_mask=branch_wd_mask,
@@ -477,17 +429,7 @@ def _build_muon(
         )
         if ns_dtype is None:
             return inner_tx
-        if not decoupled:
-            return _cast_muon_ns_dtype(inner_tx, ns_dtype=ns_dtype)
-        # Keep momentum in mu_dtype (float32 by default) while delegating ns_dtype
-        # Newton-Schulz, shape scaling, and weight decay to public optax.contrib.muon.
-        return _decouple_muon_momentum_and_ns_dtype(
-            inner_tx,
-            beta=beta,
-            nesterov=nesterov,
-            mu_dtype=mu_dtype,
-            ns_dtype=ns_dtype,
-        )
+        return _cast_muon_ns_dtype(inner_tx, ns_dtype=ns_dtype)
 
     # optax.contrib.scale_by_muon's adaptive=True sums dual norms across all axes of each leaf,
     # so bypass cross-layer stacking when adaptive scaling is enabled.
