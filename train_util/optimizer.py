@@ -24,6 +24,7 @@ _MUON_ALLOWED_KEYS = frozenset(
         "beta",
         "eps",
         "mu_dtype",
+        "ns_dtype",
         "nesterov",
         "adaptive",
         "preconditioning",
@@ -35,6 +36,28 @@ _MUON_ALLOWED_KEYS = frozenset(
         "adam_b2",
         "adam_eps_root",
         "adam_weight_decay",
+    }
+)
+_MUON_DTYPE_ALIASES: dict[str, Any] = {
+    "bfloat16": jnp.bfloat16,
+    "bf16": jnp.bfloat16,
+    "float16": jnp.float16,
+    "fp16": jnp.float16,
+    "float32": jnp.float32,
+    "fp32": jnp.float32,
+}
+_MUON_SUPPORTED_DTYPES = frozenset(
+    {
+        jnp.dtype(jnp.bfloat16),
+        jnp.dtype(jnp.float16),
+        jnp.dtype(jnp.float32),
+        jnp.dtype(jnp.float64),
+    }
+)
+_MUON_SPECTRAL_SUPPORTED_DTYPES = frozenset(
+    {
+        jnp.dtype(jnp.float32),
+        jnp.dtype(jnp.float64),
     }
 )
 _MUON_PRECONDITIONINGS: dict[str, MuonPreconditioning] = {
@@ -154,27 +177,62 @@ def _compute_muon_reshape(
     return reshape_fn, inverse_fn
 
 
+def _canonicalize_muon_dtype(raw_dtype: Any, *, arg_name: str) -> jnp.dtype | None:
+    if raw_dtype is None:
+        return None
+    if isinstance(raw_dtype, str):
+        normalized = raw_dtype.strip().lower()
+        if normalized not in _MUON_DTYPE_ALIASES:
+            raise ValueError(
+                f"Unsupported muon {arg_name}: {raw_dtype!r}. "
+                f"Allowed string names: {sorted(_MUON_DTYPE_ALIASES)}."
+            )
+        return jax.dtypes.canonicalize_dtype(_MUON_DTYPE_ALIASES[normalized])
+    if isinstance(raw_dtype, jax.Array):
+        raise ValueError(
+            f"Unsupported muon {arg_name}: expected a dtype or string name, got jax.Array."
+        )
+    try:
+        canonical = jax.dtypes.canonicalize_dtype(jnp.dtype(raw_dtype))
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"Unsupported muon {arg_name}: {raw_dtype!r}. "
+            f"Expected one of {sorted(_MUON_DTYPE_ALIASES)} or a floating-point dtype."
+        ) from exc
+    if canonical not in _MUON_SUPPORTED_DTYPES:
+        raise ValueError(
+            f"Unsupported muon {arg_name}: {raw_dtype!r} (resolved to {canonical}). "
+            f"Expected one of {sorted(_MUON_DTYPE_ALIASES)} or a floating-point dtype."
+        )
+    return canonical
+
+
 def _batched_aol_first_ns_step(x: jax.Array, coeffs: jax.Array) -> jax.Array:
     a = x @ jnp.swapaxes(x, -2, -1).conj()
-    # Mirror optax.contrib.muon, which clamps AOL rescaling with a fixed 1e-8 floor.
-    rescaling = jnp.clip(jnp.abs(a).sum(axis=-1), min=_MUON_AOL_SCHATTEN_EPS)
+    # Accumulate step-0 rescaling in >=float32 so low-precision ns_dtype avoids
+    # underflowing optax.contrib.muon's fixed 1e-8 clamp floor or sum drift.
+    abs_a = jnp.abs(a)
+    accum_dtype = jnp.promote_types(abs_a.dtype, jnp.float32)
+    rescaling = jnp.clip(abs_a.sum(axis=-1, dtype=accum_dtype), min=_MUON_AOL_SCHATTEN_EPS)
     s = jnp.expand_dims(jax.lax.rsqrt(rescaling), -1)
-    x = x * s
-    a = a * s * jnp.swapaxes(s, -1, -2)
+    x = (x * s).astype(x.dtype)
+    a = (a * s * jnp.swapaxes(s, -1, -2)).astype(a.dtype)
     b = coeffs[1] * a + coeffs[2] * a @ a
     return coeffs[0] * x + b @ x
 
 
 def _batched_schatten_first_ns_step(x: jax.Array, coeffs: jax.Array) -> jax.Array:
     a = x @ jnp.swapaxes(x, -2, -1)
-    # Mirror optax.contrib.muon, which clamps Schatten-4 rescaling with a fixed 1e-8 floor.
+    # Accumulate step-0 norm and rsqrt in >=float32 so low-precision ns_dtype avoids
+    # underflowing optax.contrib.muon's fixed 1e-8 clamp floor or overflowing a**2/s**2.
+    accum_dtype = jnp.promote_types(a.dtype, jnp.float32)
     rescaling = jnp.clip(
-        jnp.linalg.norm(a, ord="fro", axis=(-2, -1), keepdims=True),
+        jnp.linalg.norm(a.astype(accum_dtype), ord="fro", axis=(-2, -1), keepdims=True),
         min=_MUON_AOL_SCHATTEN_EPS,
     )
     s = jax.lax.rsqrt(rescaling)
-    x = x * s
-    a = a * s**2
+    x = (x * s).astype(x.dtype)
+    a = (a * s**2).astype(a.dtype)
     b = coeffs[1] * a + coeffs[2] * a @ a
     return coeffs[0] * x + b @ x
 
@@ -191,13 +249,20 @@ def _orthogonalize_batched_via_newton_schulz(
     ns_steps: int,
     preconditioning: MuonPreconditioning,
     eps: jax.typing.ArrayLike,
+    ns_dtype: jnp.dtype | None = None,
 ) -> jax.Array:
+    orig_dtype = x.dtype
+    if ns_dtype is not None and x.dtype != ns_dtype:
+        x = x.astype(ns_dtype)
+
     transposed = x.shape[-2] > x.shape[-1]
     if transposed:
         x = jnp.swapaxes(x, -2, -1)
 
     if preconditioning == "frobenius":
-        x = x / (jnp.linalg.norm(x, ord="fro", axis=(-2, -1), keepdims=True) + eps)
+        accum_dtype = jnp.promote_types(x.dtype, jnp.float32)
+        norm = jnp.linalg.norm(x.astype(accum_dtype), ord="fro", axis=(-2, -1), keepdims=True)
+        x = (x / (norm + eps)).astype(x.dtype)
     elif preconditioning == "spectral":
         x = x / (jnp.linalg.norm(x, ord=2, axis=(-2, -1), keepdims=True) + eps)
 
@@ -216,6 +281,8 @@ def _orthogonalize_batched_via_newton_schulz(
 
     if transposed:
         x = jnp.swapaxes(x, -2, -1)
+    if x.dtype != orig_dtype:
+        x = x.astype(orig_dtype)
     return x
 
 
@@ -226,6 +293,7 @@ def _scale_by_batched_muon(
     eps: jax.typing.ArrayLike = 1e-8,
     mu_dtype: jax.typing.DTypeLike | None = None,
     *,
+    ns_dtype: jax.typing.DTypeLike | None = None,
     nesterov: bool = True,
     adaptive: bool = False,
     preconditioning: MuonPreconditioning = "frobenius",
@@ -235,7 +303,17 @@ def _scale_by_batched_muon(
         raise ValueError(f"Unknown preconditioning {preconditioning}")
     if ns_steps < 0:
         raise ValueError(f"ns_steps must be non-negative, got {ns_steps}")
-    canonical_mu_dtype = jax.dtypes.canonicalize_dtype(mu_dtype) if mu_dtype is not None else None
+    canonical_mu_dtype = _canonicalize_muon_dtype(mu_dtype, arg_name="mu_dtype")
+    canonical_ns_dtype = _canonicalize_muon_dtype(ns_dtype, arg_name="ns_dtype")
+    if (
+        preconditioning == "spectral"
+        and canonical_ns_dtype is not None
+        and canonical_ns_dtype not in _MUON_SPECTRAL_SUPPORTED_DTYPES
+    ):
+        raise ValueError(
+            "Muon preconditioning='spectral' requires float32 or float64 ns_dtype "
+            f"(lax.linalg.svd does not support {canonical_ns_dtype})."
+        )
 
     def init_fn(params: optax.Params) -> optax.contrib.MuonState:
         mu = optax.tree.zeros_like(params, dtype=canonical_mu_dtype)
@@ -308,13 +386,13 @@ def _scale_by_batched_muon(
             if len(group) == 1:
                 idx, reshaped, inverse_fn = group[0]
                 ortho = _orthogonalize_batched_via_newton_schulz(
-                    reshaped, ns_coeffs_arr, ns_steps, preconditioning, eps
+                    reshaped, ns_coeffs_arr, ns_steps, preconditioning, eps, canonical_ns_dtype
                 )
                 ortho_leaves[idx] = inverse_fn(ortho)
                 continue
             batched = jnp.concatenate([item[1] for item in group], axis=0)
             ortho_batched = _orthogonalize_batched_via_newton_schulz(
-                batched, ns_coeffs_arr, ns_steps, preconditioning, eps
+                batched, ns_coeffs_arr, ns_steps, preconditioning, eps, canonical_ns_dtype
             )
             offset = 0
             for idx, reshaped, inverse_fn in group:
@@ -376,6 +454,7 @@ def _build_muon(
     beta = opts.pop("beta", 0.95)
     eps = opts.pop("eps", 1e-8)
     mu_dtype = opts.pop("mu_dtype", None)
+    ns_dtype = opts.pop("ns_dtype", None)
     nesterov = bool(opts.pop("nesterov", True))
     adaptive = bool(opts.pop("adaptive", False))
     adam_lr_ratio = float(opts.pop("adam_lr_ratio", 1.0))
@@ -417,6 +496,7 @@ def _build_muon(
                     beta=beta,
                     eps=eps,
                     mu_dtype=mu_dtype,
+                    ns_dtype=ns_dtype,
                     nesterov=nesterov,
                     adaptive=adaptive,
                     preconditioning=preconditioning,
