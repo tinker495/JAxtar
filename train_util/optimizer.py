@@ -88,6 +88,167 @@ def _muon_dimension_numbers(params: PyTree) -> PyTree:
     return jax.tree_util.tree_map_with_path(_muon_leaf_dimension_numbers, params)
 
 
+@dataclass(frozen=True)
+class _MuonPackGroup:
+    name: str
+    indices: tuple[int, ...]
+    dim_nums: optax.contrib.MuonDimensionNumbers | None
+    weight_decay: bool
+
+
+def _shift_muon_axis(axis: int) -> int:
+    return axis + 1 if axis >= 0 else axis
+
+
+def _shift_muon_dim_nums(
+    dim_nums: optax.contrib.MuonDimensionNumbers,
+) -> optax.contrib.MuonDimensionNumbers:
+    red = (
+        _shift_muon_axis(dim_nums.reduction_axis)
+        if isinstance(dim_nums.reduction_axis, int)
+        else tuple(_shift_muon_axis(ax) for ax in dim_nums.reduction_axis)
+    )
+    out = (
+        _shift_muon_axis(dim_nums.output_axis)
+        if isinstance(dim_nums.output_axis, int)
+        else tuple(_shift_muon_axis(ax) for ax in dim_nums.output_axis)
+    )
+    return optax.contrib.MuonDimensionNumbers(reduction_axis=red, output_axis=out)
+
+
+def _resolve_wd_leaves(wd_mask: optax.MaskOrFn, tree: PyTree) -> list[bool]:
+    resolved = wd_mask(tree) if callable(wd_mask) else wd_mask
+    expanded = jax.tree_util.tree_map(
+        lambda mask_val, subtree: jax.tree_util.tree_map(lambda _: bool(mask_val), subtree),
+        resolved,
+        tree,
+        is_leaf=lambda node: isinstance(node, bool),
+    )
+    return jax.tree_util.tree_leaves(expanded)
+
+
+def _build_muon_pack_plan(
+    tree: PyTree,
+    dim_nums_fn: Callable[[PyTree], PyTree],
+    wd_mask: optax.MaskOrFn,
+) -> tuple[jax.tree_util.PyTreeDef, int, list[_MuonPackGroup], bool]:
+    leaves, treedef = jax.tree_util.tree_flatten(tree)
+    dim_leaves = jax.tree_util.tree_leaves(
+        dim_nums_fn(tree),
+        is_leaf=lambda node: node is None or isinstance(node, optax.contrib.MuonDimensionNumbers),
+    )
+    wd_leaves = _resolve_wd_leaves(wd_mask, tree)
+
+    grouped_indices: dict[tuple[Any, ...], list[int]] = {}
+    grouped_meta: dict[tuple[Any, ...], tuple[optax.contrib.MuonDimensionNumbers | None, bool]] = {}
+    for idx, (leaf, dim_num, wd_flag) in enumerate(zip(leaves, dim_leaves, wd_leaves, strict=True)):
+        if isinstance(dim_num, optax.contrib.MuonDimensionNumbers):
+            key: tuple[Any, ...] = ("batched", leaf.shape, leaf.dtype, dim_num, wd_flag)
+            grouped_indices.setdefault(key, []).append(idx)
+            grouped_meta[key] = (dim_num, wd_flag)
+        else:
+            single_key: tuple[Any, ...] = ("single", idx)
+            grouped_indices[single_key] = [idx]
+            grouped_meta[single_key] = (dim_num, wd_flag)
+
+    has_stacked = any(len(indices) > 1 for indices in grouped_indices.values())
+    plan: list[_MuonPackGroup] = []
+    for group_idx, (key, indices) in enumerate(grouped_indices.items()):
+        dim_num, wd_flag = grouped_meta[key]
+        packed_dim_nums = (
+            _shift_muon_dim_nums(dim_num)
+            if len(indices) > 1 and isinstance(dim_num, optax.contrib.MuonDimensionNumbers)
+            else dim_num
+        )
+        plan.append(
+            _MuonPackGroup(
+                name=f"g{group_idx}",
+                indices=tuple(indices),
+                dim_nums=packed_dim_nums,
+                weight_decay=wd_flag,
+            )
+        )
+    return treedef, len(leaves), plan, has_stacked
+
+
+def _pack_muon_tree(tree: PyTree, plan: list[_MuonPackGroup]) -> dict[str, jax.Array]:
+    leaves = jax.tree_util.tree_leaves(tree)
+    return {
+        group.name: (
+            jnp.stack([leaves[idx] for idx in group.indices], axis=0)
+            if len(group.indices) > 1
+            else leaves[group.indices[0]]
+        )
+        for group in plan
+    }
+
+
+def _unpack_muon_tree(
+    packed: optax.Updates,
+    treedef: jax.tree_util.PyTreeDef,
+    num_leaves: int,
+    plan: list[_MuonPackGroup],
+) -> PyTree:
+    if not isinstance(packed, Mapping):
+        raise TypeError(f"Expected packed Muon updates Mapping, got {type(packed).__name__}")
+    out_leaves: list[Any] = [None] * num_leaves
+    for group in plan:
+        arr = packed[group.name]
+        if len(group.indices) > 1:
+            if not isinstance(arr, jax.Array):
+                raise TypeError(
+                    f"Expected stacked jax.Array for Muon group {group.name!r}, "
+                    f"got {type(arr).__name__}"
+                )
+            for offset, idx in enumerate(group.indices):
+                out_leaves[idx] = arr[offset]
+        else:
+            out_leaves[group.indices[0]] = arr
+    return jax.tree_util.tree_unflatten(treedef, out_leaves)
+
+
+def _batch_same_shape_muon(
+    make_muon_tx: Callable[[Any, optax.MaskOrFn], optax.GradientTransformation],
+    *,
+    dim_nums_fn: Callable[[PyTree], PyTree],
+    wd_mask: optax.MaskOrFn,
+) -> optax.GradientTransformation:
+    """Stack identical-shape Muon leaves along a leading batch axis for optax.contrib.muon.
+
+    optax.contrib.muon treats axes outside MuonDimensionNumbers as implicit vmap batch axes,
+    turning per-layer Newton-Schulz matmuls into batched GEMMs without duplicating optax's
+    internal Muon implementation.
+    """
+
+    def init_fn(params: optax.Params) -> optax.OptState:
+        _, _, plan, has_stacked = _build_muon_pack_plan(params, dim_nums_fn, wd_mask)
+        if not has_stacked:
+            return make_muon_tx(dim_nums_fn, wd_mask).init(params)
+        dim_map = {group.name: group.dim_nums for group in plan}
+        wd_map = {group.name: group.weight_decay for group in plan}
+        return make_muon_tx(dim_map, wd_map).init(_pack_muon_tree(params, plan))
+
+    def update_fn(
+        updates: optax.Updates,
+        state: optax.OptState,
+        params: optax.Params | None = None,
+    ) -> tuple[optax.Updates, optax.OptState]:
+        ref = params if params is not None else updates
+        treedef, num_leaves, plan, has_stacked = _build_muon_pack_plan(ref, dim_nums_fn, wd_mask)
+        if not has_stacked:
+            return make_muon_tx(dim_nums_fn, wd_mask).update(updates, state, params)
+        dim_map = {group.name: group.dim_nums for group in plan}
+        wd_map = {group.name: group.weight_decay for group in plan}
+        packed_updates = _pack_muon_tree(updates, plan)
+        packed_params = _pack_muon_tree(params, plan) if params is not None else None
+        packed_out, new_state = make_muon_tx(dim_map, wd_map).update(
+            packed_updates, state, packed_params
+        )
+        return _unpack_muon_tree(packed_out, treedef, num_leaves, plan), new_state
+
+    return optax.GradientTransformation(init_fn, update_fn)
+
+
 def _build_muon(
     learning_rate: optax.ScalarOrSchedule,
     weight_decay: float,
@@ -128,21 +289,40 @@ def _build_muon(
         def adam_lr(count: jax.typing.ArrayLike) -> jax.Array:
             return jnp.asarray(base_schedule(count)) * adam_lr_ratio
 
+    def _make_muon_tx(
+        dim_nums: Any,
+        branch_wd_mask: optax.MaskOrFn,
+    ) -> optax.GradientTransformation:
+        return optax.contrib.muon(
+            learning_rate=learning_rate,
+            ns_coeffs=ns_coeffs,
+            ns_steps=ns_steps,
+            preconditioning=preconditioning,
+            weight_decay=weight_decay,
+            weight_decay_mask=branch_wd_mask,
+            consistent_rms=consistent_rms,
+            muon_weight_dimension_numbers=dim_nums,
+            **opts,
+        )
+
+    # optax.contrib.scale_by_muon's adaptive=True sums dual norms across all axes of each leaf,
+    # so bypass cross-layer stacking when adaptive scaling is enabled.
+    adaptive = bool(opts["adaptive"]) if "adaptive" in opts else False
+    muon_tx = (
+        _make_muon_tx(_muon_dimension_numbers, wd_mask)
+        if adaptive
+        else _batch_same_shape_muon(
+            _make_muon_tx,
+            dim_nums_fn=_muon_dimension_numbers,
+            wd_mask=wd_mask,
+        )
+    )
+
     # Route hidden 2D/4D kernels to Muon and final_dense + 0D/1D parameters to masked NAdamW.
     # optax.contrib.muon's internal Adam branch applies adam_weight_decay unmasked.
     return optax.partition(
         {
-            "muon": optax.contrib.muon(
-                learning_rate=learning_rate,
-                ns_coeffs=ns_coeffs,
-                ns_steps=ns_steps,
-                preconditioning=preconditioning,
-                weight_decay=weight_decay,
-                weight_decay_mask=wd_mask,
-                consistent_rms=consistent_rms,
-                muon_weight_dimension_numbers=_muon_dimension_numbers,
-                **opts,
-            ),
+            "muon": muon_tx,
             "adam": optax.nadamw(
                 learning_rate=adam_lr,
                 b1=adam_b1,
