@@ -533,7 +533,7 @@ def _get_datasets_with_policy(
     k_max: int,
     temperature: float = 1.0 / 3.0,
     use_double_dqn: bool = False,
-    diffusion_cap_slack: float = 0.2,
+    diffusion_cap_slack: float = 0.5,
     using_triangular_sampling: bool = False,
     backup_noise_std: jax.Array | None = None,
 ):
@@ -758,7 +758,7 @@ def get_qfunction_dataset_builder(
     label: str = "td",
     diffusion_warmup_steps: int = 0,
     non_backtracking_steps: int = 3,
-    diffusion_cap_slack: float = 0.2,
+    diffusion_cap_slack: float = 0.5,
     use_noisy_argmin: bool = False,
 ):
     if label not in ("td", "diffusion", "warmup_td"):
