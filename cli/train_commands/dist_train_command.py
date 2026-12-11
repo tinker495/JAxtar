@@ -298,7 +298,9 @@ def _run_distance_training(
         label=train_options.label,
         diffusion_warmup_steps=diffusion_warmup_steps,
     )
-    backup_noise_tracker = AdaptiveBackupNoiseTracker(scale=train_options.noisy_argmin_scale)
+    backup_noise_tracker = AdaptiveBackupNoiseTracker(
+        scale=0.0 if train_options.label == "diffusion" else train_options.noisy_argmin_scale
+    )
 
     dataset_kwargs = {
         "n_devices": n_devices,

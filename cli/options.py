@@ -396,7 +396,7 @@ class TrainArgs:
         tyro.conf.arg(
             help=(
                 "Additive noise slack on the diffusion upper-bound cap for TD targets "
-                "(min(td_target, diffusion + slack)); default 0.2."
+                "(min(td_target, diffusion + slack)); default 0.5."
             )
         ),
     ] = None
@@ -406,7 +406,7 @@ class TrainArgs:
         tyro.conf.arg(
             help=(
                 "Adaptive Gaussian noise multiplier for 1-sample noisy-argmin TD backup "
-                "(sigma_z = scale * EMA(debiased sigma_net)); 0.0 disables."
+                "(sigma_z = scale * EMA(debiased sigma_net)); default 1.0, 0.0 disables."
             )
         ),
     ] = None

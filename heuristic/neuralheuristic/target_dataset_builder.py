@@ -328,7 +328,7 @@ def _get_datasets(
     key: chex.PRNGKey,
     k_max: int,
     temperature: float = 1.0 / 3.0,
-    diffusion_cap_slack: float = 0.2,
+    diffusion_cap_slack: float = 0.5,
     backup_noise_std: jax.Array | None = None,
 ):
     solve_configs = shuffled_path["solve_configs"].reshape((-1,))
@@ -488,7 +488,7 @@ def get_heuristic_dataset_builder(
     label: str = "td",
     diffusion_warmup_steps: int = 0,
     non_backtracking_steps: int = 3,
-    diffusion_cap_slack: float = 0.2,
+    diffusion_cap_slack: float = 0.5,
     use_noisy_argmin: bool = False,
 ):
     if label not in ("td", "diffusion", "warmup_td"):
