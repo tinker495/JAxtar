@@ -329,6 +329,7 @@ def _run_distance_training(
     warmup_dataset = get_datasets(state, dataset_key, 0)
     warmup_dataset.pop("backup_shift_ms", None)
     compile_with_example(train_fn, train_key, warmup_dataset, state)
+    del warmup_dataset
 
     eval_interval = (
         max(1, steps // train_options.eval_count) if train_options.eval_count > 0 else steps
