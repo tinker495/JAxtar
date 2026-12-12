@@ -5,7 +5,7 @@ Search Base for Iterative Deepening Algorithms (IDA* / ID-Q*)
 import time
 from dataclasses import replace
 from functools import partial
-from typing import Annotated, Any, Callable
+from typing import Annotated, Any, Callable, Protocol, cast
 
 import chex
 import jax
@@ -23,12 +23,23 @@ from JAxtar.annotate import (
     TRACE_INVALID,
 )
 from JAxtar.expansion_trace import ExpansionTrace
-from JAxtar.id_stars.id_frontier import ACTION_PAD, IDFrontier, compact_by_valid
+from JAxtar.id_stars.id_frontier import ACTION_PAD, IDFrontier
 from JAxtar.solution_trace import (
     SolutionTrace,
     action_pad_int,
 )
 from JAxtar.utils.array_ops import batched_state_equal, stable_partition_three
+
+
+class _DFSChildren(Protocol):
+    """Fields of the puzzle-specific batch produced by build_id_node_batch."""
+
+    state: Xtructurable
+    cost: jax.Array
+    depth: jax.Array
+    trail: Xtructurable
+    parent_trace: jax.Array
+    action: jax.Array
 
 
 def _bounded_scatter_leaf(stack_arr, update_arr, start, n_write):
@@ -573,7 +584,7 @@ class IDSearchResult:
         Common logic extracted from _expand_step() in both id_astar.py and id_qstar.py.
         This method:
         1. Filters nodes within the current bound
-        2. Compacts and sorts by f-value (descending for LIFO)
+        2. Stably sorts kept nodes first by descending f-value (LIFO)
         3. Optionally updates next_bound from pruned nodes
         4. Pushes to stack
 
@@ -590,16 +601,13 @@ class IDSearchResult:
         active_bound = self.bound
         keep_mask = jnp.logical_and(valid, fs <= active_bound + 1e-6)
 
-        # Compact valid nodes
-        packed_batch, packed_valid, _, packed_idx = compact_by_valid(node_batch, keep_mask)
-        packed_fs = jnp.where(packed_valid, fs[packed_idx], jnp.inf)
-
-        # Sort by f-value descending (worst -> best) for LIFO stack order
-        f_key = jnp.where(packed_valid, -packed_fs, jnp.inf)
-        perm = jnp.argsort(f_key)
-        ordered = xnp.take(packed_batch, perm, axis=0)
-
-        n_push = jnp.sum(packed_valid)
+        # The bound comparison excludes NaNs. Stable ascending sort puts
+        # NaNs after even +inf, so kept rows (including -inf scores) form
+        # the same ordered prefix without first compacting every payload.
+        rank = jnp.where(keep_mask, -fs, jnp.nan)
+        perm = jnp.argsort(rank)
+        ordered = cast(_DFSChildren, xnp.take(node_batch, perm, axis=0))
+        n_push = jnp.sum(~jnp.isnan(rank))
 
         # Optionally update next_bound from pruned nodes
         sr = self
