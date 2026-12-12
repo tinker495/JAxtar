@@ -31,17 +31,6 @@ from JAxtar.solution_trace import (
 from JAxtar.utils.array_ops import batched_state_equal, stable_partition_three
 
 
-class _DFSChildren(Protocol):
-    """Fields of the puzzle-specific batch produced by build_id_node_batch."""
-
-    state: Xtructurable
-    cost: jax.Array
-    depth: jax.Array
-    trail: Xtructurable
-    parent_trace: jax.Array
-    action: jax.Array
-
-
 def _bounded_scatter_leaf(stack_arr, update_arr, start, n_write):
     """Scatter ``update_arr[:n_write]`` into ``stack_arr`` at ``[start, start + n_write)``.
 
@@ -121,6 +110,17 @@ def merge_frontier_solution(
         jnp.where(any_solved, found_sol_cost, frontier.solution_cost),
         jnp.where(any_solved, found_sol_actions, frontier.solution_actions_arr),
     )
+
+
+class _DFSChildren(Protocol):
+    """Fields of the puzzle-specific batch produced by build_id_node_batch."""
+
+    state: Xtructurable
+    cost: jax.Array
+    depth: jax.Array
+    trail: Xtructurable
+    parent_trace: jax.Array
+    action: jax.Array
 
 
 @base_dataclass
