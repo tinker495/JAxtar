@@ -134,6 +134,7 @@ def _heuristic_beam_loop_builder(
             sr_action_size,
             sr_beam_width,
             clamp_negative=False,
+            gather_per_chunk=True,
         ).reshape(child_shape)
 
         scores = (cost_weight * child_costs + dists).astype(KEY_DTYPE)

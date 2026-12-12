@@ -7,7 +7,14 @@ from JAxtar.utils.array_ops import stable_partition_three
 
 
 def chunked_masked_eval(
-    value_fn, flat_states, flat_valid, action_size, batch_size, *, clamp_negative=True
+    value_fn,
+    flat_states,
+    flat_valid,
+    action_size,
+    batch_size,
+    *,
+    clamp_negative=True,
+    gather_per_chunk=False,
 ):
     """Evaluate ``value_fn`` only on the masked states, chunk by chunk.
 
@@ -25,6 +32,9 @@ def chunked_masked_eval(
         action_size: Number of chunks (rows).
         batch_size: Number of states per chunk.
         clamp_negative: Stars uses non-negative lookahead values. Beam ranks raw distances.
+        gather_per_chunk: Gather on demand when the original states are also
+            needed after evaluation, avoiding a second complete state buffer.
+            Otherwise sort up front so the original states can be released.
 
     Returns:
         ``flat_vals`` of shape ``(action_size * batch_size,)`` where
@@ -43,10 +53,11 @@ def chunked_masked_eval(
     """
     flat_size = action_size * batch_size
     sorted_idx = stable_partition_three(flat_valid, jnp.zeros_like(flat_valid, dtype=jnp.bool_))
-    sorted_states = xnp.take(flat_states, sorted_idx, axis=0)
+    chunk_states = None
+    if not gather_per_chunk:
+        sorted_states = xnp.take(flat_states, sorted_idx, axis=0)
+        chunk_states = xnp.reshape(sorted_states, (action_size, batch_size))
     sorted_mask = flat_valid[sorted_idx]
-
-    chunk_states = xnp.reshape(sorted_states, (action_size, batch_size))
     chunk_mask = sorted_mask.reshape((action_size, batch_size))
     chunk_rows = sorted_idx.reshape((action_size, batch_size))
 
@@ -59,7 +70,10 @@ def chunked_masked_eval(
 
     def _body(carry):
         j, vals = carry
-        states_j = xnp.take(chunk_states, j, axis=0)
+        if chunk_states is None:
+            states_j = xnp.take(flat_states, chunk_rows[j], axis=0)
+        else:
+            states_j = xnp.take(chunk_states, j, axis=0)
         mask_j = chunk_mask[j]
         v = value_fn(states_j, mask_j).astype(KEY_DTYPE)
         if clamp_negative:

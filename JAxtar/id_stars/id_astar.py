@@ -59,6 +59,7 @@ def _build_chunked_heuristic_eval(
             flat_valid,
             action_size,
             batch_size,
+            gather_per_chunk=True,
         )
 
     return _chunked_heuristic_eval
