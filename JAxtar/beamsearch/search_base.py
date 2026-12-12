@@ -33,9 +33,12 @@ TRACE_INVALID = jnp.array(TRACE_INVALID_INT, dtype=TRACE_INDEX_DTYPE)
 @partial(jax.jit, static_argnames=("max_steps",))
 def _reconstruct_trace_indices(
     trace_parent: jax.Array,
-    start_node: jax.Array,
+    active_trace: jax.Array,
+    solved_idx: jax.Array,
     max_steps: int,
 ) -> tuple[jax.Array, jax.Array]:
+    # Read the winning slot inside the walk. A negative slot has no path.
+    start_node = jnp.where(solved_idx >= 0, active_trace[solved_idx], TRACE_INVALID)
     path_idx = jnp.full((max_steps,), TRACE_INVALID, dtype=trace_parent.dtype)
 
     def _cond(carry):
@@ -143,19 +146,18 @@ class BeamSearchResult:
         return self.dist[int(idx)]
 
     def _solved_trace_indices(self):
-        solved_idx = int(self.solved_idx)
-        if solved_idx < 0:
-            return None
-
-        start_node = self.active_trace[solved_idx]
         capacity = self.trace_parent.shape[0]
         # One row per depth plus one extra row to distinguish a malformed chain
         # from a complete path at max_depth without another device synchronization.
         depth_budget = min(self.max_depth + 2, capacity)
-        path_idx, length = _reconstruct_trace_indices(self.trace_parent, start_node, depth_budget)
+        path_idx, length = _reconstruct_trace_indices(
+            self.trace_parent, self.active_trace, self.solved_idx, depth_budget
+        )
         length = int(jax.device_get(length))
         if length == depth_budget and depth_budget < capacity:
-            path_idx, length = _reconstruct_trace_indices(self.trace_parent, start_node, capacity)
+            path_idx, length = _reconstruct_trace_indices(
+                self.trace_parent, self.active_trace, self.solved_idx, capacity
+            )
             length = int(jax.device_get(length))
         if length == 0:
             return None
