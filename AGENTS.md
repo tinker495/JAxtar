@@ -20,6 +20,14 @@ benchmarking or submitting the change. Before sign-off, apply both the
 [intra-repository package boundary rules](CODING_STANDARDS.md#intra-repository-package-boundaries)
 and the [ownership review](CODING_STANDARDS.md#cross-repository-ownership) to the final diff.
 
+## Task Completion
+
+At the end of every task, include a concrete tooling improvement PR proposal in
+the final response. Give the PR a title, describe a manual step or risk observed
+during the task, and explain the smallest change to the relevant tool or skill
+and how to verify it. Link any matching PR, including one opened during the
+task. Publish a tooling PR only when the user has authorized it.
+
 ## Package Architecture and Boundaries
 
 JAxtar separates its puzzle-agnostic **Search core** from **Puzzle-agnostic layer**
