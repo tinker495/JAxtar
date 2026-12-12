@@ -61,13 +61,14 @@ class TrainStateExtended(train_state.TrainState):
             apply_fn=apply_fn,
             params=jax.tree.map(jnp.copy, params),
             tx=tx,
-            opt_state=init_optimizer_state(tx, params) if opt_state is None else opt_state,
+            opt_state=(init_optimizer_state(tx, params) if opt_state is None else opt_state),
             batch_stats=jax.tree.map(jnp.copy, batch_stats),
             target_params=jax.tree.map(
                 jnp.copy, params if target_params is None else target_params
             ),
             target_batch_stats=jax.tree.map(
-                jnp.copy, batch_stats if target_batch_stats is None else target_batch_stats
+                jnp.copy,
+                batch_stats if target_batch_stats is None else target_batch_stats,
             ),
             **kwargs,
         )
