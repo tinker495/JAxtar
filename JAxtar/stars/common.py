@@ -484,8 +484,12 @@ class SearchResult:
         """Return forward-ordered slots and reverse-order distances from the parent walk."""
         assert search_result.solved
         solved_idx = search_result.solved_idx
-        solved_index = int(jax.device_get(solved_idx.hashidx.index))
-        max_steps = max(1, int(jax.device_get(search_result.hashtable.size)) + 1)
+        # Request the starting slot and the walk limit before waiting on either.
+        solved_index, size = jax.device_get(
+            (solved_idx.hashidx.index, search_result.hashtable.size)
+        )
+        max_steps = max(1, int(size) + 1)
+        start = jnp.array(int(solved_index), dtype=jnp.int32)
 
         # Most traces fit a small fixed buffer. If the walk fills it, retry with
         # the original full budget to preserve long paths and cycle diagnostics.
@@ -494,7 +498,7 @@ class SearchResult:
                 search_result.parent.hashidx.index,
                 search_result.cost,
                 search_result.dist,
-                jnp.array(solved_index, dtype=jnp.int32),
+                start,
                 max_steps=budget,
             )
             path_idx, length, cost_drop = jax.device_get((path_idx, length, cost_drop))
@@ -524,8 +528,7 @@ class SearchResult:
 
         # Check that costs are monotonically increasing to prevent path corruption
         if cost_drop:
-            path_costs = jax.device_get(path_costs)
-            path_dists = jax.device_get(path_dists)
+            path_costs, path_dists = jax.device_get((path_costs, path_dists))
             costs = [float(val) for val in path_costs[:length]]
             dists = [float(val) for val in path_dists[:length]]
             costs.reverse()
@@ -573,13 +576,14 @@ class SearchResult:
 
         action_pad = action_pad_int(ACTION_DTYPE)
         slots, reverse_dists = search_result._read_solved_path()
-        # Each child owns its incoming action. Transfer the path's actions together
-        # before host normalization would synchronize on each scalar.
-        raw_actions = jax.device_get(search_result.parent.action[slots[1:]])
         path = [HashIdx(index=jnp.uint32(slot)) for slot in slots[:-1]]
         path.append(search_result.solved_idx.hashidx)
         states = tuple(search_result.get_state(idx) for idx in path)
-        dists = tuple(float(d) for d in jax.device_get(reverse_dists[: len(path)])[::-1])
+        # Each child owns its incoming action. The walk already supplied the distances.
+        raw_actions, path_dists = jax.device_get(
+            (search_result.parent.action[slots[1:]], reverse_dists[: len(path)])
+        )
+        dists = tuple(float(d) for d in path_dists[::-1])
 
         return SolutionTrace.from_raw(
             solved=True,
