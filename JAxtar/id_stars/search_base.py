@@ -13,7 +13,6 @@ import jax.numpy as jnp
 import xtructure.numpy as xnp
 from puxle import Puzzle
 from xtructure import FieldDescriptor, Stack, Xtructurable, base_dataclass
-from xtructure.core.packing import pack_rows
 
 from helpers.jax_compile import compile_with_example, warmup_with_example
 from JAxtar.annotate import (
@@ -28,20 +27,7 @@ from JAxtar.solution_trace import (
     SolutionTrace,
     action_pad_int,
 )
-from JAxtar.utils.array_ops import batched_state_equal, stable_partition_three
-
-
-def _bounded_scatter_leaf(stack_arr, update_arr, start, n_write):
-    """Scatter ``update_arr[:n_write]`` into ``stack_arr`` at ``[start, start + n_write)``.
-
-    Rows at/after ``n_write`` map to an out-of-bounds index and are dropped. This
-    replaces ``dynamic_update_slice``, which clamps a near-capacity start index and
-    would slide the whole write block down, silently overwriting already-committed
-    live stack entries below ``start``.
-    """
-    rows = jnp.arange(update_arr.shape[0], dtype=jnp.int32)
-    target = jnp.where(rows < n_write, start + rows, stack_arr.shape[0])
-    return stack_arr.at[target].set(update_arr, mode="drop")
+from JAxtar.utils.array_ops import batched_state_equal
 
 
 def apply_non_backtracking(
@@ -419,6 +405,31 @@ class IDSearchResult:
             valid_mask,
         )
 
+    def _push_items(
+        self, items: Xtructurable, valid: chex.Array, count_generated: bool = True
+    ) -> "IDSearchResult":
+        push_bounded = getattr(self.stack, "push_bounded", None)
+        if push_bounded is not None:
+            stack, written = push_bounded(items, valid)
+        else:
+            # Older Xtructure locks expose only unconditional push. Use its
+            # public single-row operation until the dependency is refreshed.
+            if not items.shape[0] or not self.stack.max_size:
+                return self
+            valid = jnp.asarray(valid)
+            if valid.ndim:
+                order = jnp.nonzero(valid, size=valid.size)[0]
+                count = jnp.sum(valid, dtype=jnp.int32)
+            else:
+                order = jnp.arange(items.shape[0], dtype=jnp.int32)
+                count = jnp.clip(valid.astype(jnp.int32), 0, items.shape[0])
+            written = jnp.minimum(count, self.stack.max_size - self.stack.size.astype(jnp.int32))
+            stack = jax.lax.fori_loop(
+                0, written, lambda i, stack: stack.push(items[order[i]]), self.stack
+            )
+        added = jnp.where(count_generated, written.astype(jnp.int32), 0)
+        return replace(self, stack=stack, generated_count=self.generated_count + added)
+
     def push_batch(
         self,
         states: Xtructurable,
@@ -437,40 +448,10 @@ class IDSearchResult:
         each IDA* threshold reset pass False so seed nodes are counted once, not once
         per iteration.
         """
-        n_push = jnp.sum(valid_mask.astype(jnp.int32))
-
-        perm = stable_partition_three(valid_mask, jnp.zeros_like(valid_mask, dtype=jnp.bool_))
-
-        current_ptr = self.stack.size.astype(jnp.int32)
-        capacity = self.stack.max_size
-
-        safe_n_push = jnp.minimum(n_push, capacity - current_ptr)
-
-        items_sorted = self.ItemCls(
-            state=xnp.take(states, perm, axis=0),
-            cost=costs[perm],
-            depth=depths[perm],
-            trail=xnp.take(trails, perm, axis=0),
-            trace_index=trace_indices[perm],
+        items = self.ItemCls(
+            state=states, cost=costs, depth=depths, trail=trails, trace_index=trace_indices
         )
-
-        new_val_store = _bounded_scatter_leaf(
-            self.stack.val_store,
-            pack_rows(self.stack.value_class, items_sorted),
-            current_ptr,
-            safe_n_push,
-        )
-
-        new_ptr = (current_ptr + safe_n_push).astype(self.stack.size.dtype)
-        new_generated_count = self.generated_count + jnp.where(count_generated, safe_n_push, 0)
-
-        new_stack = self.stack.replace(val_store=new_val_store, size=new_ptr)
-
-        return replace(
-            self,
-            stack=new_stack,
-            generated_count=new_generated_count,
-        )
+        return self._push_items(items, valid_mask, count_generated)
 
     def push_packed_batch(
         self,
@@ -486,36 +467,10 @@ class IDSearchResult:
         Assumes the items are already sorted/packed such that the valid items
         to be pushed are at the beginning of the arrays.
         """
-        current_ptr = self.stack.size.astype(jnp.int32)
-        capacity = self.stack.max_size
-
-        safe_n_push = jnp.minimum(n_push.astype(jnp.int32), capacity - current_ptr)
-
         items = self.ItemCls(
-            state=states,
-            cost=costs,
-            depth=depths,
-            trail=trails,
-            trace_index=trace_indices,
+            state=states, cost=costs, depth=depths, trail=trails, trace_index=trace_indices
         )
-
-        new_val_store = _bounded_scatter_leaf(
-            self.stack.val_store,
-            pack_rows(self.stack.value_class, items),
-            current_ptr,
-            safe_n_push,
-        )
-
-        new_ptr = (current_ptr + safe_n_push).astype(self.stack.size.dtype)
-        new_generated_count = self.generated_count + safe_n_push
-
-        new_stack = self.stack.replace(val_store=new_val_store, size=new_ptr)
-
-        return replace(
-            self,
-            stack=new_stack,
-            generated_count=new_generated_count,
-        )
+        return self._push_items(items, n_push)
 
     def push_frontier_to_stack(
         self,
