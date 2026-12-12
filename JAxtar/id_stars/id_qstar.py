@@ -24,6 +24,7 @@ from JAxtar.id_stars.id_frontier import (
     validate_non_backtracking_steps,
 )
 from JAxtar.id_stars.search_base import (
+    FRONTIER_MAX_STEPS,
     IDLoopState,
     IDSearchResult,
     apply_non_backtracking,
@@ -256,13 +257,15 @@ def _id_qstar_loop_builder(
         q_vals = jnp.maximum(0.0, q_vals)  # Ensure non-negative Q-values
         return jnp.min(q_vals, axis=-1)
 
+    # Limit the BFS histories and their arena blocks together. DFS keeps the full budget.
+    frontier_stride = min(max_path_len, FRONTIER_MAX_STEPS)
     generate_frontier = _id_qstar_frontier_builder(
         puzzle,
         q_fn,
         batch_size=batch_size,
         cost_weight=cost_weight,
         non_backtracking_steps=non_backtracking_steps,
-        max_path_len=max_path_len,
+        max_path_len=frontier_stride,
     )
 
     def init_loop_state(solve_config: Puzzle.SolveConfig, start: Puzzle.State, **kwargs):
@@ -273,6 +276,7 @@ def _id_qstar_loop_builder(
             non_backtracking_steps=non_backtracking_steps,
             max_path_len=max_path_len,
             frontier_size=batch_size,
+            frontier_stride=frontier_stride,
         )
 
         q_parameters = q_fn.prepare_q_parameters(solve_config, **kwargs)

@@ -21,6 +21,7 @@ from JAxtar.id_stars.id_frontier import (
     validate_non_backtracking_steps,
 )
 from JAxtar.id_stars.search_base import (
+    FRONTIER_MAX_STEPS,
     IDLoopState,
     IDSearchResult,
     apply_non_backtracking,
@@ -272,13 +273,15 @@ def _id_astar_loop_builder(
         pad_value=jnp.inf,
     )
 
+    # Limit the BFS histories and their arena blocks together. DFS keeps the full budget.
+    frontier_stride = min(max_path_len, FRONTIER_MAX_STEPS)
     generate_frontier = _id_astar_frontier_builder(
         puzzle,
         heuristic,
         batch_size,
         cost_weight=cost_weight,
         non_backtracking_steps=non_backtracking_steps,
-        max_path_len=max_path_len,
+        max_path_len=frontier_stride,
     )
 
     _chunked_heuristic_eval = _build_chunked_heuristic_eval(
@@ -295,6 +298,7 @@ def _id_astar_loop_builder(
             non_backtracking_steps,
             max_path_len,
             batch_size,
+            frontier_stride=frontier_stride,
         )
         heuristic_parameters = heuristic.prepare_heuristic_parameters(solve_config, **kwargs)
 
