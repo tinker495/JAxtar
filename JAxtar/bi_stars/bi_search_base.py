@@ -10,13 +10,9 @@ Shared hash table design
 -------------------------
 Both directions store their states in a single, shared `HashTable`. A given state
 therefore occupies the *same* slot index regardless of which direction inserted it.
-Two per-slot boolean arrays, `seen_forward` and `seen_backward`, record which
-direction has registered (committed a g-value / parent for) each slot.
-
-This turns meeting detection into a pure array gather: after a direction inserts a
-batch it already knows each state's shared slot, so "did the opposite frontier reach
-this state?" is just `seen_opposite[slot]`, and the opposite g-value is
-`opposite.cost[slot]`. No second hash-table probe is needed.
+Eager search records registration when a state is inserted. Deferred search
+commits states on pop, so the cost of the root and the existing pop generations
+already identify registered slots. Meetings need no second hash-table probe.
 """
 
 from dataclasses import dataclass, replace
@@ -75,6 +71,12 @@ class MeetingPoint(Xtructurable):
         return self.hashidx
 
 
+def _deferred_seen(cost: jax.Array, generation: jax.Array) -> jax.Array:
+    # The root starts at zero before the first pop. Every subsequent commit
+    # stamps a generation, even when its recomputed cost overflows to infinity.
+    return (cost == 0) | (generation != -1)
+
+
 @jax.tree_util.register_pytree_with_keys_class
 @dataclass
 class BiDirectionalSearchResult(Generic[SearchResultT]):
@@ -83,8 +85,9 @@ class BiDirectionalSearchResult(Generic[SearchResultT]):
     SearchResult instances plus meeting point information.
 
     Both directions share a single hash table (`forward.hashtable is backward.hashtable`
-    at loop boundaries); the `seen_*` arrays are indexed by that shared slot space and
-    record per-direction registration.
+    at loop boundaries). The `seen_*` properties expose per-direction registration in
+    that shared slot space. Only eager search needs separate masks: it registers
+    a slot on insertion, before the first pop.
 
     Both directions are one expansion family (`SearchResultT`), built with the same
     state class and `max_nodes` by `build_bi_search_result`.
@@ -101,8 +104,20 @@ class BiDirectionalSearchResult(Generic[SearchResultT]):
     forward: SearchResultT
     backward: SearchResultT
     meeting: MeetingPoint
-    seen_forward: jax.Array
-    seen_backward: jax.Array
+    eager_seen_forward: jax.Array | None
+    eager_seen_backward: jax.Array | None
+
+    @property
+    def seen_forward(self) -> jax.Array:
+        if self.eager_seen_forward is not None:
+            return self.eager_seen_forward
+        return _deferred_seen(self.forward.cost, self.forward.pop_generation)
+
+    @property
+    def seen_backward(self) -> jax.Array:
+        if self.eager_seen_backward is not None:
+            return self.eager_seen_backward
+        return _deferred_seen(self.backward.cost, self.backward.pop_generation)
 
     def tree_flatten_with_keys(self):
         # JAX flattens repeated Python references as separate operands and outputs.
@@ -115,8 +130,8 @@ class BiDirectionalSearchResult(Generic[SearchResultT]):
             (key("forward"), self.forward),
             (key("backward"), backward),
             (key("meeting"), self.meeting),
-            (key("seen_forward"), self.seen_forward),
-            (key("seen_backward"), self.seen_backward),
+            (key("eager_seen_forward"), self.eager_seen_forward),
+            (key("eager_seen_backward"), self.eager_seen_backward),
         ), shared
 
     @classmethod
@@ -126,8 +141,8 @@ class BiDirectionalSearchResult(Generic[SearchResultT]):
             forward=forward,
             backward=replace(backward, hashtable=forward.hashtable) if shared else backward,
             meeting=meeting,
-            seen_forward=seen_forward,
-            seen_backward=seen_backward,
+            eager_seen_forward=seen_forward,
+            eager_seen_backward=seen_backward,
         )
 
     def replace(self, **changes):
@@ -234,9 +249,9 @@ def build_bi_search_result(
     # identical table geometry.
     backward.hashtable = forward.hashtable
 
-    seen_shape = forward.hashtable.table.shape
-    seen_forward = jnp.zeros(seen_shape, dtype=jnp.bool_)
-    seen_backward = jnp.zeros(seen_shape, dtype=jnp.bool_)
+    seen = None
+    if not isinstance(forward, DeferredSearchResult):
+        seen = jnp.zeros(forward.cost.shape, dtype=jnp.bool_)
 
     meeting = MeetingPoint(
         hashidx=HashIdx.default(()),
@@ -250,8 +265,8 @@ def build_bi_search_result(
         forward=forward,
         backward=backward,
         meeting=meeting,
-        seen_forward=seen_forward,
-        seen_backward=seen_backward,
+        eager_seen_forward=seen,
+        eager_seen_backward=seen,
     )
 
 
@@ -328,7 +343,7 @@ def detect_meeting(
     this_costs: jax.Array,
     is_forward: bool,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
-    """Detect frontier meetings using the shared table + per-direction seen flags.
+    """Detect meetings at shared slots using the opposite direction's committed records.
 
     `hashidxs` are shared-table slots for states this direction just registered. A
     state is a meeting point iff the opposite direction has also registered its slot,
@@ -340,31 +355,29 @@ def detect_meeting(
         total_costs: this_costs + opposite_costs
     """
     slots = hashidxs.index
-    if is_forward:
-        seen_opposite = bi_result.seen_backward
-        opposite_cost = bi_result.backward.cost
+    opposite = bi_result.backward if is_forward else bi_result.forward
+    opposite_costs = opposite.cost[slots]
+    if isinstance(opposite, DeferredSearchResult):
+        seen = _deferred_seen(opposite_costs, opposite.pop_generation[slots])
     else:
-        seen_opposite = bi_result.seen_forward
-        opposite_cost = bi_result.forward.cost
-
-    found_mask = jnp.logical_and(mask, seen_opposite[slots])
-    opposite_costs = opposite_cost[slots]
+        seen = (bi_result.seen_backward if is_forward else bi_result.seen_forward)[slots]
+    found_mask = jnp.logical_and(mask, seen)
     total_costs = (this_costs + opposite_costs).astype(KEY_DTYPE)
     return found_mask, opposite_costs, total_costs
 
 
 def register_seen(
-    bi_result: BiDirectionalSearchResult,
+    bi_result: BiDirectionalSearchResult[EagerSearchResult],
     hashidxs: HashIdx,
     mask: jax.Array,
     is_forward: bool,
 ) -> BiDirectionalSearchResult:
-    """Mark the given shared slots as registered in this direction (monotone OR)."""
+    """Mark eager insertions before the corresponding nodes enter the queue."""
     slots = hashidxs.index
     if is_forward:
-        bi_result.seen_forward = bi_result.seen_forward.at[slots].max(mask)
+        bi_result.eager_seen_forward = bi_result.seen_forward.at[slots].max(mask)
     else:
-        bi_result.seen_backward = bi_result.seen_backward.at[slots].max(mask)
+        bi_result.eager_seen_backward = bi_result.seen_backward.at[slots].max(mask)
     return bi_result
 
 
@@ -605,9 +618,9 @@ def initialize_bi_loop_common(
     bi_result.forward.hashtable = bi_result.backward.hashtable = table
     bi_result.backward.cost = bi_result.backward.cost.at[bwd_hash_idx.index].set(0)
 
-    # Register roots in their respective directions.
-    bi_result.seen_forward = bi_result.seen_forward.at[fwd_hash_idx.index].set(True)
-    bi_result.seen_backward = bi_result.seen_backward.at[bwd_hash_idx.index].set(True)
+    if not isinstance(bi_result.forward, DeferredSearchResult):
+        bi_result.eager_seen_forward = bi_result.seen_forward.at[fwd_hash_idx.index].set(True)
+        bi_result.eager_seen_backward = bi_result.seen_backward.at[bwd_hash_idx.index].set(True)
 
     fwd_hash_idxs = xnp.pad(fwd_hash_idx, (0, sr_batch_size - 1))
     # Safety parity with `JAxtar.stars.search_base_eager.init_eager_loop_state`:
@@ -846,8 +859,6 @@ def build_bi_deferred_expand_direction(
             total_costs,
             is_forward,
         )
-
-        bi_result = register_seen(bi_result, new_current.hashidx, new_filled, is_forward)
 
         return bi_result, new_current, new_states, new_filled
 
