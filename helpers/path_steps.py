@@ -100,6 +100,16 @@ def _materialise_path(
     Replay stops at an unreachable transition, truncating the action sequence.
     """
 
+    # Action-only traces have no intermediate states to override. PuXle
+    # can replay the legal prefix in blocks, including the cost reads.
+    replay = getattr(puzzle, "replay_actions", None)
+    if states_list is None and isinstance(puzzle, Puzzle) and callable(replay):
+        states, costs = [initial_state], [0.0]
+        for state, step_cost in replay(solve_config, initial_state, action_sequence):
+            states.append(state)
+            costs.append(costs[-1] + step_cost)
+        return states, costs, action_sequence[: len(states) - 1]
+
     def _traced(seq, idx):
         return seq[idx] if seq is not None and idx < len(seq) else None
 
