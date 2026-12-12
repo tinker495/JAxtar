@@ -21,7 +21,11 @@ from train_util.trajectory_dataset_adapter import (
     create_hindsight_target_triangular_shuffled_path,
     create_target_shuffled_path,
 )
-from train_util.util import boltzmann_action_selection
+from train_util.util import (
+    boltzmann_action_selection,
+    derive_backup_noise_key,
+    noisy_argmin_backup,
+)
 
 
 def _deduplicate_pairs(
@@ -94,7 +98,9 @@ def _compute_min_next_q(
     target_key: chex.PRNGKey,
     online_key: chex.PRNGKey,
     use_double_dqn: bool,
-) -> jax.Array:
+    backup_noise_std: jax.Array | None = None,
+    noise_key: chex.PRNGKey | None = None,
+) -> tuple[jax.Array, jax.Array]:
     _, neighbor_cost = puzzle.batched_get_neighbours(
         chunk_sc,
         chunk_s_next,
@@ -123,14 +129,26 @@ def _compute_min_next_q(
             rngs={"params": online_key},
         )
         q_online = jnp.nan_to_num(q_online, posinf=1e6, neginf=-1e6)
-        q_online = jnp.where(neighbor_valid_mask, q_online, jnp.inf)
-        best_actions = jnp.argmin(q_online, axis=1)
-        min_next_q = jnp.take_along_axis(q_next, best_actions[:, jnp.newaxis], axis=1).squeeze(1)
+        selection_q = jnp.where(neighbor_valid_mask, q_online, jnp.inf)
+        best_actions = jnp.argmin(selection_q, axis=1)
+        hard_next_q = jnp.take_along_axis(q_next, best_actions[:, jnp.newaxis], axis=1).squeeze(1)
     else:
-        min_next_q = jnp.min(q_next, axis=1)
+        selection_q = q_next
+        hard_next_q = jnp.min(q_next, axis=1)
 
-    min_next_q = jnp.maximum(min_next_q, 0.0)
-    return jnp.where(has_valid_neighbor, min_next_q, 0.0)
+    if backup_noise_std is not None:
+        resolved_noise_key = (
+            noise_key if noise_key is not None else derive_backup_noise_key(target_key)
+        )
+        noisy_next_q = noisy_argmin_backup(
+            selection_q, q_next, noise_std=backup_noise_std, key=resolved_noise_key, axis=1
+        )
+    else:
+        noisy_next_q = hard_next_q
+
+    hard_next_q = jnp.where(has_valid_neighbor, jnp.maximum(hard_next_q, 0.0), 0.0)
+    noisy_next_q = jnp.where(has_valid_neighbor, jnp.maximum(noisy_next_q, 0.0), 0.0)
+    return noisy_next_q, hard_next_q
 
 
 def _compute_row_independent_policy_targets(
@@ -146,7 +164,8 @@ def _compute_row_independent_policy_targets(
     key: chex.PRNGKey,
     temperature: float,
     use_double_dqn: bool,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    backup_noise_std: jax.Array | None = None,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array | None]:
     total = solve_configs.shape[0]
     is_solved = puzzle.batched_is_solved(solve_configs, states, multi_solve_config=True).reshape(
         (-1,)
@@ -258,7 +277,9 @@ def _compute_row_independent_policy_targets(
             tk,
             ok,
             use_double_dqn,
-        ),
+            backup_noise_std=backup_noise_std,
+            noise_key=derive_backup_noise_key(tk),
+        )[0],
         solve_configs[:minibatch_size],
         selected_neighbors[:minibatch_size],
         target_root_key,
@@ -266,17 +287,21 @@ def _compute_row_independent_policy_targets(
     ).dtype
 
     def q_next_cond(carry):
-        chunk_idx, _ = carry
+        chunk_idx = carry[0]
         return chunk_idx * minibatch_size < eval_next_count
 
     def q_next_body(carry):
-        chunk_idx, unique_min_next_q = carry
+        if backup_noise_std is not None:
+            chunk_idx, unique_min_next_q, unique_hard_next_q = carry
+        else:
+            chunk_idx, unique_min_next_q = carry
+            unique_hard_next_q = None
         offset = chunk_idx * minibatch_size
         chunk_groups = jax.lax.dynamic_slice(active_next_groups, (offset,), (minibatch_size,))
         slot_valid = chunk_groups < total
         safe_groups = jnp.where(slot_valid, chunk_groups, chunk_groups[0])
         chunk_rows = safe_unique_next_indices[safe_groups]
-        chunk_min_next_q = _compute_min_next_q(
+        chunk_min_next_q, chunk_hard_next_q = _compute_min_next_q(
             puzzle,
             preproc_fn,
             q_model,
@@ -287,15 +312,25 @@ def _compute_row_independent_policy_targets(
             jax.random.fold_in(target_root_key, chunk_idx),
             jax.random.fold_in(online_root_key, chunk_idx),
             use_double_dqn,
+            backup_noise_std=backup_noise_std,
+            noise_key=derive_backup_noise_key(target_root_key, chunk_idx),
         )
         unique_min_next_q = unique_min_next_q.at[chunk_groups].set(chunk_min_next_q, mode="drop")
+        if unique_hard_next_q is not None:
+            unique_hard_next_q = unique_hard_next_q.at[chunk_groups].set(
+                chunk_hard_next_q, mode="drop"
+            )
+            return chunk_idx + 1, unique_min_next_q, unique_hard_next_q
         return chunk_idx + 1, unique_min_next_q
 
-    _, unique_min_next_q = jax.lax.while_loop(
-        q_next_cond,
-        q_next_body,
-        (jnp.int32(0), jnp.zeros((total,), dtype=min_next_q_dtype)),
-    )
+    zeros = jnp.zeros((total,), dtype=min_next_q_dtype)
+    if backup_noise_std is not None:
+        _, unique_min_next_q, unique_hard_next_q = jax.lax.while_loop(
+            q_next_cond, q_next_body, (jnp.int32(0), zeros, zeros)
+        )
+    else:
+        _, unique_min_next_q = jax.lax.while_loop(q_next_cond, q_next_body, (jnp.int32(0), zeros))
+        unique_hard_next_q = None
 
     selected_neighbors_solved = jnp.logical_or(next_is_solved, jnp.logical_not(has_valid_action))
     target_q = selected_cost + jnp.where(
@@ -304,7 +339,21 @@ def _compute_row_independent_policy_targets(
     target_q = jnp.where(is_solved, 0.0, target_q)
     target_q = jnp.where(has_valid_action, target_q, 0.0)
 
-    return target_q.reshape((-1, 1)), actions.reshape((-1, 1)), is_solved, inverse_state_indices
+    hard_target_q: jax.Array | None = None
+    if unique_hard_next_q is not None:
+        hard_target_q = selected_cost + jnp.where(
+            selected_neighbors_solved, 0.0, unique_hard_next_q[inverse_next_indices]
+        )
+        hard_target_q = jnp.where(is_solved, 0.0, hard_target_q)
+        hard_target_q = jnp.where(has_valid_action, hard_target_q, 0.0).reshape((-1, 1))
+
+    return (
+        target_q.reshape((-1, 1)),
+        actions.reshape((-1, 1)),
+        is_solved,
+        inverse_state_indices,
+        hard_target_q,
+    )
 
 
 def _compute_scan_policy_targets(
@@ -319,7 +368,8 @@ def _compute_scan_policy_targets(
     key: chex.PRNGKey,
     temperature: float,
     use_double_dqn: bool,
-) -> tuple[jax.Array, jax.Array, jax.Array]:
+    backup_noise_std: jax.Array | None = None,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array | None]:
     minibatched_solve_configs = solve_configs.reshape((-1, minibatch_size))
     minibatched_states = states.reshape((-1, minibatch_size))
 
@@ -348,7 +398,7 @@ def _compute_scan_policy_targets(
         selected_neighbors_solved = jnp.logical_or(
             selected_neighbors_solved, jnp.logical_not(has_valid_action)
         )
-        min_next_q = _compute_min_next_q(
+        min_next_q, hard_next_q = _compute_min_next_q(
             puzzle,
             preproc_fn,
             q_model,
@@ -359,18 +409,34 @@ def _compute_scan_policy_targets(
             target_key,
             online_key,
             use_double_dqn,
+            backup_noise_std=backup_noise_std,
+            noise_key=derive_backup_noise_key(target_key),
         )
         target_q = selected_cost + jnp.where(selected_neighbors_solved, 0.0, min_next_q)
         target_q = jnp.where(solved, 0.0, target_q)
         target_q = jnp.where(has_valid_action, target_q, 0.0)
+        if backup_noise_std is not None:
+            hard_target_q = selected_cost + jnp.where(selected_neighbors_solved, 0.0, hard_next_q)
+            hard_target_q = jnp.where(solved, 0.0, hard_target_q)
+            hard_target_q = jnp.where(has_valid_action, hard_target_q, 0.0)
+            return scan_key, (target_q, actions, solved, hard_target_q)
         return scan_key, (target_q, actions, solved)
 
-    _, (target_q, actions, solved) = jax.lax.scan(
+    _, scanned = jax.lax.scan(
         get_minibatched_datasets,
         key,
         (minibatched_solve_configs, minibatched_states),
     )
-    return target_q.reshape((-1, 1)), actions.reshape((-1, 1)), solved.reshape((-1,))
+    if backup_noise_std is not None:
+        target_q, actions, solved, hard_target_q = scanned
+        return (
+            target_q.reshape((-1, 1)),
+            actions.reshape((-1, 1)),
+            solved.reshape((-1,)),
+            hard_target_q.reshape((-1, 1)),
+        )
+    target_q, actions, solved = scanned
+    return target_q.reshape((-1, 1)), actions.reshape((-1, 1)), solved.reshape((-1,)), None
 
 
 def _get_datasets_with_policy(
@@ -387,13 +453,14 @@ def _get_datasets_with_policy(
     k_max: int,
     temperature: float = 1.0 / 3.0,
     use_double_dqn: bool = False,
-    diffusion_cap_slack: float = 0.2,
+    diffusion_cap_slack: float = 0.5,
+    backup_noise_std: jax.Array | None = None,
 ):
     solve_configs = shuffled_path["solve_configs"].reshape((-1,))
     states = shuffled_path["states"].reshape((-1,))
 
     if isinstance(q_model, DistanceModel) and q_model.supports_row_independent_inference:
-        target_q, actions, is_solved, inverse_state_indices = (
+        target_q, actions, is_solved, inverse_state_indices, hard_target_q = (
             _compute_row_independent_policy_targets(
                 puzzle,
                 preproc_fn,
@@ -407,10 +474,11 @@ def _get_datasets_with_policy(
                 key,
                 temperature,
                 use_double_dqn,
+                backup_noise_std=backup_noise_std,
             )
         )
     else:
-        target_q, actions, is_solved = _compute_scan_policy_targets(
+        target_q, actions, is_solved, hard_target_q = _compute_scan_policy_targets(
             puzzle,
             preproc_fn,
             q_model,
@@ -422,6 +490,7 @@ def _get_datasets_with_policy(
             key,
             temperature,
             use_double_dqn,
+            backup_noise_std=backup_noise_std,
         )
         inverse_state_indices = None
 
@@ -442,16 +511,21 @@ def _get_datasets_with_policy(
     # Diffusion Q values describe the trajectory action; cap only rows where the
     # sampled action matches it, with optional slack to avoid one-sided noise truncation.
     same_action = actions == trajectory_actions
-    target_q = jnp.where(
-        same_action, jnp.minimum(target_q, diffusion_q + diffusion_cap_slack), target_q
-    )
+    cap = diffusion_q + diffusion_cap_slack
+    target_q = jnp.where(same_action, jnp.minimum(target_q, cap), target_q)
 
-    return {
+    result = {
         "solve_config": solve_configs,
         "state": states,
         "distance": target_q,
         "action": actions,
     }
+    if hard_target_q is not None:
+        capped_hard_q = jnp.where(same_action, jnp.minimum(hard_target_q, cap), hard_target_q)
+        result["backup_shift_ms"] = jnp.mean(
+            jnp.square(target_q.astype(jnp.float32) - capped_hard_q.astype(jnp.float32))
+        )
+    return result
 
 
 def _compute_diffusion_q(
@@ -572,7 +646,8 @@ def get_qfunction_dataset_builder(
     label: str = "td",
     diffusion_warmup_steps: int = 0,
     non_backtracking_steps: int = 3,
-    diffusion_cap_slack: float = 0.2,
+    diffusion_cap_slack: float = 0.5,
+    use_noisy_argmin: bool = False,
 ):
     if label not in ("td", "diffusion", "warmup_td"):
         raise ValueError(f"Unknown training label: {label!r}")
@@ -649,4 +724,5 @@ def get_qfunction_dataset_builder(
             diffusion_warmup_steps=diffusion_warmup_steps,
         ),
         n_devices=n_devices,
+        accepts_backup_noise_std=bool(use_noisy_argmin),
     )

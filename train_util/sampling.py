@@ -275,6 +275,7 @@ def wrap_dataset_runner(
     diffusion_get_datasets: Callable,
     should_use_diffusion_fn: Callable[[int], bool],
     n_devices: int = 1,
+    accepts_backup_noise_std: bool = False,
 ):
     """Wrap dataset extraction into a runner that handles pmap and diffusion warmup.
 
@@ -296,42 +297,89 @@ def wrap_dataset_runner(
             eval_params["batch_stats"] = state.batch_stats
         return target_params, eval_params
 
-    def build_runner(dataset_extractor: Callable):
+    def _validate_backup_noise_std(backup_noise_std: float) -> float:
+        if not math.isfinite(backup_noise_std) or backup_noise_std < 0.0:
+            raise ValueError(
+                f"backup_noise_std must be finite and non-negative, got {backup_noise_std!r}"
+            )
+        if not accepts_backup_noise_std and backup_noise_std != 0.0:
+            raise ValueError("backup_noise_std > 0 requires accepts_backup_noise_std=True.")
+        return float(backup_noise_std)
+
+    def _sample_flattened_paths(key: chex.PRNGKey):
+        def scan_fn(scan_key, _):
+            scan_key, subkey = jax.random.split(scan_key)
+            paths = jited_create_shuffled_path(subkey)
+            return scan_key, paths
+
+        key_inner, paths = jax.lax.scan(scan_fn, key, None, length=steps)
+        return key_inner, flatten_scanned_paths(paths, dataset_size)
+
+    def build_runner(dataset_extractor: Callable, *, pass_backup_noise_std: bool):
+        if pass_backup_noise_std:
+
+            @jax.jit
+            def noisy_runner(
+                target_params: Any,
+                params: Any,
+                key: chex.PRNGKey,
+                backup_noise_std: jax.Array,
+            ):
+                key_inner, paths = _sample_flattened_paths(key)
+                return dataset_extractor(
+                    target_params,
+                    params,
+                    paths,
+                    key_inner,
+                    backup_noise_std=backup_noise_std,
+                )
+
+            return noisy_runner
+
         @jax.jit
         def runner(target_params: Any, params: Any, key: chex.PRNGKey):
-            def scan_fn(scan_key, _):
-                scan_key, subkey = jax.random.split(scan_key)
-                paths = jited_create_shuffled_path(subkey)
-                return scan_key, paths
-
-            key_inner, paths = jax.lax.scan(scan_fn, key, None, length=steps)
-            paths = flatten_scanned_paths(paths, dataset_size)
-            flatten_dataset = dataset_extractor(target_params, params, paths, key_inner)
-            return flatten_dataset
+            key_inner, paths = _sample_flattened_paths(key)
+            return dataset_extractor(target_params, params, paths, key_inner)
 
         return runner
 
-    default_runner = build_runner(base_get_datasets)
-    diffusion_runner = build_runner(diffusion_get_datasets)
+    default_runner = build_runner(base_get_datasets, pass_backup_noise_std=accepts_backup_noise_std)
+    diffusion_runner = build_runner(diffusion_get_datasets, pass_backup_noise_std=False)
 
-    if n_devices > 1:
-        pmap_default_runner = jax.pmap(default_runner, in_axes=(None, None, 0))
-        pmap_diffusion_runner = jax.pmap(diffusion_runner, in_axes=(None, None, 0))
+    is_multi_device = n_devices > 1
+    active_default_runner = (
+        jax.pmap(
+            default_runner,
+            in_axes=(None, None, 0, None) if accepts_backup_noise_std else (None, None, 0),
+        )
+        if is_multi_device
+        else default_runner
+    )
+    active_diffusion_runner = (
+        jax.pmap(diffusion_runner, in_axes=(None, None, 0)) if is_multi_device else diffusion_runner
+    )
 
-        def get_datasets(state: TrainStateExtended, key: chex.PRNGKey, step: int):
-            target_params, eval_params = _extract_params_from_state(state)
-            keys = jax.random.split(key, n_devices)
-            runner = pmap_diffusion_runner if should_use_diffusion_fn(step) else pmap_default_runner
-            return runner(target_params, eval_params, keys)
-
-        return get_datasets
-
-    def single_device_get_datasets(state: TrainStateExtended, key: chex.PRNGKey, step: int):
+    def get_datasets(
+        state: TrainStateExtended,
+        key: chex.PRNGKey,
+        step: int,
+        backup_noise_std: float = 0.0,
+    ):
+        noise_std = _validate_backup_noise_std(backup_noise_std)
         target_params, eval_params = _extract_params_from_state(state)
-        runner = diffusion_runner if should_use_diffusion_fn(step) else default_runner
-        return runner(target_params, eval_params, key)
+        runner_key = jax.random.split(key, n_devices) if is_multi_device else key
+        if should_use_diffusion_fn(step):
+            return active_diffusion_runner(target_params, eval_params, runner_key)
+        if accepts_backup_noise_std:
+            return active_default_runner(
+                target_params,
+                eval_params,
+                runner_key,
+                jnp.asarray(noise_std, dtype=jnp.float32),
+            )
+        return active_default_runner(target_params, eval_params, runner_key)
 
-    return single_device_get_datasets
+    return get_datasets
 
 
 def _offset_parent_indices_for_scan(parent_indices: chex.Array) -> chex.Array:

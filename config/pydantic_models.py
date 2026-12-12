@@ -199,12 +199,22 @@ class DistTrainOptions(BaseModel):
         description="Fraction of training steps using diffusion targets when label='warmup_td'.",
     )
     diffusion_cap_slack: float = Field(
-        0.2,
+        0.5,
         ge=0.0,
         allow_inf_nan=False,
         description=(
             "Additive noise slack added to the diffusion upper-bound cap on TD targets "
-            "(min(td_target, diffusion + slack)). Default 0.2."
+            "(min(td_target, diffusion + slack)). Default 0.5."
+        ),
+    )
+    noisy_argmin_scale: float = Field(
+        1.0,
+        ge=0.0,
+        allow_inf_nan=False,
+        description=(
+            "Adaptive Gaussian noise multiplier for 1-sample perturbed-argmin Bellman backup "
+            "(sigma_z = scale * EMA(debiased sigma_net); noise perturbs argmin selection only, "
+            "not the backed-up value). Default 1.0; 0.0 disables."
         ),
     )
     debug: bool = False

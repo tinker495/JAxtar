@@ -27,6 +27,7 @@ from qfunction.neuralq.target_dataset_builder import get_qfunction_dataset_build
 from train_util.distance_train_builder import distance_train_builder
 from train_util.distance_train_builder import target_online_gap as _target_online_gap
 from train_util.optimizer import get_learning_rate, init_optimizer_state
+from train_util.sampling import make_diffusion_step_selector
 from train_util.train_logs import (
     LOSS_DIFF_LOG_NAME,
     PRED_LOG_NAME,
@@ -34,6 +35,7 @@ from train_util.train_logs import (
     TrainLogInfo,
 )
 from train_util.train_state import hard_update_target, soft_update_target
+from train_util.util import AdaptiveBackupNoiseTracker
 
 from ..config_utils import enrich_config
 from .train_session import (
@@ -97,26 +99,29 @@ def _should_sync_warmup_transition(
 
 
 _TARGET_MEAN_TAG = "Metrics/target/mean"
+_TD_ERROR_RMS_TAG = "Metrics/td_error/rms"
 
 
 @jax.jit
 def _distance_scalars(
     log_info_leaves: list[TrainLogInfo], target: jax.Array
-) -> tuple[dict[str, jax.Array], tuple[jax.Array, ...]]:
+) -> tuple[dict[str, jax.Array], tuple[jax.Array, ...], jax.Array]:
     scalars = {
         _TARGET_MEAN_TAG: jnp.mean(target),
         "Metrics/target/std": jnp.std(target),
         "Metrics/target/p95": jnp.percentile(target, 95),
     }
     td_error = next((info for info in log_info_leaves if info.name == LOSS_DIFF_LOG_NAME), None)
+    td_error_var = jnp.asarray(float("nan"), dtype=jnp.float32)
     if td_error is not None:
-        scalars["Metrics/td_error/rms"] = td_error.rms
+        scalars[_TD_ERROR_RMS_TAG] = td_error.rms
         scalars["Metrics/td_error/p95"] = jnp.percentile(jnp.abs(td_error.data), 95)
+        td_error_var = jnp.asarray(td_error.variance, dtype=jnp.float32)
     prediction = next((info for info in log_info_leaves if info.name == PRED_LOG_NAME), None)
     if prediction is not None:
         scalars["Metrics/pred/std"] = prediction.std
         scalars["Metrics/pred/p95"] = jnp.percentile(prediction.data, 95)
-    return scalars, tuple(info.mean for info in log_info_leaves if info.log_mean)
+    return scalars, tuple(info.mean for info in log_info_leaves if info.log_mean), td_error_var
 
 
 @jax.jit
@@ -131,9 +136,17 @@ def _get_scalar_values(
         dict[str, jax.Array],
         dict[str, jax.Array],
         tuple[jax.Array, ...],
+        jax.Array,
+        jax.Array,
     ],
 ) -> tuple[
-    np.ndarray, np.ndarray, dict[str, np.ndarray], dict[str, np.ndarray], tuple[np.ndarray, ...]
+    np.ndarray,
+    np.ndarray,
+    dict[str, np.ndarray],
+    dict[str, np.ndarray],
+    tuple[np.ndarray, ...],
+    np.ndarray,
+    np.ndarray,
 ]:
     leaves, structure = jax.tree.flatten(values)
     groups: dict[np.dtype, list[int]] = {}
@@ -281,6 +294,14 @@ def _run_distance_training(
     if train_options.label == "warmup_td":
         diffusion_warmup_steps = max(1, int(steps * train_options.warmup_ratio))
 
+    is_diffusion_step_fn = make_diffusion_step_selector(
+        label=train_options.label,
+        diffusion_warmup_steps=diffusion_warmup_steps,
+    )
+    backup_noise_tracker = AdaptiveBackupNoiseTracker(
+        scale=0.0 if train_options.label == "diffusion" else train_options.noisy_argmin_scale
+    )
+
     dataset_kwargs = {
         "n_devices": n_devices,
         "temperature": train_options.temperature,
@@ -288,6 +309,7 @@ def _run_distance_training(
         "diffusion_warmup_steps": diffusion_warmup_steps,
         "non_backtracking_steps": train_options.sampling_non_backtracking_steps,
         "diffusion_cap_slack": train_options.diffusion_cap_slack,
+        "use_noisy_argmin": backup_noise_tracker.enabled,
     }
     if dataset_extra_kwargs:
         dataset_kwargs.update(dataset_extra_kwargs)
@@ -306,7 +328,10 @@ def _run_distance_training(
 
     print("warming up dataset + train function")
     dataset_key, train_key = jax.random.split(jax.random.PRNGKey(0))
-    compile_with_example(train_fn, train_key, get_datasets(state, dataset_key, 0), state)
+    warmup_dataset = get_datasets(state, dataset_key, 0)
+    warmup_dataset.pop("backup_shift_ms", None)
+    compile_with_example(train_fn, train_key, warmup_dataset, state)
+    del warmup_dataset
 
     eval_interval = (
         max(1, steps // train_options.eval_count) if train_options.eval_count > 0 else steps
@@ -341,21 +366,39 @@ def _run_distance_training(
     last_update_iteration = 0
     latest_eval_mae: float | None = None
 
+    zero_shift = jnp.zeros((), dtype=jnp.float32)
     for i in pbar:
         key, subkey = jax.random.split(key)
-        dataset = get_datasets(state, subkey, i)
+        is_diffusion_step = is_diffusion_step_fn(i)
+        backup_noise_std = 0.0 if is_diffusion_step else backup_noise_tracker.current_std()
+        dataset = get_datasets(state, subkey, i, backup_noise_std=backup_noise_std)
+        raw_shift_ms = dataset.pop("backup_shift_ms", None)
+        shift_ms_scalar = (
+            zero_shift
+            if raw_shift_ms is None
+            else jnp.mean(jnp.asarray(raw_shift_ms, dtype=jnp.float32))
+        )
         target = dataset["distance"]
         state, loss, log_infos, diagnostics = train_fn(key, dataset, state)
         del dataset
         log_info_leaves = jax.tree_util.tree_leaves(
             log_infos, is_leaf=lambda value: isinstance(value, TrainLogInfo)
         )
-        loss_value, lr, diagnostic_scalars, scalars, means = _get_scalar_values(
+        (
+            loss_value,
+            lr,
+            diagnostic_scalars,
+            scalars,
+            means,
+            td_error_var,
+            backup_shift_ms,
+        ) = _get_scalar_values(
             (
                 loss,
                 get_learning_rate(state.opt_state),
                 diagnostics["scalars"],
                 *_distance_scalars(log_info_leaves, target),
+                shift_ms_scalar,
             )
         )
         mean_log_infos = [info for info in log_info_leaves if info.log_mean]
@@ -366,6 +409,16 @@ def _run_distance_training(
         step_scalars.update({name: float(value) for name, value in diagnostic_scalars.items()})
         step_scalars.update({name: float(value) for name, value in scalars.items()})
         step_scalars["Diagnostics/lr"] = float(lr)
+        if backup_noise_tracker.enabled:
+            step_scalars["Metrics/noisy_argmin/std"] = backup_noise_std
+            step_scalars["Metrics/noisy_argmin/sigma_net_est"] = (
+                backup_noise_tracker.estimated_sigma
+            )
+            if not is_diffusion_step:
+                backup_noise_tracker.update(
+                    td_error_var=float(td_error_var),
+                    backup_shift_ms=float(backup_shift_ms),
+                )
 
         discription_logs: dict[str, np.ndarray | float] = {"lr": lr}
         if include_loss_in_progress:
