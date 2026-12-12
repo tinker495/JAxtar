@@ -664,18 +664,16 @@ def _bidirectional_path_parts(
     # Forward pointers run meeting-to-start; reverse them to emit start-to-meeting.
     fwd_indices = list(reversed(fwd_t2r_indices))
     fwd_actions = list(reversed(fwd_t2r_actions))
-    fwd_states = [bi_result.forward.hashtable[HashIdx(index=jnp.uint32(i))] for i in fwd_indices]
+    fwd_states = bi_result.forward.get_path_states(fwd_indices)
 
     # Backward half: meeting -> goal (follow parent pointers toward the backward root).
     # Contract (puxle convention): the i-th inverse neighbour is a predecessor state from which
     # applying *forward* action i reaches the current state.
     # With that convention, the stored actions are already forward actions (no inversion needed).
     # If a puzzle violates this convention, reconstructed action sequences will be incorrect.
-    bwd_states = [
-        bi_result.backward.hashtable[HashIdx(index=jnp.uint32(i))] for i in bwd_indices[1:]
-    ]
+    bwd_states = bi_result.backward.get_path_states(bwd_indices[1:])
 
-    return fwd_actions + bwd_actions, fwd_states + bwd_states, fwd_indices, bwd_indices
+    return fwd_actions + bwd_actions, [*fwd_states, *bwd_states], fwd_indices, bwd_indices
 
 
 def reconstruct_bidirectional_path(

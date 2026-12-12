@@ -8,6 +8,7 @@ deferred family (A*-D, Q*) lives in `search_base_deferred.py`.
 """
 
 import math
+from collections.abc import Sequence
 from dataclasses import replace
 from functools import partial
 from typing import Annotated, Callable, TypeVar
@@ -576,10 +577,14 @@ class SearchResult:
         # Each child owns its incoming action. Transfer the path's actions together
         # before host normalization would synchronize on each scalar.
         raw_actions = jax.device_get(search_result.parent.action[slots[1:]])
-        path = [HashIdx(index=jnp.uint32(slot)) for slot in slots[:-1]]
-        path.append(search_result.solved_idx.hashidx)
-        states = tuple(search_result.get_state(idx) for idx in path)
-        dists = tuple(float(d) for d in jax.device_get(reverse_dists[: len(path)])[::-1])
+        # The final slot is the solved state. A malformed signed start
+        # bypasses the walk and still exposes the original solved state.
+        states = (
+            search_result.get_path_states(slots)
+            if len(slots)
+            else (search_result.get_state(search_result.solved_idx.hashidx),)
+        )
+        dists = tuple(float(d) for d in jax.device_get(reverse_dists[: len(states)])[::-1])
 
         return SolutionTrace.from_raw(
             solved=True,
@@ -601,6 +606,15 @@ class SearchResult:
             parent_indices=search_result.parent.hashidx.index,
             solved_index=solved_index,
         )
+
+    def get_path_states(
+        search_result, slots: Sequence[int] | np.ndarray
+    ) -> tuple[Puzzle.State, ...]:
+        """Resolve the host parent walk without changing device state types."""
+        read_slots = getattr(search_result.hashtable, "read_slots", None)
+        if read_slots is not None:
+            return read_slots(slots)
+        return tuple(search_result.get_state(HashIdx(index=jnp.uint32(i))) for i in slots)
 
     def get_state(search_result, idx: HashIdx) -> Puzzle.State:
         """
