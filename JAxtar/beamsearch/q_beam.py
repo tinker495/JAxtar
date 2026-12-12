@@ -118,7 +118,7 @@ def _qbeam_loop_builder(
                 flat_states,
                 parent_trace_matrix.reshape(flat_count),
                 search_result.trace_state,
-                search_result.trace_parent,
+                search_result.parent_links,
                 non_backtracking_steps,
             )
             flat_valid = jnp.logical_and(flat_valid, allowed_mask)

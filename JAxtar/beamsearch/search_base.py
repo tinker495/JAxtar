@@ -30,6 +30,18 @@ TRACE_INVALID_INT = int(jnp.iinfo(TRACE_INDEX_DTYPE).max)
 TRACE_INVALID = jnp.array(TRACE_INVALID_INT, dtype=TRACE_INDEX_DTYPE)
 
 
+def _absolute_parents(links: jax.Array, rows: jax.Array) -> jax.Array:
+    """Decode only the requested links. Narrow beams store backward distances."""
+    if links.dtype == jnp.uint16:
+        # The root and unused rows have no predecessor.
+        return jnp.where(
+            links != 0,
+            rows.astype(TRACE_INDEX_DTYPE) - links.astype(TRACE_INDEX_DTYPE),
+            TRACE_INVALID,
+        )
+    return links
+
+
 @partial(jax.jit, static_argnames=("max_steps",))
 def _reconstruct_trace_indices(
     trace_parent: jax.Array,
@@ -39,7 +51,7 @@ def _reconstruct_trace_indices(
 ) -> tuple[jax.Array, jax.Array]:
     # Read the winning slot inside the walk. A negative slot has no path.
     start_node = jnp.where(solved_idx >= 0, active_trace[solved_idx], TRACE_INVALID)
-    path_idx = jnp.full((max_steps,), TRACE_INVALID, dtype=trace_parent.dtype)
+    path_idx = jnp.full((max_steps,), TRACE_INVALID, dtype=TRACE_INDEX_DTYPE)
 
     def _cond(carry):
         idx, step, *_ = carry
@@ -48,7 +60,7 @@ def _reconstruct_trace_indices(
     def _body(carry):
         idx, step, path_idx = carry
         path_idx = path_idx.at[step].set(idx)
-        next_idx = trace_parent[idx]
+        next_idx = _absolute_parents(trace_parent[idx], idx)
         return next_idx, step + 1, path_idx
 
     init = (
@@ -81,7 +93,7 @@ class BeamSearchResult:
     solved: jax.Array
     solved_idx: jax.Array
     generated_size: jax.Array
-    trace_parent: jax.Array
+    parent_links: jax.Array
     trace_action: jax.Array
     trace_dist: jax.Array
     trace_state: Xtructurable
@@ -105,7 +117,12 @@ class BeamSearchResult:
         generated_size = jnp.array(1, dtype=jnp.int32)
 
         trace_capacity = (max_depth + 1) * beam_width
-        trace_parent = jnp.full((trace_capacity,), TRACE_INVALID, dtype=TRACE_INDEX_DTYPE)
+        # Parents always belong to the preceding depth. Distances between
+        # their rows and the child are in [1, 2 * beam_width - 1].
+        if 2 * beam_width - 1 <= jnp.iinfo(jnp.uint16).max:
+            parent_links = jnp.zeros((trace_capacity,), dtype=jnp.uint16)
+        else:
+            parent_links = jnp.full((trace_capacity,), TRACE_INVALID, dtype=TRACE_INDEX_DTYPE)
         trace_action = jnp.full((trace_capacity,), ACTION_PAD, dtype=ACTION_DTYPE)
         trace_dist = jnp.full((trace_capacity,), jnp.inf, dtype=KEY_DTYPE)
         active_trace = jnp.full((beam_width,), TRACE_INVALID, dtype=TRACE_INDEX_DTYPE)
@@ -122,12 +139,20 @@ class BeamSearchResult:
             solved=solved,
             solved_idx=solved_idx,
             generated_size=generated_size,
-            trace_parent=trace_parent,
+            parent_links=parent_links,
             trace_action=trace_action,
             trace_dist=trace_dist,
             trace_state=trace_state,
             active_trace=active_trace,
         )
+
+    @property
+    def trace_parent(self) -> jax.Array:
+        """Absolute parent rows for consumers inspecting the complete trace."""
+        if self.parent_links.dtype == TRACE_INDEX_DTYPE:
+            return self.parent_links
+        rows = jnp.arange(self.parent_links.shape[0], dtype=TRACE_INDEX_DTYPE)
+        return _absolute_parents(self.parent_links, rows)
 
     def filled_mask(self) -> jax.Array:
         return jnp.isfinite(self.cost)
@@ -146,17 +171,17 @@ class BeamSearchResult:
         return self.dist[int(idx)]
 
     def _solved_trace_indices(self):
-        capacity = self.trace_parent.shape[0]
+        capacity = self.parent_links.shape[0]
         # One row per depth plus one extra row to distinguish a malformed chain
         # from a complete path at max_depth without another device synchronization.
         depth_budget = min(self.max_depth + 2, capacity)
         path_idx, length = _reconstruct_trace_indices(
-            self.trace_parent, self.active_trace, self.solved_idx, depth_budget
+            self.parent_links, self.active_trace, self.solved_idx, depth_budget
         )
         length = int(jax.device_get(length))
         if length == depth_budget and depth_budget < capacity:
             path_idx, length = _reconstruct_trace_indices(
-                self.trace_parent, self.active_trace, self.solved_idx, capacity
+                self.parent_links, self.active_trace, self.solved_idx, capacity
             )
             length = int(jax.device_get(length))
         if length == 0:
@@ -230,8 +255,6 @@ class BeamSearchResult:
         selected_valid: jax.Array,
     ) -> "BeamSearchResult":
         parent_trace_ids = self.active_trace[selected_parents]
-        invalid_parent = jnp.full_like(parent_trace_ids, TRACE_INVALID)
-        parent_trace_ids = jnp.where(selected_valid, parent_trace_ids, invalid_parent)
 
         next_depth_idx = jnp.minimum(self.depth + 1, self.max_depth)
         trace_offset = next_depth_idx.astype(TRACE_INDEX_DTYPE) * jnp.asarray(
@@ -245,7 +268,16 @@ class BeamSearchResult:
             selected_actions.astype(ACTION_DTYPE),
             jnp.full_like(selected_actions, ACTION_PAD),
         )
-        self.trace_parent = self.trace_parent.at[next_trace_ids].set(parent_trace_ids)
+        if self.parent_links.dtype == jnp.uint16:
+            distance = (next_trace_ids - parent_trace_ids).astype(jnp.uint16)
+            has_parent = selected_valid & (parent_trace_ids != TRACE_INVALID)
+            links = jnp.where(has_parent, distance, jnp.uint16(0))
+        else:
+            links = jnp.where(selected_valid, parent_trace_ids, TRACE_INVALID)
+        # Every lane writes one distinct slot of this depth, including padding.
+        self.parent_links = self.parent_links.at[next_trace_ids].set(
+            links, indices_are_sorted=True, unique_indices=True
+        )
         self.trace_action = self.trace_action.at[next_trace_ids].set(trace_actions)
         self.trace_dist = self.trace_dist.at[next_trace_ids].set(selected_dists)
         self.trace_state = self.trace_state.at[next_trace_ids].set(selected_states)
@@ -375,7 +407,7 @@ def non_backtracking_mask(
         matches = jnp.logical_and(matches, valid)
         blocked = jnp.logical_or(blocked, matches)
 
-        parent_ids = trace_parent[safe_ids_int]
+        parent_ids = _absolute_parents(trace_parent[safe_ids_int], safe_ids_int)
         parent_ids = jnp.where(valid, parent_ids, TRACE_INVALID)
         return (parent_ids, blocked), None
 

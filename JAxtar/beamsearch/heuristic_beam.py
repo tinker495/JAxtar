@@ -114,7 +114,7 @@ def _heuristic_beam_loop_builder(
                 flat_states,
                 flat_parent_trace,
                 search_result.trace_state,
-                search_result.trace_parent,
+                search_result.parent_links,
                 non_backtracking_steps,
             ).reshape(child_shape)
             child_valid = jnp.logical_and(child_valid, allowed_mask)
