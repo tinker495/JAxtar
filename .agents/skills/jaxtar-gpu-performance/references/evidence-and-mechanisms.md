@@ -75,6 +75,47 @@ Compile the **actual downstream public `JAxtar` solver step** (not an isolated m
 | **Final thunk sequence** | `*.thunk_sequence.txt` | Counts of `kCommandBuffer`, `kConditional`, `kWhile`, `kCopy`, `kCustomKernel`, `kCublasLtMatmul`. Flag any growth in `kConditional` or `kCopy`. | Actual elapsed GPU time and dynamic conditional branch frequency. |
 | **PTX** | Dumped `.ptx` modules | Predicated guards on atomic updates/writes, memory coalescing, register/spill indicators. | Real occupancy, L2 cache behavior, and command-buffer replay overhead. |
 
+### Pair offline compiler observations
+
+Use the skill's [comparison helper](../scripts/offline_comparison.py) in a local
+study driver. From the repository root, put
+`.agents/skills/jaxtar-gpu-performance/scripts` on `PYTHONPATH`. Start a fresh
+JSONL file per arm under `runs/<study>/`. After each compilation, pair the memory
+analysis with that executable's final numbered `.thunk_sequence.txt` or
+`.thunk_sequence.txt.gz` dump. Write one line per distinct case.
+
+```python
+from offline_comparison import comparison_table, snapshot
+
+settings = dict(
+    solver=solver, puzzle=puzzle_name, batch_size=batch_size,
+    max_nodes=max_nodes, max_path_len=max_path_len,
+    input_sha256=input_digest, target_sha256=target_config_digest,
+    jax_version=jax.__version__, precision=precision,
+    compiler_options=compiler_options, xla_flags=shared_xla_flags,
+    solver_options=solver_options, lock=lock_digest,
+)
+with arm_path.open("a", encoding="utf-8") as stream:
+    print(snapshot(case, settings, compiled.memory_analysis(), thunk_path), file=stream)
+
+# Once both arms are complete, join by case name in any order.
+with baseline_path.open(encoding="utf-8") as base, candidate_path.open(encoding="utf-8") as new:
+    print(comparison_table(base, new))
+```
+
+Use the same descriptive case name in both arms, including shape and variant.
+Supply full SHA-256 digests, positive dimensions and the effective solver and
+compiler options as JSON objects. Represent infinite bounds as strings. Include
+checkpoint or dataset hashes when applicable. Keep revision SHAs and dump paths
+separate. The helper compares all settings and reports missing, duplicate or
+mismatched cases before returning a table.
+
+Capture after compilation finishes and archive each original dump. The numbered
+XLA dumps used here have no final entry count. Losing a final independent entry can leave valid
+numbering. Check a restored dump against its own snapshot's `thunk_sha256`
+(SHA-256 of the uncompressed bytes). Inspect HLO and PTX for causes and measure
+latency and peak memory on hardware before drawing performance conclusions.
+
 ## 5. Abstract Hardware Failure Mechanisms
 
 Screen every hypothesis against these structural failure modes (and verify subsystem-specific precedents via Step 1 live 3-repo history recon):
