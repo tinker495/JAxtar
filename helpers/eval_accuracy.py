@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Any
 
 import jax
 import jax.numpy as jnp
 import numpy as np
-import xtructure.numpy as xnp
 from puxle import Puzzle
 
 from helpers.eval_set import DistanceEvalSet
@@ -20,6 +20,13 @@ from neural_util.neural_distance_base import NeuralDistanceBase
 from qfunction.neuralq.neuralq_base import NeuralQFunction
 
 
+@partial(jax.jit, static_argnums=2)
+def _pad_pairs(solve_configs: Any, states: Any, size: int) -> tuple[Any, Any]:
+    # Share one index vector across leaves and avoid materializing the tail twice.
+    rows = jnp.minimum(jnp.arange(size, dtype=jnp.int32), states.shape[0] - 1)
+    return solve_configs[rows], states[rows]
+
+
 def _pad_and_chunk_pairs(
     solve_configs: Any,
     states: Any,
@@ -29,19 +36,12 @@ def _pad_and_chunk_pairs(
     n_valid = int(states.shape[0])
     num_chunks = (n_valid + chunk_size - 1) // chunk_size
     padded_total = num_chunks * chunk_size
-    pad_count = padded_total - n_valid
-
-    sc_padded = solve_configs
-    st_padded = states
-    if pad_count > 0:
-        # Repeat the last valid row so norm layers and transition calls never see zero-padded states.
-        pad_idx = jnp.full((pad_count,), n_valid - 1, dtype=jnp.int32)
-        sc_padded = xnp.concatenate([solve_configs, solve_configs[pad_idx]])
-        st_padded = xnp.concatenate([states, states[pad_idx]])
+    if padded_total > n_valid:
+        solve_configs, states = _pad_pairs(solve_configs, states, padded_total)
 
     return (
-        sc_padded.reshape((num_chunks, chunk_size)),
-        st_padded.reshape((num_chunks, chunk_size)),
+        solve_configs.reshape((num_chunks, chunk_size)),
+        states.reshape((num_chunks, chunk_size)),
         padded_total,
     )
 
