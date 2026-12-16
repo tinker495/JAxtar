@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from functools import lru_cache
+from functools import lru_cache, partial
 from typing import List
 
 import jax
@@ -16,9 +16,10 @@ from JAxtar.solution_trace import SolutionTrace
 
 ACTION_PAD_INT = int(np.iinfo(np.dtype(ACTION_DTYPE)).max)
 
-# Bucketed batch size for one-shot path dist evaluation; padding to the bucket
-# keeps the jit cache at one entry across varying path lengths.
+# Reuse compiled shapes across path lengths. Transition blocks stay small
+# to bound the work and memory spent past an unreachable action.
 _PATH_DIST_BUCKET = 32
+_TRANSITION_BLOCK = 4
 
 
 @lru_cache(maxsize=8)
@@ -86,6 +87,29 @@ def build_path_steps_from_trace(
     )
 
 
+@partial(jax.jit, static_argnums=0)
+def _trace_costs(batched_get_actions, solve_config, states, actions, filled):
+    """Request only the costs so unused successor buffers can be eliminated."""
+    _, costs = batched_get_actions(solve_config, xnp.stack(states), actions, filled)
+    return costs
+
+
+def _trace_step_costs(puzzle, solve_config, states, actions):
+    """Replay independent edges in fixed-size blocks, leaving later blocks lazy."""
+    for start in range(0, len(actions), _TRANSITION_BLOCK):
+        block = actions[start : start + _TRANSITION_BLOCK]
+        n = len(block)
+        pad = _TRANSITION_BLOCK - n
+        costs = _trace_costs(
+            puzzle.batched_get_actions,
+            solve_config,
+            states[start : start + n] + [states[start]] * pad,
+            np.asarray(block + [0] * pad, dtype=np.int32),
+            np.arange(_TRANSITION_BLOCK) < n,
+        )
+        yield from jax.device_get(costs)[:n]
+
+
 def _materialise_path(
     puzzle,
     solve_config,
@@ -111,15 +135,32 @@ def _materialise_path(
     path_states = [state]
     path_costs = [running_cost]
 
+    # Complete traces already contain every predecessor, so their transitions
+    # are independent. Keep accumulation and truncation in the original order.
+    n = len(action_sequence)
+    costs = None
+    if (
+        n > 1
+        and isinstance(puzzle, Puzzle)
+        and states_list is not None
+        and len(states_list) > n
+        and all(0 <= action < puzzle.action_size for action in action_sequence)
+        and all(s is not None for s in states_list[: n + 1])
+    ):
+        costs = _trace_step_costs(puzzle, solve_config, states_list, action_sequence)
+
     for depth, action_val in enumerate(action_sequence):
-        successor, transition_cost = puzzle.get_actions(solve_config, state, action_val)
-        step_cost = float(transition_cost)
+        next_state = _traced(states_list, depth + 1)
+        if costs is None:
+            successor, transition_cost = puzzle.get_actions(solve_config, state, action_val)
+            if next_state is None:
+                next_state = successor
+            step_cost = float(transition_cost)
+        else:
+            step_cost = float(next(costs))
         if not np.isfinite(step_cost):
             return path_states, path_costs, action_sequence[:depth]
         running_cost += step_cost
-        next_state = _traced(states_list, depth + 1)
-        if next_state is None:
-            next_state = successor
 
         path_states.append(next_state)
         path_costs.append(running_cost)
