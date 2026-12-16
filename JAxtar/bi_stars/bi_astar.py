@@ -367,6 +367,9 @@ def _bi_astar_loop_builder(
             neighbour_keys,
             vals,
             final_process_mask_reshaped,
+            # New slots improve an infinite cost. The stable partition therefore
+            # puts all accepted lanes first, including improved rediscoveries.
+            prefix_rows=True,
         )
 
         # Pop next batch
