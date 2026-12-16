@@ -41,6 +41,7 @@ from JAxtar.solution_trace import (
 
 # Target valid-entry fill ratio at which the PQ refill loop stops popping extra blocks.
 BATCH_REFILL_TARGET_RATIO = 0.85
+_SHORT_PATH_SIZE = 64
 
 SearchResultT = TypeVar("SearchResultT", bound="SearchResult")
 
@@ -249,6 +250,13 @@ def search_continues(
     solved = puzzle.batched_is_solved(solve_config, states)
     solved = jnp.logical_and(solved, filled)
     return jnp.logical_and(size_cond, ~solved.any())
+
+
+@jax.jit
+def _read_trace_columns(
+    actions: jax.Array, reverse_dists: jax.Array, slots: jax.Array
+) -> tuple[jax.Array, jax.Array]:
+    return actions[slots[1:]], reverse_dists[: slots.size]
 
 
 @partial(jax.jit, static_argnames=("max_steps",))
@@ -490,7 +498,7 @@ class SearchResult:
 
         # Most traces fit a small fixed buffer. If the walk fills it, retry with
         # the original full budget to preserve long paths and cycle diagnostics.
-        for budget in (min(64, max_steps), max_steps):
+        for budget in (min(_SHORT_PATH_SIZE, max_steps), max_steps):
             path_idx, path_costs, path_dists, length, cost_drop = _reconstruct_path_arrays(
                 search_result.parent.hashidx.index,
                 search_result.cost,
@@ -574,9 +582,14 @@ class SearchResult:
 
         action_pad = action_pad_int(ACTION_DTYPE)
         slots, reverse_dists = search_result._read_solved_path()
-        # Each child owns its incoming action. Transfer the path's actions together
-        # before host normalization would synchronize on each scalar.
-        raw_actions = jax.device_get(search_result.parent.action[slots[1:]])
+        # Bucket the final reads too. Otherwise every new length compiles a
+        # separate child-action gather and distance slice.
+        n = max(1, len(slots))
+        padded = np.zeros(n + (-n % _SHORT_PATH_SIZE), dtype=np.int32)
+        padded[: len(slots)] = slots
+        actions, distances = jax.device_get(
+            _read_trace_columns(search_result.parent.action, reverse_dists, padded)
+        )
         # The final slot is the solved state. A malformed signed start
         # bypasses the walk and still exposes the original solved state.
         states = (
@@ -584,11 +597,11 @@ class SearchResult:
             if len(slots)
             else (search_result.get_state(search_result.solved_idx.hashidx),)
         )
-        dists = tuple(float(d) for d in jax.device_get(reverse_dists[: len(states)])[::-1])
+        dists = tuple(float(d) for d in distances[:n][::-1])
 
         return SolutionTrace.from_raw(
             solved=True,
-            raw_actions=raw_actions,
+            raw_actions=actions[: n - 1],
             action_pad=action_pad,
             states=states,
             dists=dists,
