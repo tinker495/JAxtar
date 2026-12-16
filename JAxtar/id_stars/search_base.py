@@ -77,7 +77,10 @@ def apply_non_backtracking(
         matches = jnp.logical_and(matches, valid_trail)
         return jnp.logical_or(carry, matches)
 
-    blocked = jax.lax.fori_loop(0, non_backtracking_steps, _loop, blocked)
+    # Inline short trails in both frontier and DFS so they need no nested device loop.
+    blocked = jax.lax.fori_loop(
+        0, non_backtracking_steps, _loop, blocked, unroll=non_backtracking_steps <= 3
+    )
     return jnp.logical_and(valid_mask, jnp.logical_not(blocked))
 
 
