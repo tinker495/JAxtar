@@ -49,7 +49,7 @@ from JAxtar.stars.common import (
     insert_priority_queue_batches,
     resolve_min_expand_states,
 )
-from JAxtar.stars.search_base_eager import EagerSearchResult
+from JAxtar.stars.search_base_eager import EagerSearchResult, row_heuristics
 from JAxtar.utils.array_ops import stable_partition_three
 from JAxtar.utils.batch_switcher import variable_batch_switcher_builder
 
@@ -306,49 +306,19 @@ def _bi_astar_loop_builder(
         new_states_mask = flatten_is_new.reshape(unflatten_shape)
         final_process_mask_reshaped = flatten_final_process_mask.reshape(unflatten_shape)
 
-        # Each new state is a present representative from parallel_insert.
-        # Filtering, reordering and slicing keep its cache slot unique, even
-        # when the opposite direction already owns the shared table entry.
-        def _new_states(sr: EagerSearchResult, vals, neighbour, new_states_mask):
-            neighbour_heur = variable_heuristic_batch_switcher(
-                heuristic_params, neighbour, new_states_mask
-            ).astype(KEY_DTYPE)
-            sr.dist = xnp.update_on_condition(
-                sr.dist,
-                vals.hashidx.index,
-                new_states_mask,
-                neighbour_heur,
-                unique_indices=True,
-            )
-            # Preserve cached dists on non-new lanes so improved old states in a mixed
-            # row do not inherit the switcher's +inf padding.
-            cached_heur = sr.dist[vals.hashidx.index]
-            return sr, jnp.where(new_states_mask, neighbour_heur, cached_heur)
-
-        def _old_states(sr: EagerSearchResult, vals, neighbour, new_states_mask):
-            neighbour_heur = sr.dist[vals.hashidx.index]
-            return sr, neighbour_heur
-
-        def _scan(sr: EagerSearchResult, val):
-            vals, neighbour, new_states_mask = val
-            sr, neighbour_heur = jax.lax.cond(
-                jnp.any(new_states_mask),
-                _new_states,
-                _old_states,
-                sr,
-                vals,
-                neighbour,
-                new_states_mask,
-            )
-            neighbour_key = (cost_weight * vals.cost + neighbour_heur).astype(KEY_DTYPE)
-            return sr, neighbour_key
-
         if use_heuristic:
-            search_result, neighbour_keys = jax.lax.scan(
-                _scan,
-                search_result,
-                (vals, neighbours_reshaped, new_states_mask),
+            search_result.dist, neighbour_heurs = row_heuristics(
+                heuristic.batched_distance,
+                variable_heuristic_batch_switcher,
+                heuristic_params,
+                neighbours_reshaped,
+                vals,
+                new_states_mask,
+                search_result.dist,
+                sr_batch_size,
+                action_size,
             )
+            neighbour_keys = (cost_weight * vals.cost + neighbour_heurs).astype(KEY_DTYPE)
         else:
             # A fixed-target heuristic cannot score the reverse direction. Every
             # new representative gets the same zero distance, regardless of row.
