@@ -19,7 +19,7 @@ ACTION_PAD_INT = int(np.iinfo(np.dtype(ACTION_DTYPE)).max)
 # Reuse compiled shapes across path lengths. Transition blocks stay small
 # to bound the work and memory spent past an unreachable action.
 _PATH_DIST_BUCKET = 32
-_TRANSITION_BLOCK = 4
+_TRANSITION_BLOCK = 16
 
 
 @lru_cache(maxsize=8)
@@ -96,18 +96,20 @@ def _trace_costs(batched_get_actions, solve_config, states, actions, filled):
 
 def _trace_step_costs(puzzle, solve_config, states, actions):
     """Replay independent edges in fixed-size blocks, leaving later blocks lazy."""
-    for start in range(0, len(actions), _TRANSITION_BLOCK):
-        block = actions[start : start + _TRANSITION_BLOCK]
-        n = len(block)
-        pad = _TRANSITION_BLOCK - n
+    n = len(actions)
+    pad = -n % _TRANSITION_BLOCK
+    padded_actions = np.asarray(actions + [0] * pad, dtype=np.int32)
+    filled = np.arange(n + pad) < n
+    for start in range(0, n, _TRANSITION_BLOCK):
+        stop = start + _TRANSITION_BLOCK
         costs = _trace_costs(
             puzzle.batched_get_actions,
             solve_config,
-            states[start : start + n] + [states[start]] * pad,
-            np.asarray(block + [0] * pad, dtype=np.int32),
-            np.arange(_TRANSITION_BLOCK) < n,
+            states[start : min(stop, n)] + [states[start]] * max(0, stop - n),
+            padded_actions[start:stop],
+            filled[start:stop],
         )
-        yield from jax.device_get(costs)[:n]
+        yield from jax.device_get(costs)[: n - start]
 
 
 def _materialise_path(
