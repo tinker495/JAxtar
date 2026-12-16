@@ -25,10 +25,10 @@ def _read_parent_block(indices: jax.Array, actions: jax.Array, idx: jax.Array) -
     # Unroll a short block so the serial pointer loads share one device dispatch.
     # Entries past a root are discarded by the host before they can be observed.
     slots = [idx]
-    for _ in range(7):
+    for _ in range(15):
         slots.append(indices[slots[-1]])
-    slot_array = jnp.stack(slots)
-    return jnp.stack((indices[slot_array], actions[slot_array]), axis=1)
+    parents = jnp.stack([*slots[1:], indices[slots[-1]]])
+    return jnp.stack((parents, actions[jnp.stack(slots)]), axis=1)
 
 
 @jax.jit
@@ -57,7 +57,7 @@ def walk_meeting_chains(
         )
         and min(forward_limit, backward_limit) > 0
     ):
-        forward_idx = backward_idx = jnp.uint32(start_index)
+        forward_idx = backward_idx = np.uint32(start_index)
         blocks = []
         remaining = min(forward_limit, backward_limit)
         while remaining > 0:
@@ -125,7 +125,7 @@ def walk_parent_chain(
             block = _first_block
             if block is None:
                 block = jax.device_get(
-                    _read_parent_block(index_column, action_column, jnp.uint32(idx))
+                    _read_parent_block(index_column, action_column, np.uint32(idx))
                 )
             _first_block = None
             for parent_idx, action in block[: max_steps - len(actions)]:
