@@ -155,7 +155,9 @@ class NeuralDistanceBase:
         )
         aligned_params = align_params_dtype(params, PARAM_DTYPE)
         try:
-            merged_params = merge_params(instance.get_new_params(), aligned_params)
+            # The strict merge replaces every leaf. Trace the expected tree without
+            # allocating random weights, then validate the loaded values with apply.
+            merged_params = merge_params(jax.eval_shape(instance.get_new_params), aligned_params)
             instance.model.apply(
                 merged_params,
                 instance._sample_input(),
