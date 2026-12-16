@@ -32,11 +32,13 @@ def _read_parent_block(indices: jax.Array, actions: jax.Array, idx: jax.Array) -
 
 
 @jax.jit
-def _read_meeting_blocks(forward: Parent, backward: Parent, idx: jax.Array) -> jax.Array:
+def _read_meeting_blocks(
+    forward: Parent, backward: Parent, forward_idx: jax.Array, backward_idx: jax.Array
+) -> jax.Array:
     return jnp.stack(
         (
-            _read_parent_block(forward.hashidx.index, forward.action, idx),
-            _read_parent_block(backward.hashidx.index, backward.action, idx),
+            _read_parent_block(forward.hashidx.index, forward.action, forward_idx),
+            _read_parent_block(backward.hashidx.index, backward.action, backward_idx),
         )
     )
 
@@ -44,7 +46,7 @@ def _read_meeting_blocks(forward: Parent, backward: Parent, idx: jax.Array) -> j
 def walk_meeting_chains(
     forward: Parent, backward: Parent, start_index: int, forward_limit: int, backward_limit: int
 ) -> tuple[tuple[list[int], list[int]], tuple[list[int], list[int]]]:
-    """Both chains start at the same slot, so fetch their first blocks in one transfer."""
+    """Fetch paired blocks while both chains have more parents to read."""
     forward_block = backward_block = None
     if (
         all(
@@ -55,8 +57,26 @@ def walk_meeting_chains(
         )
         and min(forward_limit, backward_limit) > 0
     ):
-        forward_block, backward_block = jax.device_get(
-            _read_meeting_blocks(forward, backward, jnp.uint32(start_index))
+        forward_idx = backward_idx = jnp.uint32(start_index)
+        blocks = []
+        remaining = min(forward_limit, backward_limit)
+        while remaining > 0:
+            pair = jax.device_get(
+                _read_meeting_blocks(forward, backward, forward_idx, backward_idx)
+            )
+            blocks.append(pair)
+            remaining -= pair.shape[1]
+            # A root sentinel or malformed link ends the shared prefix. Let
+            # walk_parent_chain handle the longer tail and all diagnostics.
+            if (
+                remaining <= 0
+                or pair[0, :, 0].max() >= len(forward.hashidx.index)
+                or pair[1, :, 0].max() >= len(backward.hashidx.index)
+            ):
+                break
+            forward_idx, backward_idx = pair[:, -1, 0]
+        forward_block, backward_block = (
+            blocks[0] if len(blocks) == 1 else np.concatenate(blocks, axis=1)
         )
     return (
         walk_parent_chain(forward, start_index, forward_limit, _first_block=forward_block),
