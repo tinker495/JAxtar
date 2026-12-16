@@ -14,6 +14,8 @@ uv run --no-sync benchmark astar -b 10K --sample-limit 6
 - Check `config.json` and `results.csv` for the actual configuration and ordered sample IDs. Replay the same IDs, limits, checkpoint, and precision on every arm. The sample limit shortens the run without changing the batch. Extend the paired sample set for uncertain results. Split sustained runs into identical ID blocks if cooling requires it.
 - Compile the same caller and shapes offline. Keep smaller batches, generated puzzles, alternative models, quantization, and ID depth 512 as separate diagnostic or guardrail tracks. If capacity prevents the primary run, report the constraint and leave that result unmeasured.
 - Pair synchronized `search_time_s` with generated nodes, solved status, cost, actions, and legal replay. Measure path reconstruction, verification, model evaluation, and compilation separately when touched. Attribute gains to the measured phase. A faster post-search operation alone does not establish faster search.
+- Time elapsed work with a monotonic clock such as `time.perf_counter()`. If a reported duration falls outside the interval around the same synchronized call, preserve the raw output and repeat the affected pair. Record the clock used for the comparison.
+- Apply the [Gate 1 scope](../../jaxtar-gpu-pr-triage/references/classification-and-harness.md#gate-1-by-measured-phase) to the claimed operation. Use the [paired measurement plan](../../jaxtar-gpu-pr-triage/references/classification-and-harness.md#paired-measurements) for fresh and saved observations.
 
 ## 1. Target Scope & Kernel-Chain Ownership Map (`PuXle → Xtructure → JAxtar`)
 
@@ -101,12 +103,19 @@ analysis with that executable's final numbered `.thunk_sequence.txt` or
 from offline_comparison import comparison_table, snapshot
 
 settings = dict(
-    solver=solver, puzzle=puzzle_name, batch_size=batch_size,
-    max_nodes=max_nodes, max_path_len=max_path_len,
-    input_sha256=input_digest, target_sha256=target_config_digest,
-    jax_version=jax.__version__, precision=precision,
-    compiler_options=compiler_options, xla_flags=shared_xla_flags,
-    solver_options=solver_options, lock=lock_digest,
+    solver=solver,
+    puzzle=puzzle_name,
+    batch_size=batch_size,
+    max_nodes=max_nodes,
+    max_path_len=max_path_len,
+    input_sha256=input_digest,
+    target_sha256=target_config_digest,
+    jax_version=jax.__version__,
+    precision=precision,
+    compiler_options=compiler_options,
+    xla_flags=shared_xla_flags,
+    solver_options=solver_options,
+    lock=lock_digest,
 )
 with arm_path.open("a", encoding="utf-8") as stream:
     print(snapshot(case, settings, compiled.memory_analysis(), thunk_path), file=stream)
