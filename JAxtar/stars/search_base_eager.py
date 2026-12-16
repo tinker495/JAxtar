@@ -231,6 +231,74 @@ def _unique_sort_merge_and_split(k1, v1, k2, v2, batch_size: int):
     return main_keys, main_vals, overflow_keys, overflow_vals
 
 
+def row_heuristics(
+    heuristic_fn,
+    switcher,
+    params,
+    neighbours,
+    vals: Current,
+    new_states_mask,
+    dist,
+    batch_size: int,
+    action_size: int,
+):
+    """Heuristic values for every action row, calling the network only where states are new.
+
+    New states sit at the front of the partitioned batch, so the rows that need the
+    network are a prefix: ``n_full`` all-new rows, then at most one mixed row when
+    ``n_new % batch_size != 0``. Full rows call ``heuristic_fn`` directly inside a
+    bounded while_loop (one host predicate readback per row instead of a lax.cond
+    plus the batch switcher's lax.switch); the mixed row keeps the switcher while
+    preserving cached ``dist`` values on non-new lanes; every other row reads the
+    cached ``dist`` values. A row without new states must keep its cached values:
+    the switcher has no zero branch (``MIN_EVAL_BATCH_SIZE``), so an all-False mask
+    would evaluate the first ``MIN_EVAL_BATCH_SIZE`` entries and pad the rest with
+    ``inf``, dropping improved old candidates from the queue.
+
+    Returns the updated ``dist`` cache and ``heurs`` of shape ``(action_size, batch_size)``.
+    """
+    n_new = jnp.sum(new_states_mask, dtype=jnp.int32)
+    n_full = n_new // batch_size
+    heurs = dist[vals.hashidx.index]
+
+    def _full_cond(carry):
+        j, _, _ = carry
+        return j < n_full
+
+    def _full_body(carry):
+        j, dist, heurs = carry
+        row_heur = heuristic_fn(params, xnp.take(neighbours, j, axis=0)).astype(KEY_DTYPE)
+        # cache the heuristic value; each newly inserted state owns one index
+        dist = xnp.update_on_condition(
+            dist, vals.hashidx.index[j], new_states_mask[j], row_heur, unique_indices=True
+        )
+        return j + 1, dist, heurs.at[j].set(row_heur)
+
+    _, dist, heurs = jax.lax.while_loop(
+        _full_cond, _full_body, (jnp.array(0, dtype=jnp.int32), dist, heurs)
+    )
+
+    has_mixed_row = jnp.logical_and(n_full < action_size, n_new % batch_size != 0)
+    mixed = jnp.minimum(n_full, action_size - 1)
+    mixed_mask = jnp.logical_and(new_states_mask[mixed], has_mixed_row)
+    # Guard the switcher with has_mixed_row so an exact multiple of batch_size does not
+    # pay a wasted MIN_EVAL_BATCH_SIZE evaluation; preserve cached dists on non-new lanes so
+    # improved old states sharing the mixed row are never overwritten with +inf.
+    mixed_heur = jax.lax.cond(
+        has_mixed_row,
+        lambda _: switcher(params, xnp.take(neighbours, mixed, axis=0), mixed_mask).astype(
+            KEY_DTYPE
+        ),
+        lambda _: heurs[mixed],
+        None,
+    )
+    dist = xnp.update_on_condition(
+        dist, vals.hashidx.index[mixed], mixed_mask, mixed_heur, unique_indices=True
+    )
+    heurs = heurs.at[mixed].set(jnp.where(mixed_mask, mixed_heur, heurs[mixed]))
+    return dist, heurs
+
+
 def init_eager_loop_state(
     puzzle: Puzzle,
     search_result: EagerSearchResult,
