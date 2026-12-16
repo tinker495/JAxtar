@@ -1,6 +1,5 @@
 from typing import Annotated, Any
 
-import chex
 import jax
 import jax.numpy as jnp
 import xtructure.numpy as xnp
@@ -8,6 +7,7 @@ from puxle import Puzzle
 from xtructure import FieldDescriptor, Xtructurable, base_dataclass
 
 from JAxtar.annotate import ACTION_DTYPE, ACTION_PAD, KEY_DTYPE, TRACE_INDEX_DTYPE
+from JAxtar.utils.array_ops import pack_active_prefix
 
 
 def validate_non_backtracking_steps(steps: int) -> int:
@@ -117,13 +117,14 @@ class IDFrontier:
 
 def compact_by_valid(
     values: Any,
-    valid_mask: chex.Array,
+    valid_mask: jax.Array,
 ):
-    flat_size = valid_mask.shape[0]
-    valid_idx = jnp.nonzero(valid_mask, size=flat_size, fill_value=0)[0].astype(jnp.int32)
-    valid_count = jnp.sum(valid_mask.astype(jnp.int32))
+    # Preserve the zero index used for padding without accumulating the
+    # repeated offsets produced by nonzero on a sparse mask.
+    indices = jnp.arange(valid_mask.size, dtype=jnp.int32)
+    valid_idx, packed_valid = pack_active_prefix(valid_mask, indices, jnp.zeros_like(indices))
+    valid_count = jnp.sum(valid_mask, dtype=jnp.int32)
     packed_values = xnp.take(values, valid_idx, axis=0)
-    packed_valid = jnp.arange(flat_size, dtype=jnp.int32) < valid_count
     return packed_values, packed_valid, valid_count, valid_idx
 
 
