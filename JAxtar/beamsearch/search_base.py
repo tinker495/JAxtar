@@ -14,6 +14,7 @@ from typing import Any
 import chex
 import jax
 import jax.numpy as jnp
+import numpy as np
 from puxle import Puzzle
 from xtructure import Xtructurable, base_dataclass
 
@@ -55,6 +56,12 @@ def _reconstruct_trace_indices(
     )
     _, length, path_idx = jax.lax.while_loop(_cond, _body, init)
     return path_idx, length
+
+
+@jax.jit
+def _read_trace_block(states, dists, actions, rows):
+    # Return individual states so the host never dispatches a slice per depth.
+    return tuple(states[row] for row in rows), dists[rows], actions[rows]
 
 
 @base_dataclass
@@ -159,15 +166,15 @@ class BeamSearchResult:
             length = int(jax.device_get(length))
         if length == 0:
             return None
-        return path_idx[:length][::-1]
+        return jax.device_get(path_idx[:length])[::-1]
 
     def _get_solved_path(self):
         """Return the sequence of states along the solved path."""
         rows = self._solved_trace_indices()
         if rows is None:
             return []
-        states = self.trace_state[rows]
-        return [states[i] for i in range(rows.shape[0])]
+        states, _, _ = self._read_trace_rows(rows)
+        return states
 
     def to_expansion_trace(self) -> ExpansionTrace | None:
         """This family records no per-node expansion order; adapters skip expansion analysis."""
@@ -186,13 +193,12 @@ class BeamSearchResult:
         if rows is None:
             return SolutionTrace.unsolved()
 
-        dists, actions = self._trace_values_for_rows(rows)
-        states = self.trace_state[rows]
+        states, dists, actions = self._read_trace_rows(rows)
         return SolutionTrace.from_raw(
             solved=True,
             raw_actions=actions,
             action_pad=action_pad_int(ACTION_DTYPE),
-            states=tuple(states[i] for i in range(rows.shape[0])),
+            states=tuple(states),
             dists=tuple(dists),
         )
 
@@ -201,12 +207,29 @@ class BeamSearchResult:
             rows = self._solved_trace_indices()
             if rows is None:
                 return None
-        return self._trace_values_for_rows(rows)
+        _, dists, actions = self._read_trace_rows(rows)
+        return dists, actions
 
-    def _trace_values_for_rows(self, rows: jax.Array) -> tuple[list[float | None], list[int]]:
-        # The root has no incoming action. Transfer only entries on this path.
-        dists, actions = jax.device_get((self.trace_dist[rows], self.trace_action[rows[1:]]))
-        return [float(v) if math.isfinite(v) else None for v in dists], [int(a) for a in actions]
+    def _read_trace_rows(self, rows) -> tuple[list, list[float | None], list[int]]:
+        width = 8
+        padded = np.zeros(len(rows) + (-len(rows) % width), dtype=np.uint32)
+        padded[: len(rows)] = rows
+        states, dists, actions = [], [], []
+        for block in padded.reshape(-1, width):
+            values, distances, moves = _read_trace_block(
+                self.trace_state, self.trace_dist, self.trace_action, block
+            )
+            states.extend(values)
+            dists.append(distances)
+            actions.append(moves)
+        dists, actions = jax.device_get((dists, actions))
+        # The root has no incoming action. Ignore the unused tail of the final block.
+        n = len(rows)
+        return (
+            states[:n],
+            [float(v) if math.isfinite(v) else None for v in np.asarray(dists).reshape(-1)[:n]],
+            np.asarray(actions).reshape(-1)[1:n].tolist(),
+        )
 
     def seed_start(self, start: Puzzle.State, dist: jax.Array):
         self.beam = self.beam.at[0].set(start)
