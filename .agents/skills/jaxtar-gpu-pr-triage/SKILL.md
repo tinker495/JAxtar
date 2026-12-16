@@ -9,6 +9,7 @@ disable-model-invocation: true
 Adjudicate candidate optimization PRs across the shared **`PuXle → Xtructure → JAxtar` JAX kernel chain** on physical GPU or TPU hardware using **parallel non-GPU subagent orchestration**, an **early-elimination funnel** (Generality & Ownership → Gate 0 → fast `CB_ON` structural/VRAM screen → Stage 1 hard cut), **isolated 3-repo overlays**, **clean telemetry**, and **marginal utility** on surviving finalists only. Follow each repository's `AGENTS.md` (keep harnesses/overlays/reports in `runs/<study>/`, write GitHub PR bodies and local reports in Korean, preserve protected tests) and `CODING_STANDARDS.md` (package boundaries and cross-repository ownership).
 
 - Use the [10K benchmark workload](../jaxtar-gpu-performance/references/evidence-and-mechanisms.md#benchmark-workload) for primary comparisons. Check the effective settings and sample IDs before pairing results across arms.
+- Preserve the caller classification from [Search kernel discovery](../jaxtar-gpu-performance/references/evidence-and-mechanisms.md#search-kernel-discovery) through the final report. A KEEP for setup or recovery belongs under that phase and contributes only to the corresponding operation total.
 - **Reference:** Read [`references/classification-and-harness.md`](references/classification-and-harness.md) for the KEEP/HOLD/CLOSE matrix, the **Early-Elimination Funnel & Parallel Orchestration Matrix** (§2), 3-repo isolated overlay & import-hygiene recipe (§3), autotuner/clock/thermal/VRAM/WDDM/compile-cache controls (§4), subsystem-to-track routing guide (§5), and SHA-pinned PR-body rewrite checklist (§6), and [`../jaxtar-gpu-performance/references/evidence-and-mechanisms.md`](../jaxtar-gpu-performance/references/evidence-and-mechanisms.md) §1 for the authoritative **Target Scope & Kernel-Chain Ownership Map**.
 - **Reachability Helper:** Run [`scripts/solver_reachability.py`](scripts/solver_reachability.py) (`--modified-files <paths...>`, pure AST, `<0.2s`, no GPU) to map modified files to `affected_solvers` vs `unaffected_solvers` across `SEARCH_ALGORITHM_CATALOG`.
 - **PR Body Format:** Invoke the active `pr` skill when rewriting triaged PR bodies so post-triage PRs match the local triaging agent's readable format (`## Summary`, `## Evidence`, `## Merge Danger`) instead of retaining raw remote handoff specs.
@@ -32,21 +33,21 @@ Adjudicate candidate optimization PRs across the shared **`PuXle → Xtructure �
 
 **Done when:** Every surviving standalone arm passes Gate 0 with zero mismatches (`bad_verify == 0`) and static PR body skeletons exist.
 
-## 3. Run Gate 1 (Fast `CB_ON` Structural & Spin-Free VRAM Early-Elimination Screen)
+## 3. Screen the measured phase at Gate 1
 
-Run **`CB_ON` attribution before Stage 1 timing** on 1–2 primary affected configs per Gate-0 survivor (`*.thunk_sequence.txt`, `*after_optimizations.txt`, `compiled.memory_analysis()`, and spin-free `peak_bytes_in_use`; dump `--xla_dump_to` into a temporary directory and delete raw XLA dumps immediately after parsing metrics and normalized HLO SHA-256 into JSON unless `--keep-dumps` is passed; ~5–10s/PR, immune to NVDEC/thermal/WDDM jitter — also runnable while host `dec > 0%` clears):
+Choose the [Gate 1 route](references/classification-and-harness.md#gate-1-by-measured-phase) for each Gate 0 survivor. Name the operation, its timing boundaries, and the work covered by the compiled program before comparing HLO. For example, unchanged solver HLO can serve as a control when the change speeds up path reconstruction.
 
-1. **Exact normalized HLO identity** (`*after_optimizations.txt` identical to `base` across target configs) → **Immediate CLOSE** (0 timing passes; mathematically identical CUDA code).
-2. **Zero thunk & zero memory delta** (`ΔkCond = ΔkCopy = ΔkCust = ΔkCublasLtMatmul = 0`, `Δtemp_bytes = 0`, `Δoutput_bytes = 0` with differing HLO text) **OR structural/VRAM regression** (`ΔkCust > 0` or `ΔkCopy > 0` with uncompensated `Δtemp_bytes > 0` or `Δspin_free_peak >= +0.5 MiB`) → tag **Fast-Track** (allow only **one** 2-pass `AB/BA` sanity track on the highest-sensitivity unmasker; immediately **CLOSE** unless `CI lower > 1.015`).
-3. **Real structural or memory win** (thunk/copy/cond reduction or material `temp`/`peak`/cold-compile reduction) → advance to full Stage 1 routing.
+Collect `CB_ON` attribution for 1–2 affected configurations before Stage 1 timing. Record `*.thunk_sequence.txt`, normalized `*after_optimizations.txt` SHA-256, `compiled.memory_analysis()`, and spin-free `peak_bytes_in_use` where applicable. Point `--xla_dump_to` at a temporary directory and delete raw dumps after extracting metrics unless `--keep-dumps` is set. Static comparisons can run while host video decode clears.
 
-**Done when:** Every Gate-0 survivor has `CB_ON` structural/memory deltas recorded and is routed as `Immediate CLOSE`, `Fast-Track (1 track)`, or `Full Stage 1`.
+**Done when:** Each survivor has a primary metric, supporting observations, and an explicit route to Immediate CLOSE, Fast-Track, or full Stage 1.
 
 ## 4. Enforce Clean Telemetry and Run Stage 1 Screening (`AB/BA`) — Hard Early Cut
 
+Follow the [paired measurement plan](references/classification-and-harness.md#paired-measurements) for screening, confirmation, guardrails, and stack comparisons. Check completeness before computing a ratio or applying a timing verdict.
+
 1. **Enforce exclusive GPU lock and clean idle gate:** guard every GPU runner (`cli.py`, `gate0.py`, `attribution.py`) with an exclusive `fcntl.flock` lockfile (`runs/<study>/.gpu.lock`) and atomic output writes (`os.replace`). Gate pre- and post-block via `pynvml`: require `compute_procs == 0`, `dec_util_pct == 0%`, and `thermal_events == 0` (disclose calibrated WSL2 P8 compositor idle in `REPORT.md`). Honor any user GPU cutoff via `--stop-at HH:MM`.
 2. **Control dominant JAX/WSL2 variance** per [`references/classification-and-harness.md`](references/classification-and-harness.md) §4: autotune level/cache discipline, thermal cooldown gate (`--max-temp-c 56..58` for sustained neural tracks; `72` lighter), `1.5s` pre-pass compute spin, spin-free Peak VRAM + `memory_analysis()`, and isolated `smoke` vs cold-compile caches.
-3. **Apply the Hard Stage 1 Early-Elimination Cut (never promote Stage 1 losers or pure neutrals to multi-track Phase 4):**
+3. **Apply the Stage 1 cut to the declared primary phase and check guardrails for regressions.**
    - Clean-telemetry regression (`CI upper < 1.000`, `clock_cv <= 1.0%`, `dec == 0%`) → **Immediate CLOSE** (permit a single 1-track recheck only if `clock_cv > 1.0%` or `|Δ%| < 1.5%` on a WDDM-jitter-prone track).
    - Latency-neutral across all target tracks (`CI` spans `1.000`) **without** a Gate 1 Peak VRAM or cold-compile win → **Immediate CLOSE**.
    - Single-track `+0.5–2.5%` borderline survivor with weak/negative Gate 1 delta → run **one immediate 2-arm 4-pass sign-flip check on that track** before expanding to full Phase 4 (sign flip or neutral → **CLOSE**).
@@ -60,7 +61,7 @@ Run **`CB_ON` attribution before Stage 1 timing** on 1–2 primary affected conf
 2. **Build winner stack & verify marginal utility:** build `stack_win` (and `loo_<w>` / `addon_<a>` overlays only when `>= 2` winners or a guardrail-clean borderline add-on exists) via the isolated 3-way overlay recipe and re-pass **reachability-scoped Gate 0** (`union(member_oracles + affected_solvers)` + 1 untouched sanity solver instead of re-running rejected PRs' private oracles). Run **leave-one-out (`stack - X`)** when `>= 2` winners coexist (when `len(winners) == 1`, skip redundant multi-track LOO re-runs of already-confirmed 4-pass tracks; run at most 1 independent repro check if not yet reproduced), and **add-on (`stack + Y`)** only for guardrail-clean borderline/resource finalists.
 3. **Run reachability-pruned guardrails** using [`scripts/solver_reachability.py`](scripts/solver_reachability.py) on `stack_win`'s modified files:
    - **Untouched solver families** (`unaffected_solvers`): verify Gate 0 + static reachability proof (skip redundant 4-pass wall-clock runs).
-   - **Touched-file / untouched-branch controls** (e.g., `is_fixed=False`): verify via a single 4s `CB_ON` exact HLO/thunk/memory equality check instead of noisy 4-pass timing.
+   - **Touched-file / untouched-branch controls** (e.g., `is_fixed=False`): use `CB_ON` HLO/thunk/memory equality only within the [Gate 1 scope](references/classification-and-harness.md#gate-1-by-measured-phase). Measure affected host work separately.
    - **Touched active paths & boundary modes** (`affected_solvers`, refill stress, fallback boundaries, `terminate_on_first=0`): run full 4-pass `ABBA` guardrails.
 4. **Overlap non-GPU work while Phase 4 runs:** finalize Stage 1 CLOSE PR bodies, draft `REPORT.md`, and run `tools/seam_leak_guard.py`.
 
