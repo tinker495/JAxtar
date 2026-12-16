@@ -306,7 +306,9 @@ def _bi_astar_loop_builder(
         new_states_mask = flatten_is_new.reshape(unflatten_shape)
         final_process_mask_reshaped = flatten_final_process_mask.reshape(unflatten_shape)
 
-        # Compute heuristic and insert into priority queue
+        # Each new state is a present representative from parallel_insert.
+        # Filtering, reordering and slicing keep its cache slot unique, even
+        # when the opposite direction already owns the shared table entry.
         def _new_states(sr: EagerSearchResult, vals, neighbour, new_states_mask):
             neighbour_heur = variable_heuristic_batch_switcher(
                 heuristic_params, neighbour, new_states_mask
@@ -316,6 +318,7 @@ def _bi_astar_loop_builder(
                 vals.hashidx.index,
                 new_states_mask,
                 neighbour_heur,
+                unique_indices=True,
             )
             # Preserve cached dists on non-new lanes so improved old states in a mixed
             # row do not inherit the switcher's +inf padding.
@@ -354,6 +357,7 @@ def _bi_astar_loop_builder(
                 hash_idx.index,
                 flatten_is_new,
                 jnp.zeros_like(flatten_nextcosts),
+                unique_indices=True,
             )
             neighbour_keys = (
                 cost_weight * vals.cost + search_result.get_dist(vals.hashidx)
