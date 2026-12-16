@@ -67,11 +67,11 @@ class SearchOutcome:
 
 
 def measure_search(search_fn: Any, *args: Any) -> tuple[Any, float]:
-    """Run one compiled search and measure only its synchronized execution."""
-    start_time = time.time()
+    """Return the search result and elapsed seconds until its solved flag is ready."""
+    start_time = time.perf_counter()
     search_result = search_fn(*args)
     search_result.solved.block_until_ready()
-    return search_result, time.time() - start_time
+    return search_result, time.perf_counter() - start_time
 
 
 def normalise_search_result(
