@@ -92,6 +92,17 @@ JAXTAR_PUZZLE_AGNOSTIC_PUXLE_WHOLE_MODULES: dict[str, frozenset[str]] = {
 # `helpers/util.py::runtime_provenance` bare-imports `puxle` solely to read `puxle.__file__`.
 JAXTAR_BARE_PUXLE_IMPORT_PACKAGES: frozenset[str] = frozenset({"helpers"})
 
+XTRUCTURE_INTERNAL_STORAGE_ATTRS: frozenset[str] = frozenset(
+    {
+        "key_buffer",
+        "val_buffer",
+        "key_store",
+        "val_store",
+        "bucket_fill_levels",
+        "fingerprints",
+    }
+)
+
 EXCLUDED_PARTS = {
     "__pycache__",
     ".pytest_cache",
@@ -425,6 +436,51 @@ def _check_bare_puxle_attribute_access(
     return violations
 
 
+def _check_xtructure_internal_storage_access(
+    tree: ast.AST,
+    source: str,
+    rel_path: str,
+) -> list[SeamViolation]:
+    violations: list[SeamViolation] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr in XTRUCTURE_INTERNAL_STORAGE_ATTRS:
+            raw = (ast.get_source_segment(source, node) or f".{node.attr}").strip()
+            violations.append(
+                SeamViolation(
+                    path=rel_path,
+                    lineno=node.lineno,
+                    kind="xtructure-internal-storage-access",
+                    raw_import=raw,
+                    reason=(
+                        f"Direct access to Xtructure internal storage attribute `{node.attr}`; "
+                        "use the container's public API instead."
+                    ),
+                )
+            )
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "replace"
+        ):
+            for kw in node.keywords:
+                if kw.arg in XTRUCTURE_INTERNAL_STORAGE_ATTRS:
+                    raw = (ast.get_source_segment(source, kw) or f"{kw.arg}=...").strip()
+                    violations.append(
+                        SeamViolation(
+                            path=rel_path,
+                            lineno=kw.lineno,
+                            kind="xtructure-internal-storage-access",
+                            raw_import=raw,
+                            reason=(
+                                f"Direct `.replace({kw.arg}=...)` mutation of Xtructure internal "
+                                "storage; use the container's public API instead."
+                            ),
+                        )
+                    )
+    violations.sort(key=lambda v: (v.lineno, v.raw_import))
+    return violations
+
+
 def check_file_for_leaks(root: Path, path: Path, source_top: str) -> list[SeamViolation]:
     source = path.read_text(encoding="utf-8")
     tree = ast.parse(source, filename=str(path))
@@ -591,6 +647,7 @@ def check_file_for_leaks(root: Path, path: Path, source_top: str) -> list[SeamVi
     violations.extend(
         _check_bare_puxle_attribute_access(tree, source_top, rel_path, bare_puxle_aliases)
     )
+    violations.extend(_check_xtructure_internal_storage_access(tree, source, rel_path))
     return violations
 
 
