@@ -191,37 +191,32 @@ class EagerSearchResult(SearchResult):
         return jnp.where(optimal, min_key, jnp.inf)
 
 
-def unique_sort(key: jax.Array, val: Current, size: int | None = None) -> tuple[jax.Array, Current]:
+def unique_sort(key: jax.Array, val: Current) -> tuple[jax.Array, Current]:
     """
     Sorts the keys and corresponding values.
 
     Args:
         key (jax.Array): Array of keys.
         val (Current): Array of values.
-        size (int | None): Optional static length for the sort index array.
 
     Returns:
         tuple:
             - sorted_key (jax.Array): Sorted array of keys.
             - sorted_val (Current): Values corresponding to the sorted keys.
     """
-    n = key.shape[-1] if size is None else size
     filled = jnp.isfinite(key)
     mask = xnp.unique_mask(val.hashidx, val.cost, filled)
     key = jnp.where(mask, key, jnp.inf)
-    sorted_key, sorted_idx = jax.lax.sort_key_val(key, jnp.arange(n))
-    sorted_val = val[sorted_idx]
-    return sorted_key, sorted_val
+    return xnp.sort_by_key(key, val, axis=0, descending=False, stable=True)
 
 
 # Helper to merge, sort, and split two batches of nodes
 def _unique_sort_merge_and_split(k1, v1, k2, v2, batch_size: int):
     merged_key = jnp.concatenate([k1, k2])
     merged_val = xnp.concatenate([v1, v2])
-    merged_size = batch_size * 2
 
     # Sort and remove duplicates from the combined batch
-    sorted_key, sorted_val = unique_sort(merged_key, merged_val, merged_size)
+    sorted_key, sorted_val = unique_sort(merged_key, merged_val)
 
     # Split into a main batch and an overflow batch
     main_keys = sorted_key[:batch_size]
