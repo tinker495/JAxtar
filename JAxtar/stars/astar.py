@@ -162,18 +162,11 @@ def _astar_loop_builder(
         # masked out. This ensures the cost table is always up-to-date.
         # cheapest_uniques_mask selects at most one entry per hash index, so the
         # masked scatter needs no first-true-wins resolution (unique_indices).
-        search_result.cost = xnp.update_on_condition(
-            search_result.cost,
+        search_result.cost, search_result.parent = xnp.update_on_condition(
+            (search_result.cost, search_result.parent),
             hash_idx.index,
             final_process_mask,
-            flatten_nextcosts,  # Use costs before they are set to inf
-            unique_indices=True,
-        )
-        search_result.parent = xnp.update_on_condition(
-            search_result.parent,
-            hash_idx.index,
-            final_process_mask,
-            flatten_parents,
+            (flatten_nextcosts, flatten_parents),  # Use costs before they are set to inf
             unique_indices=True,
         )
 
