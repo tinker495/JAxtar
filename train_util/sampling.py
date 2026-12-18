@@ -113,6 +113,117 @@ def make_diffusion_step_selector(
     return lambda _step: use_diffusion
 
 
+def _tree_to_uint32_rows(key_tree: Any, total: int) -> jax.Array:
+    """Flatten every leaf of ``key_tree`` into a ``(total, K)`` ``uint32`` matrix."""
+    leaves = jax.tree_util.tree_leaves(key_tree, is_leaf=lambda x: isinstance(x, Xtructurable))
+    blocks: list[jax.Array] = []
+    for leaf in leaves:
+        if isinstance(leaf, Xtructurable):
+            cols = leaf.uint32ed.reshape(total, -1)
+        else:
+            arr = jnp.asarray(leaf)
+            if arr.dtype == jnp.uint32:
+                cols = arr.reshape(total, -1)
+            elif arr.dtype == jnp.int32:
+                cols = jax.lax.bitcast_convert_type(arr, jnp.uint32).reshape(total, -1)
+            elif arr.dtype == jnp.float32:
+                normalized = jnp.where(arr == 0, jnp.float32(0.0), arr)
+                cols = jax.lax.bitcast_convert_type(normalized, jnp.uint32).reshape(total, -1)
+            elif arr.dtype == jnp.bool_ or (
+                jnp.issubdtype(arr.dtype, jnp.integer) and arr.dtype.itemsize < 4
+            ):
+                cols = arr.astype(jnp.uint32).reshape(total, -1)
+            elif arr.dtype in (jnp.int64, jnp.uint64, jnp.float64):
+                normalized = (
+                    jnp.where(arr == 0, jnp.float64(0.0), arr) if arr.dtype == jnp.float64 else arr
+                )
+                u64 = jax.lax.bitcast_convert_type(normalized, jnp.uint64).reshape(total, -1)
+                lo = jnp.bitwise_and(u64, jnp.uint64(0xFFFFFFFF)).astype(jnp.uint32)
+                hi = jnp.right_shift(u64, jnp.uint64(32)).astype(jnp.uint32)
+                cols = jnp.concatenate([lo, hi], axis=1)
+            else:
+                raise TypeError(f"Unsupported key leaf dtype for deduplication: {arr.dtype}")
+        if cols.shape[1] > 0:
+            blocks.append(cols)
+    if not blocks:
+        return jnp.zeros((total, 0), dtype=jnp.uint32)
+    return jnp.concatenate(blocks, axis=1)
+
+
+def deduplicate_key_tree(
+    key_tree: Any,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Return collision-free ``(mask, indices, inverse, count)`` for a PyTree key batch.
+
+    Uses ``xnp.unique_mask`` as an O(N log N) hash pre-filter and splits only hash-colliding
+    groups via single-column lexsort passes until every leaf bit matches its representative.
+    """
+    leaves = jax.tree_util.tree_leaves(key_tree, is_leaf=lambda x: isinstance(x, Xtructurable))
+    if not leaves:
+        raise ValueError("key_tree must contain at least one batched leaf")
+    if leaves[0].ndim < 1:
+        raise ValueError("key_tree leaves must be batched (ndim >= 1)")
+    total = int(leaves[0].shape[0])
+    for leaf in leaves[1:]:
+        if leaf.ndim < 1 or int(leaf.shape[0]) != total:
+            raise ValueError(
+                f"Every key_tree leaf must share leading batch axis {total}, got {leaf.shape}"
+            )
+    if total == 0:
+        empty_bool = jnp.zeros((0,), dtype=jnp.bool_)
+        empty_idx = jnp.zeros((0,), dtype=jnp.int32)
+        return empty_bool, empty_idx, empty_idx, jnp.int32(0)
+
+    keys = _tree_to_uint32_rows(key_tree, total)
+    if keys.shape[1] == 0:
+        mask = jnp.zeros((total,), dtype=jnp.bool_).at[0].set(True)
+        indices = jnp.full((total,), total, dtype=jnp.int32).at[0].set(0)
+        inverse = jnp.zeros((total,), dtype=jnp.int32)
+        return mask, indices, inverse, jnp.int32(1)
+
+    mask, indices, inverse = xnp.unique_mask(
+        keys,
+        key_fn=lambda row: row,
+        batch_len=total,
+        return_index=True,
+        return_inverse=True,
+    )
+    count = jnp.sum(mask, dtype=jnp.int32)
+    identity = jnp.arange(total, dtype=jnp.int32)
+
+    def _col_mismatch(group_id: jax.Array, rep_indices: jax.Array) -> jax.Array:
+        reps = rep_indices[jnp.clip(group_id, 0, total - 1)]
+        safe_reps = jnp.clip(reps, 0, total - 1)
+        return jnp.any(keys != keys[safe_reps], axis=0)
+
+    def _cond(state: tuple[jax.Array, jax.Array, jax.Array, jax.Array]) -> jax.Array:
+        group_id, rep_indices, _, _ = state
+        return jnp.any(_col_mismatch(group_id, rep_indices))
+
+    def _body(
+        state: tuple[jax.Array, jax.Array, jax.Array, jax.Array],
+    ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+        group_id, rep_indices, _, _ = state
+        col = jnp.argmax(_col_mismatch(group_id, rep_indices))
+        col_vals = keys[:, col]
+        perm = jnp.lexsort((col_vals, group_id))
+        sorted_g = group_id[perm]
+        sorted_c = col_vals[perm]
+        is_diff = (sorted_g[1:] != sorted_g[:-1]) | (sorted_c[1:] != sorted_c[:-1])
+        run_start = jnp.concatenate([jnp.array([True]), is_diff])
+        new_g_sorted = jnp.cumsum(run_start.astype(jnp.int32)) - 1
+        new_group_id = jnp.zeros((total,), dtype=jnp.int32).at[perm].set(new_g_sorted)
+        new_count = jnp.sum(run_start, dtype=jnp.int32)
+        new_rep_indices = jnp.full((total,), total, dtype=jnp.int32).at[new_g_sorted].min(perm)
+        new_mask = identity == new_rep_indices[new_group_id]
+        return new_group_id, new_rep_indices, new_count, new_mask
+
+    inverse, indices, count, mask = jax.lax.while_loop(
+        _cond, _body, (inverse, indices, count, mask)
+    )
+    return mask, indices, inverse, count
+
+
 def compute_diffusion_targets(
     initial_values: chex.Array,  # [N] or [N, D]
     is_solved: chex.Array,  # [N]
@@ -124,6 +235,7 @@ def compute_diffusion_targets(
     num_unique: int,
     inverse_state_indices: chex.Array | None = None,  # [N] mapping row to unique state group
     num_unique_states: int | None = None,
+    valid_rows: chex.Array | None = None,  # [N] optional mask excluding invalid transitions
 ):
     """Compute diffusion targets using Bellman propagation along trajectories.
 
@@ -151,6 +263,13 @@ def compute_diffusion_targets(
     # Edge cost alignment logic.
     idx = jnp.arange(dataset_size, dtype=parent_indices.dtype)
     valid_parent = (parent_indices >= 0) & (parent_indices < dataset_size)
+    valid_rows_1d = (
+        None
+        if valid_rows is None
+        else jnp.asarray(valid_rows, dtype=jnp.bool_).reshape((dataset_size,))
+    )
+    if valid_rows_1d is not None:
+        valid_parent = valid_parent & valid_rows_1d
     valid_parent_2d = valid_parent[:, jnp.newaxis]
     safe_parent_row = jnp.where(valid_parent, parent_indices, 0)
 
@@ -199,6 +318,8 @@ def compute_diffusion_targets(
     inf_val = jnp.asarray(jnp.inf, dtype=dtype)
     zero_val = jnp.asarray(0.0, dtype=dtype)
     edge_costs = edge_costs.astype(dtype)
+    if valid_rows_1d is not None:
+        initial_values = jnp.where(valid_rows_1d[:, jnp.newaxis], initial_values, inf_val)
 
     unique_v0 = (
         jnp.full((num_unique, value_dim), inf_val, dtype=dtype)

@@ -76,12 +76,17 @@ def build_distance_train_loss(
         if batch_stats is not None:
             full_params["batch_stats"] = batch_stats
 
+        target = loss_inputs[0]
+        target_valid = jnp.isfinite(target)
+        safe_target = jnp.where(target_valid, target, jnp.asarray(0.0, dtype=target.dtype))
+        safe_loss_inputs = (safe_target, *loss_inputs[1:])
+
         preproc = jax.vmap(preproc_fn)(solve_configs, states)
         (per_sample_loss, log_infos), variable_updates = apply_with_conditional_batch_stats(
             model.apply,
             full_params,
             preproc,
-            *loss_inputs,
+            *safe_loss_inputs,
             training=True,
             n_devices=n_devices,
             method=model.train_loss,
@@ -90,7 +95,15 @@ def build_distance_train_loss(
             rngs={"params": key},
         )
         new_batch_stats = variable_updates.get("batch_stats", batch_stats)
-        return jnp.mean(per_sample_loss), (new_batch_stats, log_infos)
+        valid_mask = target_valid.reshape(per_sample_loss.shape)
+        masked_loss = jnp.where(
+            valid_mask, per_sample_loss, jnp.asarray(0.0, dtype=per_sample_loss.dtype)
+        )
+        valid_count = jnp.sum(valid_mask.astype(per_sample_loss.dtype))
+        mean_loss = jnp.sum(masked_loss) / jnp.maximum(
+            valid_count, jnp.asarray(1.0, dtype=per_sample_loss.dtype)
+        )
+        return mean_loss, (new_batch_stats, log_infos)
 
     return train_loss
 

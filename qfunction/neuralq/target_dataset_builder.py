@@ -1,17 +1,18 @@
 import math
 from functools import partial
-from typing import Annotated, Any, Callable
+from typing import Any, Callable
 
 import chex
 import jax
 import jax.numpy as jnp
 import xtructure.numpy as xnp
 from puxle import Puzzle
-from xtructure import FieldDescriptor, Xtructurable
+from xtructure import Xtructurable
 
 from neural_util.basemodel import DistanceModel
 from train_util.sampling import (
     compute_diffusion_targets,
+    deduplicate_key_tree,
     make_diffusion_step_selector,
     prepare_shuffled_path_sampling,
     wrap_dataset_runner,
@@ -22,39 +23,6 @@ from train_util.trajectory_dataset_adapter import (
     create_target_shuffled_path,
 )
 from train_util.util import boltzmann_action_selection
-
-
-def _deduplicate_pairs(
-    pairs: Xtructurable,
-) -> tuple[jax.Array, jax.Array, jax.Array]:
-    """Return collision-checked ``(indices, inverse, count)`` for ``pairs``.
-
-    ``xnp.unique_mask`` hashes wide keys to 128 bits, so we verify exact
-    ``uint32ed`` equality against each row's representative and fall back to
-    the identity mapping on any mismatch. Because ``preproc_fn`` is a pure
-    function of ``(solve_config, state)`` whose full bit representation is
-    encoded in ``uint32ed``, key equality guarantees identical preprocessed
-    inputs without materializing feature arrays for comparison.
-    """
-    total = pairs.shape[0]
-    mask, indices, inverse = xnp.unique_mask(pairs, return_index=True, return_inverse=True)
-    count = jnp.sum(mask, dtype=jnp.int32)
-    keys = pairs.uint32ed
-    representatives = indices[jnp.clip(inverse, 0, total - 1)]
-    safe_representatives = jnp.clip(representatives, 0, total - 1)
-    mapping_valid = (
-        (count >= 1)
-        & (count <= total)
-        & jnp.all(
-            (inverse >= 0) & (inverse < count) & (representatives >= 0) & (representatives < total)
-        )
-        & jnp.all(keys == keys[safe_representatives])
-    )
-    identity = jnp.arange(total, dtype=jnp.int32)
-    indices = jnp.where(mapping_valid, indices, identity)
-    inverse = jnp.where(mapping_valid, inverse, identity)
-    count = jnp.where(mapping_valid, count, jnp.int32(total))
-    return indices, inverse, count
 
 
 def _sample_boltzmann_actions(
@@ -130,30 +98,71 @@ def _compute_min_next_q(
         min_next_q = jnp.min(q_next, axis=1)
 
     min_next_q = jnp.maximum(min_next_q, 0.0)
-    return jnp.where(has_valid_neighbor, min_next_q, 0.0)
+    return jnp.where(has_valid_neighbor, min_next_q, jnp.inf)
+
+
+def _gather_trajectory_forward_transitions(
+    puzzle: Puzzle,
+    neighbors: Xtructurable,
+    cost: jax.Array,
+    chunk_traj_actions: jax.Array,
+) -> tuple[Xtructurable, jax.Array]:
+    batch = chunk_traj_actions.shape[0]
+    safe_actions = jnp.clip(chunk_traj_actions, 0, puzzle.action_size - 1)
+    in_range = (chunk_traj_actions >= 0) & (chunk_traj_actions < puzzle.action_size)
+    row_idx = jnp.arange(batch)
+    fwd_next = jax.tree_util.tree_map(lambda leaf: leaf[safe_actions, row_idx], neighbors)
+    fwd_cost = jnp.where(in_range, cost[safe_actions, row_idx], jnp.inf)
+    return fwd_next, fwd_cost
+
+
+def _evaluate_replay_valid(
+    puzzle: Puzzle,
+    solve_configs: Xtructurable,
+    states: Xtructurable,
+    is_solved: jax.Array,
+    parent_indices: jax.Array,
+    fwd_next_states: Xtructurable,
+    fwd_costs: jax.Array,
+    using_triangular_sampling: bool,
+) -> jax.Array:
+    total = solve_configs.shape[0]
+    has_valid_parent = (parent_indices >= 0) & (parent_indices < total)
+    safe_parent = jnp.where(has_valid_parent, parent_indices, 0)
+    matches_parent = jnp.all(
+        fwd_next_states.uint32ed == states[safe_parent].uint32ed, axis=-1
+    ).reshape((-1,))
+    cost_finite = jnp.isfinite(fwd_costs).reshape((-1,))
+    if using_triangular_sampling:
+        root_valid = is_solved | cost_finite
+    else:
+        fwd_next_is_solved = puzzle.batched_is_solved(
+            solve_configs, fwd_next_states, multi_solve_config=True
+        ).reshape((-1,))
+        root_valid = is_solved | (cost_finite & fwd_next_is_solved)
+    return jnp.where(has_valid_parent, cost_finite & matches_parent, root_valid)
 
 
 def _compute_row_independent_policy_targets(
     puzzle: Puzzle,
     preproc_fn: Callable,
-    SolveConfigsAndStates: type[Xtructurable],
     q_model: DistanceModel,
     minibatch_size: int,
     target_q_params: Any,
     q_params: Any,
     solve_configs: Xtructurable,
     states: Xtructurable,
+    trajectory_actions: jax.Array,
     key: chex.PRNGKey,
     temperature: float,
     use_double_dqn: bool,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, Xtructurable, jax.Array]:
     total = solve_configs.shape[0]
     is_solved = puzzle.batched_is_solved(solve_configs, states, multi_solve_config=True).reshape(
         (-1,)
     )
-    state_pairs = SolveConfigsAndStates(solveconfigs=solve_configs, states=states)
-    unique_state_indices, inverse_state_indices, unique_state_count = _deduplicate_pairs(
-        state_pairs
+    _, unique_state_indices, inverse_state_indices, unique_state_count = deduplicate_key_tree(
+        (solve_configs, states)
     )
 
     def eval_online_q(
@@ -193,12 +202,13 @@ def _compute_row_independent_policy_targets(
     minibatched_solve_configs = solve_configs.reshape((-1, minibatch_size))
     minibatched_states = states.reshape((-1, minibatch_size))
     minibatched_inv_states = inverse_state_indices.reshape((-1, minibatch_size))
+    minibatched_traj_actions = trajectory_actions.reshape((-1, minibatch_size))
 
     def sample_actions_chunk(scan_key, vals):
         # Preserve the 3-way PRNG split cadence so per-row Boltzmann action sampling
         # matches the non-deduplicated scan path identically.
         scan_key, subkey, _ = jax.random.split(scan_key, 3)
-        chunk_sc, chunk_st, chunk_inv = vals
+        chunk_sc, chunk_st, chunk_inv, chunk_traj_a = vals
         neighbors, cost = puzzle.batched_get_neighbours(
             chunk_sc, chunk_st, filleds=jnp.ones(minibatch_size), multi_solve_config=True
         )
@@ -209,26 +219,54 @@ def _compute_row_independent_policy_targets(
             lambda leaf: leaf[actions, jnp.arange(minibatch_size)],
             neighbors,
         )
-        return scan_key, (actions, selected_neighbors, selected_cost, has_valid_action)
+        traj_fwd_next, traj_fwd_cost = _gather_trajectory_forward_transitions(
+            puzzle, neighbors, cost, chunk_traj_a
+        )
+        return scan_key, (
+            actions,
+            selected_neighbors,
+            selected_cost,
+            has_valid_action,
+            traj_fwd_next,
+            traj_fwd_cost,
+        )
 
-    next_key, (actions, selected_neighbors, selected_cost, has_valid_action) = jax.lax.scan(
+    (
+        next_key,
+        (
+            actions,
+            selected_neighbors,
+            selected_cost,
+            has_valid_action,
+            traj_fwd_next,
+            traj_fwd_cost,
+        ),
+    ) = jax.lax.scan(
         sample_actions_chunk,
         key,
-        (minibatched_solve_configs, minibatched_states, minibatched_inv_states),
+        (
+            minibatched_solve_configs,
+            minibatched_states,
+            minibatched_inv_states,
+            minibatched_traj_actions,
+        ),
     )
     actions = actions.reshape((-1,))
     selected_neighbors = selected_neighbors.reshape((-1,))
     selected_cost = selected_cost.reshape((-1,))
     has_valid_action = has_valid_action.reshape((-1,))
+    traj_fwd_next = traj_fwd_next.reshape((-1,))
+    traj_fwd_cost = traj_fwd_cost.reshape((-1,))
 
     next_is_solved = puzzle.batched_is_solved(
         solve_configs, selected_neighbors, multi_solve_config=True
     ).reshape((-1,))
-    next_pairs = SolveConfigsAndStates(solveconfigs=solve_configs, states=selected_neighbors)
-    unique_next_indices, inverse_next_indices, _ = _deduplicate_pairs(next_pairs)
+    _, unique_next_indices, inverse_next_indices, _ = deduplicate_key_tree(
+        (solve_configs, selected_neighbors)
+    )
 
     # Evaluate next-state transitions and Q(s') only for unique (solve_config, s') groups
-    # referenced by at least one active row; solved or dead-end rows mask min_next_q to 0.
+    # referenced by at least one active row; solved rows get 0 and dead-end rows get inf.
     row_needs_next_q = (~is_solved) & has_valid_action & (~next_is_solved)
     group_needs_eval = (
         jnp.zeros((total,), dtype=jnp.bool_)
@@ -292,14 +330,20 @@ def _compute_row_independent_policy_targets(
         (jnp.int32(0), jnp.zeros((total,), dtype=min_next_q_dtype)),
     )
 
-    selected_neighbors_solved = jnp.logical_or(next_is_solved, jnp.logical_not(has_valid_action))
     target_q = selected_cost + jnp.where(
-        selected_neighbors_solved, 0.0, unique_min_next_q[inverse_next_indices]
+        next_is_solved, 0.0, unique_min_next_q[inverse_next_indices]
     )
+    target_q = jnp.where(has_valid_action, target_q, jnp.inf)
     target_q = jnp.where(is_solved, 0.0, target_q)
-    target_q = jnp.where(has_valid_action, target_q, 0.0)
 
-    return target_q.reshape((-1, 1)), actions.reshape((-1, 1)), is_solved, inverse_state_indices
+    return (
+        target_q.reshape((-1, 1)),
+        actions.reshape((-1, 1)),
+        is_solved,
+        inverse_state_indices,
+        traj_fwd_next,
+        traj_fwd_cost,
+    )
 
 
 def _compute_scan_policy_targets(
@@ -311,17 +355,19 @@ def _compute_scan_policy_targets(
     q_params: Any,
     solve_configs: Xtructurable,
     states: Xtructurable,
+    trajectory_actions: jax.Array,
     key: chex.PRNGKey,
     temperature: float,
     use_double_dqn: bool,
-) -> tuple[jax.Array, jax.Array, jax.Array]:
+) -> tuple[jax.Array, jax.Array, jax.Array, Xtructurable, jax.Array]:
     minibatched_solve_configs = solve_configs.reshape((-1, minibatch_size))
     minibatched_states = states.reshape((-1, minibatch_size))
+    minibatched_traj_actions = trajectory_actions.reshape((-1, minibatch_size))
 
     def get_minibatched_datasets(scan_key, vals):
         scan_key, subkey, model_key = jax.random.split(scan_key, 3)
         policy_key, target_key, online_key = jax.random.split(model_key, 3)
-        chunk_sc, chunk_st = vals
+        chunk_sc, chunk_st, chunk_traj_a = vals
         solved = puzzle.batched_is_solved(chunk_sc, chunk_st, multi_solve_config=True)
 
         preproc = jax.vmap(preproc_fn)(chunk_sc, chunk_st)
@@ -337,11 +383,11 @@ def _compute_scan_policy_targets(
             lambda leaf: leaf[actions, jnp.arange(minibatch_size)],
             neighbors,
         )
+        traj_fwd_next, traj_fwd_cost = _gather_trajectory_forward_transitions(
+            puzzle, neighbors, cost, chunk_traj_a
+        )
         selected_neighbors_solved = puzzle.batched_is_solved(
             chunk_sc, selected_neighbors, multi_solve_config=True
-        )
-        selected_neighbors_solved = jnp.logical_or(
-            selected_neighbors_solved, jnp.logical_not(has_valid_action)
         )
         min_next_q = _compute_min_next_q(
             puzzle,
@@ -356,23 +402,56 @@ def _compute_scan_policy_targets(
             use_double_dqn,
         )
         target_q = selected_cost + jnp.where(selected_neighbors_solved, 0.0, min_next_q)
+        target_q = jnp.where(has_valid_action, target_q, jnp.inf)
         target_q = jnp.where(solved, 0.0, target_q)
-        target_q = jnp.where(has_valid_action, target_q, 0.0)
-        return scan_key, (target_q, actions, solved)
+        return scan_key, (target_q, actions, solved, traj_fwd_next, traj_fwd_cost)
 
-    _, (target_q, actions, solved) = jax.lax.scan(
+    _, (target_q, actions, solved, traj_fwd_next, traj_fwd_cost) = jax.lax.scan(
         get_minibatched_datasets,
         key,
-        (minibatched_solve_configs, minibatched_states),
+        (minibatched_solve_configs, minibatched_states, minibatched_traj_actions),
     )
-    return target_q.reshape((-1, 1)), actions.reshape((-1, 1)), solved.reshape((-1,))
+    return (
+        target_q.reshape((-1, 1)),
+        actions.reshape((-1, 1)),
+        solved.reshape((-1,)),
+        traj_fwd_next.reshape((-1,)),
+        traj_fwd_cost.reshape((-1,)),
+    )
+
+
+def _compute_forward_transitions_scan(
+    puzzle: Puzzle,
+    minibatch_size: int,
+    solve_configs: Xtructurable,
+    states: Xtructurable,
+    trajectory_actions: jax.Array,
+) -> tuple[Xtructurable, jax.Array]:
+    minibatched_solve_configs = solve_configs.reshape((-1, minibatch_size))
+    minibatched_states = states.reshape((-1, minibatch_size))
+    minibatched_traj_actions = trajectory_actions.reshape((-1, minibatch_size))
+
+    def _step(_, vals):
+        chunk_sc, chunk_st, chunk_traj_a = vals
+        neighbors, cost = puzzle.batched_get_neighbours(
+            chunk_sc, chunk_st, filleds=jnp.ones(minibatch_size), multi_solve_config=True
+        )
+        fwd_next, fwd_cost = _gather_trajectory_forward_transitions(
+            puzzle, neighbors, cost, chunk_traj_a
+        )
+        return None, (fwd_next, fwd_cost)
+
+    _, (fwd_next, fwd_cost) = jax.lax.scan(
+        _step,
+        None,
+        (minibatched_solve_configs, minibatched_states, minibatched_traj_actions),
+    )
+    return fwd_next.reshape((-1,)), fwd_cost.reshape((-1,))
 
 
 def _get_datasets_with_policy(
     puzzle: Puzzle,
     preproc_fn: Callable,
-    SolveConfigsAndStatesAndActions: type[Xtructurable],
-    SolveConfigsAndStates: type[Xtructurable],
     q_model: DistanceModel,
     minibatch_size: int,
     target_q_params: Any,
@@ -383,29 +462,22 @@ def _get_datasets_with_policy(
     temperature: float = 1.0 / 3.0,
     use_double_dqn: bool = False,
     diffusion_cap_slack: float = 0.2,
+    using_triangular_sampling: bool = False,
 ):
     solve_configs = shuffled_path["solve_configs"].reshape((-1,))
     states = shuffled_path["states"].reshape((-1,))
+    trajectory_actions_1d = shuffled_path["actions"].reshape((-1,)).astype(jnp.int32)
+    trajectory_actions = trajectory_actions_1d.reshape((-1, 1))
 
     if isinstance(q_model, DistanceModel) and q_model.supports_row_independent_inference:
-        target_q, actions, is_solved, inverse_state_indices = (
-            _compute_row_independent_policy_targets(
-                puzzle,
-                preproc_fn,
-                SolveConfigsAndStates,
-                q_model,
-                minibatch_size,
-                target_q_params,
-                q_params,
-                solve_configs,
-                states,
-                key,
-                temperature,
-                use_double_dqn,
-            )
-        )
-    else:
-        target_q, actions, is_solved = _compute_scan_policy_targets(
+        (
+            target_q,
+            actions,
+            is_solved,
+            inverse_state_indices,
+            fwd_next_states,
+            fwd_costs,
+        ) = _compute_row_independent_policy_targets(
             puzzle,
             preproc_fn,
             q_model,
@@ -414,13 +486,39 @@ def _get_datasets_with_policy(
             q_params,
             solve_configs,
             states,
+            trajectory_actions_1d,
+            key,
+            temperature,
+            use_double_dqn,
+        )
+    else:
+        target_q, actions, is_solved, fwd_next_states, fwd_costs = _compute_scan_policy_targets(
+            puzzle,
+            preproc_fn,
+            q_model,
+            minibatch_size,
+            target_q_params,
+            q_params,
+            solve_configs,
+            states,
+            trajectory_actions_1d,
             key,
             temperature,
             use_double_dqn,
         )
         inverse_state_indices = None
 
-    trajectory_actions = shuffled_path["actions"].reshape((-1, 1))
+    parent_indices = shuffled_path["parent_indices"]
+    replay_valid = _evaluate_replay_valid(
+        puzzle,
+        solve_configs,
+        states,
+        is_solved,
+        parent_indices,
+        fwd_next_states,
+        fwd_costs,
+        using_triangular_sampling=using_triangular_sampling,
+    )
     diffusion_q = _compute_diffusion_q(
         solve_configs,
         states,
@@ -428,11 +526,10 @@ def _get_datasets_with_policy(
         trajectory_actions,
         shuffled_path["move_costs"],
         shuffled_path["action_costs"].reshape((-1, 1)),
-        shuffled_path["parent_indices"],
-        SolveConfigsAndStatesAndActions,
-        SolveConfigsAndStates,
+        parent_indices,
         k_max,
         inverse_state_indices=inverse_state_indices,
+        valid_rows=replay_valid,
     )
     # Diffusion Q values describe the trajectory action; cap only rows where the
     # sampled action matches it, with optional slack to avoid one-sided noise truncation.
@@ -446,6 +543,7 @@ def _get_datasets_with_policy(
         "state": states,
         "distance": target_q,
         "action": actions,
+        "target_mask": jnp.isfinite(target_q),
     }
 
 
@@ -457,35 +555,17 @@ def _compute_diffusion_q(
     move_costs: chex.Array,
     action_costs: chex.Array,
     parent_indices: chex.Array,
-    SolveConfigsAndStatesAndActions: type[Xtructurable],
-    SolveConfigsAndStates: type[Xtructurable],
     k_max: int,
     inverse_state_indices: chex.Array | None = None,
+    valid_rows: chex.Array | None = None,
 ):
     raw_move_costs = move_costs.reshape((-1,))
     num_rows = solve_configs.shape[0]
-    solve_configs_and_states_and_actions = SolveConfigsAndStatesAndActions(
-        solveconfigs=solve_configs,
-        states=states,
-        actions=trajectory_actions.astype(jnp.int32),
-    )
-
-    _, inverse_indices = xnp.unique_mask(
-        val=solve_configs_and_states_and_actions,
-        return_index=False,
-        return_inverse=True,
-    )
+    actions_i32 = trajectory_actions.astype(jnp.int32)
+    _, _, inverse_indices, _ = deduplicate_key_tree((solve_configs, states, actions_i32))
 
     if inverse_state_indices is None:
-        solve_configs_and_states = SolveConfigsAndStates(
-            solveconfigs=solve_configs,
-            states=states,
-        )
-        _, inverse_state_indices = xnp.unique_mask(
-            val=solve_configs_and_states,
-            return_index=False,
-            return_inverse=True,
-        )
+        _, _, inverse_state_indices, _ = deduplicate_key_tree((solve_configs, states))
 
     return compute_diffusion_targets(
         initial_values=raw_move_costs[:, jnp.newaxis],
@@ -498,14 +578,13 @@ def _compute_diffusion_q(
         num_unique=num_rows,
         inverse_state_indices=inverse_state_indices,
         num_unique_states=num_rows,
+        valid_rows=valid_rows,
     )
 
 
 def _get_datasets_with_diffusion_distance(
     puzzle: Puzzle,
     preproc_fn: Callable,
-    SolveConfigsAndStatesAndActions: type[Xtructurable],
-    SolveConfigsAndStates: type[Xtructurable],
     q_model: DistanceModel,
     minibatch_size: int,
     target_q_params: Any,
@@ -515,8 +594,10 @@ def _get_datasets_with_diffusion_distance(
     k_max: int,
     temperature: float = 1.0 / 3.0,
     use_double_dqn: bool = False,
+    using_triangular_sampling: bool = False,
 ):
-    trajectory_actions = shuffled_path["actions"].reshape((-1, 1))
+    trajectory_actions_1d = shuffled_path["actions"].reshape((-1,)).astype(jnp.int32)
+    trajectory_actions = trajectory_actions_1d.reshape((-1, 1))
     solve_configs = shuffled_path["solve_configs"]
     states = shuffled_path["states"]
     move_costs = shuffled_path["move_costs"]
@@ -530,6 +611,23 @@ def _get_datasets_with_diffusion_distance(
     is_solved = puzzle.batched_is_solved(
         solve_configs_flat, states_flat, multi_solve_config=True
     ).reshape((-1,))
+    fwd_next_states, fwd_costs = _compute_forward_transitions_scan(
+        puzzle,
+        minibatch_size,
+        solve_configs_flat,
+        states_flat,
+        trajectory_actions_1d,
+    )
+    replay_valid = _evaluate_replay_valid(
+        puzzle,
+        solve_configs_flat,
+        states_flat,
+        is_solved,
+        parent_indices,
+        fwd_next_states,
+        fwd_costs,
+        using_triangular_sampling=using_triangular_sampling,
+    )
 
     target_q = _compute_diffusion_q(
         solve_configs_flat,
@@ -539,9 +637,8 @@ def _get_datasets_with_diffusion_distance(
         move_costs,
         action_costs,
         parent_indices,
-        SolveConfigsAndStatesAndActions,
-        SolveConfigsAndStates,
         k_max,
+        valid_rows=replay_valid,
     )
 
     return {
@@ -549,6 +646,7 @@ def _get_datasets_with_diffusion_distance(
         "state": states_flat,
         "distance": target_q,
         "action": trajectory_actions,
+        "target_mask": jnp.isfinite(target_q),
     }
 
 
@@ -598,39 +696,29 @@ def get_qfunction_dataset_builder(
         create_target_shuffled_path=create_target_shuffled_path,
     )
 
-    class SolveConfigsAndStatesAndActions(Xtructurable):
-        solveconfigs: Annotated[Xtructurable, FieldDescriptor.scalar(dtype=puzzle.SolveConfig)]
-        states: Annotated[Xtructurable, FieldDescriptor.scalar(dtype=puzzle.State)]
-        actions: Annotated[jax.Array, FieldDescriptor.tensor(dtype=jnp.int32, shape=(1,))]
-
-    class SolveConfigsAndStates(Xtructurable):
-        solveconfigs: Annotated[Xtructurable, FieldDescriptor.scalar(dtype=puzzle.SolveConfig)]
-        states: Annotated[Xtructurable, FieldDescriptor.scalar(dtype=puzzle.State)]
-
+    triangular_hindsight = bool(using_hindsight_target and using_triangular_sampling)
     base_get_datasets = partial(
         _get_datasets_with_policy,
         puzzle,
         preproc_fn,
-        SolveConfigsAndStatesAndActions,
-        SolveConfigsAndStates,
         q_model,
         nn_minibatch_size,
         k_max=k_max,
         temperature=temperature,
         use_double_dqn=use_double_dqn,
         diffusion_cap_slack=float(diffusion_cap_slack),
+        using_triangular_sampling=triangular_hindsight,
     )
     diffusion_get_datasets = partial(
         _get_datasets_with_diffusion_distance,
         puzzle,
         preproc_fn,
-        SolveConfigsAndStatesAndActions,
-        SolveConfigsAndStates,
         q_model,
         nn_minibatch_size,
         k_max=k_max,
         temperature=temperature,
         use_double_dqn=use_double_dqn,
+        using_triangular_sampling=triangular_hindsight,
     )
 
     return wrap_dataset_runner(
