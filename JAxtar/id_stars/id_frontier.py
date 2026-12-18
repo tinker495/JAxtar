@@ -7,7 +7,6 @@ from puxle import Puzzle
 from xtructure import FieldDescriptor, Xtructurable, base_dataclass
 
 from JAxtar.annotate import ACTION_DTYPE, ACTION_PAD, KEY_DTYPE, TRACE_INDEX_DTYPE
-from JAxtar.utils.array_ops import pack_active_prefix
 
 
 def validate_non_backtracking_steps(steps: int) -> int:
@@ -92,13 +91,9 @@ class IDFrontier:
         packed_batch, packed_valid, _, packed_idx = compact_by_valid(flat_batch, flat_valid)
         packed_f = jnp.where(packed_valid, f_safe[packed_idx], jnp.inf)
 
-        neg_f = -packed_f
-        top_vals, top_indices = jax.lax.top_k(neg_f, batch_size)
-        selected_f = (-top_vals).astype(KEY_DTYPE)
+        selected_f, selected = xnp.topk(packed_f, packed_batch, batch_size, axis=0, largest=False)
+        selected_f = selected_f.astype(KEY_DTYPE)
         selected_valid = jnp.isfinite(selected_f)
-
-        selected = xnp.take(packed_batch, top_indices, axis=0)
-        selected_valid = jnp.logical_and(selected_valid, packed_valid[top_indices])
 
         return IDFrontier(
             states=selected.state,
@@ -122,8 +117,8 @@ def compact_by_valid(
     # Preserve the zero index used for padding without accumulating the
     # repeated offsets produced by nonzero on a sparse mask.
     indices = jnp.arange(valid_mask.size, dtype=jnp.int32)
-    valid_idx, packed_valid = pack_active_prefix(valid_mask, indices, jnp.zeros_like(indices))
-    valid_count = jnp.sum(valid_mask, dtype=jnp.int32)
+    valid_idx, valid_count = xnp.compact(indices, valid_mask, fill_value=0)
+    packed_valid = indices < valid_count
     packed_values = xnp.take(values, valid_idx, axis=0)
     return packed_values, packed_valid, valid_count, valid_idx
 

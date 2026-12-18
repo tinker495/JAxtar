@@ -531,8 +531,7 @@ class IDSearchResult:
 
         # Sort by f-value descending (worst -> best) for LIFO stack order
         f_key = jnp.where(packed_valid, -packed_fs, jnp.inf)
-        perm = jnp.argsort(f_key)
-        ordered = xnp.take(packed_batch, perm, axis=0)
+        _, ordered = xnp.sort_by_key(f_key, packed_batch, axis=0, stable=True)
 
         n_push = jnp.sum(packed_valid)
 

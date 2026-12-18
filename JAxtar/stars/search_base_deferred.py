@@ -31,7 +31,6 @@ from JAxtar.stars.common import (
     select_expansion_batch,
     should_continue_refill,
 )
-from JAxtar.utils.array_ops import pack_active_prefix
 
 
 class DeferredEdge(Xtructurable):
@@ -448,15 +447,15 @@ class DeferredSearchResult(SearchResult):
         # Compact valid entries to a contiguous prefix so prefix-slicing evaluators
         # (variable_batch_switcher in qstar/astar_d) never drop valid states when
         # refill did not run and in-place filtering left holes in final_process_mask.
-        default_currents = Current(
-            hashidx=HashIdx.default((batch_size,)),
-            cost=jnp.full((batch_size,), jnp.inf, dtype=KEY_DTYPE),
+        default_current = Current(
+            hashidx=HashIdx.default(),
+            cost=jnp.asarray(jnp.inf, dtype=KEY_DTYPE),
         )
-        (packed_currents, packed_states), packed_mask = pack_active_prefix(
-            final_process_mask,
-            (final_currents, final_states),
-            (default_currents, type(final_states).default((batch_size,))),
+        packed_currents, packed_count = xnp.compact(
+            final_currents, final_process_mask, fill_value=default_current
         )
+        packed_states, _ = xnp.compact(final_states, final_process_mask)
+        packed_mask = jnp.arange(batch_size, dtype=jnp.int32) < packed_count
         return search_result, packed_currents, packed_states, packed_mask
 
 
