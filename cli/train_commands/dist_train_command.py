@@ -103,10 +103,24 @@ _TARGET_MEAN_TAG = "Metrics/target/mean"
 def _distance_scalars(
     log_info_leaves: list[TrainLogInfo], target: jax.Array
 ) -> tuple[dict[str, jax.Array], tuple[jax.Array, ...]]:
+    finite_mask = jnp.isfinite(target)
+    finite_f = finite_mask.astype(jnp.float32)
+    valid_count = jnp.sum(finite_f)
+    denom = jnp.maximum(valid_count, 1.0)
+    target_f32 = target.astype(jnp.float32)
+    safe_target = jnp.where(finite_mask, target_f32, 0.0)
+    target_mean = jnp.sum(safe_target) / denom
+    target_var = jnp.sum(jnp.where(finite_mask, (safe_target - target_mean) ** 2, 0.0)) / denom
+    target_std = jnp.sqrt(jnp.maximum(target_var, 0.0))
+    target_p95 = jnp.where(
+        valid_count > 0.0,
+        jnp.nanpercentile(jnp.where(finite_mask, target_f32, jnp.nan), 95),
+        0.0,
+    )
     scalars = {
-        _TARGET_MEAN_TAG: jnp.mean(target),
-        "Metrics/target/std": jnp.std(target),
-        "Metrics/target/p95": jnp.percentile(target, 95),
+        _TARGET_MEAN_TAG: target_mean,
+        "Metrics/target/std": target_std,
+        "Metrics/target/p95": target_p95,
     }
     td_error = next((info for info in log_info_leaves if info.name == LOSS_DIFF_LOG_NAME), None)
     if td_error is not None:
@@ -389,7 +403,10 @@ def _run_distance_training(
                     logger.log_histogram(v.histogram_name, v.data, i)
             for name, values in diagnostics["histograms"].items():
                 logger.log_histogram(name, values, i)
-            logger.log_histogram("Metrics/target/dist", target, i)
+            target_np = np.asarray(target)
+            finite_target = target_np[np.isfinite(target_np)]
+            if finite_target.size > 0:
+                logger.log_histogram("Metrics/target/dist", finite_target, i)
 
         target_updated = False
         if _should_sync_warmup_transition(train_options.label, i, diffusion_warmup_steps):

@@ -1,17 +1,18 @@
 import math
 from functools import partial
-from typing import Annotated, Any, Callable
+from typing import Any, Callable
 
 import chex
 import jax
 import jax.numpy as jnp
 import xtructure.numpy as xnp
 from puxle import Puzzle
-from xtructure import FieldDescriptor, Xtructurable
+from xtructure import Xtructurable
 
 from neural_util.basemodel import DistanceModel
 from train_util.sampling import (
     compute_diffusion_targets,
+    deduplicate_key_tree,
     make_diffusion_step_selector,
     prepare_shuffled_path_sampling,
     wrap_dataset_runner,
@@ -23,47 +24,11 @@ from train_util.trajectory_dataset_adapter import (
 )
 
 
-def _deduplicate_pairs(
-    pairs: Xtructurable,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
-    """Return collision-checked ``(mask, indices, inverse, count)`` for ``pairs``.
-
-    ``xnp.unique_mask`` hashes wide keys to 128 bits, so we verify exact
-    ``uint32ed`` equality against each row's representative and fall back to
-    the identity mapping on any mismatch. Because ``preproc_fn`` is a pure
-    function of ``(solve_config, state)`` whose full bit representation is
-    encoded in ``uint32ed``, key equality guarantees identical preprocessed
-    inputs without materializing feature arrays for comparison.
-    """
-    total = pairs.shape[0]
-    mask, indices, inverse = xnp.unique_mask(pairs, return_index=True, return_inverse=True)
-    count = jnp.sum(mask, dtype=jnp.int32)
-    keys = pairs.uint32ed
-    representatives = indices[jnp.clip(inverse, 0, total - 1)]
-    safe_representatives = jnp.clip(representatives, 0, total - 1)
-    identity = jnp.arange(total, dtype=jnp.int32)
-    mapping_valid = (
-        (count >= 1)
-        & (count <= total)
-        & jnp.all(
-            (inverse >= 0) & (inverse < count) & (representatives >= 0) & (representatives < total)
-        )
-        & jnp.all(mask == (identity == representatives))
-        & jnp.all(keys == keys[safe_representatives])
-    )
-    mask = jnp.where(mapping_valid, mask, jnp.ones((total,), dtype=jnp.bool_))
-    indices = jnp.where(mapping_valid, indices, identity)
-    inverse = jnp.where(mapping_valid, inverse, identity)
-    count = jnp.where(mapping_valid, count, jnp.int32(total))
-    return mask, indices, inverse, count
-
-
 def _infer_neighbor_heuristics(
     model: DistanceModel,
     preproc_fn: Callable,
     solve_configs: Xtructurable,
     neighbors: Xtructurable,
-    SolveConfigsAndStates: type[Xtructurable],
     infer: Callable,
     key: chex.PRNGKey,
 ) -> jax.Array:
@@ -79,16 +44,13 @@ def _infer_neighbor_heuristics(
     actions, rows = neighbors.shape[:2]
     total = actions * rows
     flat_neighbors = neighbors.reshape((-1,))
-    pairs = SolveConfigsAndStates(
-        solveconfigs=jax.tree.map(
-            lambda leaf: jnp.broadcast_to(leaf, (actions, *leaf.shape)).reshape(
-                (total, *leaf.shape[1:])
-            ),
-            solve_configs,
+    broadcast_sc = jax.tree.map(
+        lambda leaf: jnp.broadcast_to(leaf, (actions, *leaf.shape)).reshape(
+            (total, *leaf.shape[1:])
         ),
-        states=flat_neighbors,
+        solve_configs,
     )
-    _, indices, inverse, count = _deduplicate_pairs(pairs)
+    _, indices, inverse, count = deduplicate_key_tree((broadcast_sc, flat_neighbors))
 
     def eval_chunk(sel_sc: Xtructurable, sel_nb: Xtructurable) -> jax.Array:
         return infer(key, jax.vmap(preproc_fn)(sel_sc, sel_nb))
@@ -116,7 +78,6 @@ def _infer_neighbor_heuristics(
 def _compute_row_independent_td_targets(
     puzzle: Puzzle,
     preproc_fn: Callable,
-    SolveConfigsAndStates: type[Xtructurable],
     heuristic_model: DistanceModel,
     minibatch_size: int,
     target_heuristic_params: Any,
@@ -128,8 +89,7 @@ def _compute_row_independent_td_targets(
     is_solved = puzzle.batched_is_solved(solve_configs, states, multi_solve_config=True).reshape(
         (-1,)
     )
-    pairs = SolveConfigsAndStates(solveconfigs=solve_configs, states=states)
-    unique_mask, _, inverse_indices, _ = _deduplicate_pairs(pairs)
+    unique_mask, _, inverse_indices, _ = deduplicate_key_tree((solve_configs, states))
 
     # Compact unsolved unique representatives in original trajectory order rather than
     # hash-sorted unique_indices order so adjacent trajectory states stay in the same
@@ -186,11 +146,14 @@ def _compute_row_independent_td_targets(
             preproc_fn,
             chunk_sc,
             neighbors,
-            SolveConfigsAndStates,
             compute_heur_for_action,
             jax.random.fold_in(key, chunk_idx),
         )
-        backup = heur + cost
+        neighbors_solved = jax.vmap(
+            lambda n: puzzle.batched_is_solved(chunk_sc, n, multi_solve_config=True)
+        )(neighbors)
+        heur = jnp.where(neighbors_solved, jnp.asarray(0.0, dtype=heur.dtype), heur)
+        backup = jnp.where(jnp.isfinite(cost), heur + cost, cost)
         chunk_targets = jnp.min(jnp.maximum(backup, cost), axis=0)
         chunk_groups = jnp.where(slot_valid, inverse_indices[safe_rows], total)
         unique_targets = unique_targets.at[chunk_groups].set(chunk_targets, mode="drop")
@@ -206,7 +169,6 @@ def _compute_row_independent_td_targets(
 def _compute_scan_td_targets(
     puzzle: Puzzle,
     preproc_fn: Callable,
-    SolveConfigsAndStates: type[Xtructurable],
     heuristic_model: DistanceModel,
     minibatch_size: int,
     target_heuristic_params: Any,
@@ -237,11 +199,14 @@ def _compute_scan_td_targets(
             preproc_fn,
             chunk_sc,
             neighbors,
-            SolveConfigsAndStates,
             compute_heur_for_action,
             inference_key,
         )
-        backup = heur + cost
+        neighbors_solved = jax.vmap(
+            lambda n: puzzle.batched_is_solved(chunk_sc, n, multi_solve_config=True)
+        )(neighbors)
+        heur = jnp.where(neighbors_solved, jnp.asarray(0.0, dtype=heur.dtype), heur)
+        backup = jnp.where(jnp.isfinite(cost), heur + cost, cost)
         target_heuristic = jnp.min(jnp.maximum(backup, cost), axis=0)
         target_heuristic = jnp.where(solved, 0.0, target_heuristic)
         return None, (target_heuristic, solved)
@@ -261,7 +226,6 @@ def _compute_scan_td_targets(
 def _get_datasets(
     puzzle: Puzzle,
     preproc_fn: Callable,
-    SolveConfigsAndStates: type[Xtructurable],
     heuristic_model: DistanceModel,
     minibatch_size: int,
     target_heuristic_params: Any,
@@ -279,7 +243,6 @@ def _get_datasets(
         target_heuristic, is_solved, inverse_indices = _compute_row_independent_td_targets(
             puzzle,
             preproc_fn,
-            SolveConfigsAndStates,
             heuristic_model,
             minibatch_size,
             target_heuristic_params,
@@ -291,7 +254,6 @@ def _get_datasets(
         target_heuristic, is_solved = _compute_scan_td_targets(
             puzzle,
             preproc_fn,
-            SolveConfigsAndStates,
             heuristic_model,
             minibatch_size,
             target_heuristic_params,
@@ -310,7 +272,6 @@ def _get_datasets(
         shuffled_path["move_costs"],
         shuffled_path["action_costs"].reshape((-1,)),
         shuffled_path["parent_indices"],
-        SolveConfigsAndStates,
         k_max,
         inverse_indices=inverse_indices,
     )
@@ -330,7 +291,6 @@ def _compute_diffusion_distance(
     move_costs: chex.Array,
     action_costs: chex.Array,
     parent_indices: chex.Array,
-    SolveConfigsAndStates: type[Xtructurable],
     k_max: int,
     inverse_indices: chex.Array | None = None,
 ):
@@ -339,12 +299,7 @@ def _compute_diffusion_distance(
     num_unique_states = solve_configs.shape[0]
 
     if inverse_indices is None:
-        solve_configs_and_states = SolveConfigsAndStates(solveconfigs=solve_configs, states=states)
-        _, inverse_indices = xnp.unique_mask(
-            val=solve_configs_and_states,
-            return_index=False,
-            return_inverse=True,
-        )
+        _, _, inverse_indices, _ = deduplicate_key_tree((solve_configs, states))
 
     return compute_diffusion_targets(
         initial_values=raw_move_costs,
@@ -361,7 +316,6 @@ def _compute_diffusion_distance(
 def _get_datasets_with_diffusion_distance(
     puzzle: Puzzle,
     preproc_fn: Callable,
-    SolveConfigsAndStates: type[Xtructurable],
     heuristic_model: DistanceModel,
     minibatch_size: int,
     target_heuristic_params: Any,
@@ -371,7 +325,6 @@ def _get_datasets_with_diffusion_distance(
     k_max: int,
     temperature: float = 1.0 / 3.0,
 ):
-
     solve_configs = shuffled_path["solve_configs"]
     states = shuffled_path["states"]
     move_costs = shuffled_path["move_costs"]
@@ -393,7 +346,6 @@ def _get_datasets_with_diffusion_distance(
         move_costs,
         action_costs,
         parent_indices,
-        SolveConfigsAndStates,
         k_max,
     )
 
@@ -449,15 +401,10 @@ def get_heuristic_dataset_builder(
         create_target_shuffled_path=create_target_shuffled_path,
     )
 
-    class SolveConfigsAndStates(Xtructurable):
-        solveconfigs: Annotated[Xtructurable, FieldDescriptor.scalar(dtype=puzzle.SolveConfig)]
-        states: Annotated[Xtructurable, FieldDescriptor.scalar(dtype=puzzle.State)]
-
     base_get_datasets = partial(
         _get_datasets,
         puzzle,
         preproc_fn,
-        SolveConfigsAndStates,
         heuristic_model,
         nn_minibatch_size,
         k_max=k_max,
@@ -468,7 +415,6 @@ def get_heuristic_dataset_builder(
         _get_datasets_with_diffusion_distance,
         puzzle,
         preproc_fn,
-        SolveConfigsAndStates,
         heuristic_model,
         nn_minibatch_size,
         k_max=k_max,

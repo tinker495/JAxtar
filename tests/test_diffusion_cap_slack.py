@@ -67,8 +67,9 @@ def test_diffusion_cap_slack_option_validation() -> None:
 # Author: tinker495.
 # Hard-capping DAVI targets at exact diffusion distance truncates positive noise near
 # the goal and creates downward bias. With diffusion_cap_slack > 0, small positive excess
-# within slack must survive while large excess is capped at diffusion + slack, solved
-# states stay at 0.0, and pure diffusion labels never add slack.
+# within slack must survive on depth >= 2 states while depth-1 goal neighbors anchor at 1.0
+# without bootstrapping from h(goal), large excess clamps at diffusion + slack on
+# depth >= 2 states, solved states stay at 0.0, and pure diffusion labels never add slack.
 def test_heuristic_diffusion_cap_slack_preserves_small_excess_and_bounds_large_excess() -> None:
     with jax.default_device(jax.devices("cpu")[0]):
         puzzle = SlidePuzzle(size=3)
@@ -101,18 +102,22 @@ def test_heuristic_diffusion_cap_slack_preserves_small_excess_and_bounds_large_e
         )
         diffusion_dist = np.asarray(diff_0["distance"])
 
-        # Model returns 0.3 -> TD target for unsolved states is 1.3 (0.3 above depth-1 diffusion=1.0).
-        td_hard = np.asarray(build(model_val=0.3, slack=0.0)["distance"])
-        td_slack = np.asarray(build(model_val=0.3, slack=0.5)["distance"])
+        # Depth-1 goal neighbors anchor at 1.0; depth-2 states return 1 + 1.3 = 2.3 (0.3 above 2.0).
+        td_hard = np.asarray(build(model_val=1.3, slack=0.0)["distance"])
+        td_slack = np.asarray(build(model_val=1.3, slack=0.5)["distance"])
         depth1 = (~solved) & np.isclose(diffusion_dist, 1.0)
+        depth2 = (~solved) & np.isclose(diffusion_dist, 2.0)
+        depth_ge2 = (~solved) & (diffusion_dist >= 2.0 - 1e-5)
         assert np.any(depth1)
-        np.testing.assert_allclose(td_hard[depth1], 1.0, atol=1e-5)
-        np.testing.assert_allclose(td_slack[depth1], 1.3, atol=1e-5)
+        assert np.any(depth2)
+        np.testing.assert_allclose(td_hard[depth2], 2.0, atol=1e-5)
+        np.testing.assert_allclose(td_slack[depth2], 2.3, atol=1e-5)
 
-        # Model returns 10.0 -> TD target=11.0 must clamp at diffusion + 0.5, solved stays 0.0.
+        # Model returns 10.0 -> depth-1 stays 1.0, depth >= 2 clamps at diffusion + 0.5, solved stays 0.0.
         td_huge = np.asarray(build(model_val=10.0, slack=0.5)["distance"])
         np.testing.assert_allclose(td_huge[solved], 0.0, atol=1e-6)
-        np.testing.assert_allclose(td_huge[~solved], diffusion_dist[~solved] + 0.5, atol=1e-5)
+        np.testing.assert_allclose(td_huge[depth1], 1.0, atol=1e-5)
+        np.testing.assert_allclose(td_huge[depth_ge2], diffusion_dist[depth_ge2] + 0.5, atol=1e-5)
 
 
 # Author: tinker495.
