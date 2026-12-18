@@ -89,7 +89,9 @@ def _compute_row_independent_td_targets(
     is_solved = puzzle.batched_is_solved(solve_configs, states, multi_solve_config=True).reshape(
         (-1,)
     )
-    unique_mask, _, inverse_indices, _ = deduplicate_key_tree((solve_configs, states))
+    unique_mask, inverse_indices = xnp.unique_mask(
+        (solve_configs, states), exact=True, return_index=False, return_inverse=True
+    )
 
     # Compact unsolved unique representatives in original trajectory order rather than
     # hash-sorted unique_indices order so adjacent trajectory states stay in the same
@@ -299,7 +301,9 @@ def _compute_diffusion_distance(
     num_unique_states = solve_configs.shape[0]
 
     if inverse_indices is None:
-        _, _, inverse_indices, _ = deduplicate_key_tree((solve_configs, states))
+        _, inverse_indices = xnp.unique_mask(
+            (solve_configs, states), exact=True, return_index=False, return_inverse=True
+        )
 
     return compute_diffusion_targets(
         initial_values=raw_move_costs,
