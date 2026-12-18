@@ -164,11 +164,12 @@ def check_version_consistency(root: Path) -> list[str]:
     return errors
 
 
-def check_lockfile_main_commits(root: Path, *, check_upstream_main: bool = False) -> list[str]:
+def _read_locked_git_deps(root: Path) -> tuple[list[str], dict[str, tuple[str, str]]]:
     errors: list[str] = []
+    locked: dict[str, tuple[str, str]] = {}
     lock_path = root / "uv.lock"
     if not lock_path.is_file():
-        return ["uv.lock is missing."]
+        return ["uv.lock is missing."], locked
 
     lock_data = tomllib.loads(lock_path.read_text(encoding="utf-8"))
     packages = {
@@ -195,8 +196,21 @@ def check_lockfile_main_commits(root: Path, *, check_upstream_main: bool = False
             continue
         repo_part, locked_sha = git_src.split("#", 1)
         repo_url = repo_part.split("?", 1)[0]
-        if not check_upstream_main:
+        locked[pkg_name.lower()] = (repo_url, locked_sha)
+
+    return errors, locked
+
+
+def check_lockfile_main_commits(root: Path, *, check_upstream_main: bool = False) -> list[str]:
+    errors, locked = _read_locked_git_deps(root)
+    if not check_upstream_main:
+        return errors
+
+    for pkg_name in EXPECTED_GIT_DEPS:
+        dep_entry = locked.get(pkg_name.lower())
+        if dep_entry is None:
             continue
+        repo_url, locked_sha = dep_entry
         proc = subprocess.run(
             ["git", "ls-remote", repo_url, "refs/heads/main"],
             capture_output=True,
@@ -216,6 +230,58 @@ def check_lockfile_main_commits(root: Path, *, check_upstream_main: bool = False
             )
 
     return errors
+
+
+def _find_git_repo_root(path: Path) -> Path | None:
+    for candidate in (path, *path.parents):
+        if (candidate / ".git").exists():
+            return candidate
+    return None
+
+
+def check_editable_git_dep_alignment(root: Path) -> list[str]:
+    """Warn when editable git dependencies in the active environment differ from uv.lock."""
+    warnings: list[str] = []
+    _, locked = _read_locked_git_deps(root)
+
+    for pkg_name, (_repo_url, locked_sha) in locked.items():
+        spec = importlib.util.find_spec(pkg_name)
+        if spec is None or spec.origin is None:
+            continue
+        origin_path = Path(spec.origin).resolve()
+        if "site-packages" in origin_path.parts or "dist-packages" in origin_path.parts:
+            continue
+        repo_dir = _find_git_repo_root(origin_path.parent)
+        if repo_dir is None:
+            continue
+        try:
+            head_proc = subprocess.run(
+                ["git", "-C", str(repo_dir), "rev-parse", "HEAD"],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10,
+            )
+            branch_proc = subprocess.run(
+                ["git", "-C", str(repo_dir), "rev-parse", "--abbrev-ref", "HEAD"],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10,
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if head_proc.returncode != 0 or not head_proc.stdout.strip():
+            continue
+        head_sha = head_proc.stdout.strip()
+        branch = branch_proc.stdout.strip() if branch_proc.returncode == 0 else "HEAD"
+        if head_sha != locked_sha:
+            warnings.append(
+                f"Editable `{pkg_name}` ({branch} @ {head_sha[:12]}) differs from "
+                f"uv.lock ({locked_sha[:12]}); local runs may diverge from standalone CI."
+            )
+
+    return warnings
 
 
 def _extract_string_list(node: ast.AST) -> list[str] | None:
@@ -489,6 +555,12 @@ def main() -> int:
         )
     )
     errors.extend(check_runtime_imports_and_cli(root))
+    warnings = check_editable_git_dep_alignment(root)
+
+    if warnings:
+        print(f"Runtime contract warnings ({len(warnings)}):", file=sys.stderr)
+        for warn in warnings:
+            print(f"  - {warn}", file=sys.stderr)
 
     if errors:
         print(f"Runtime contract violations ({len(errors)}):", file=sys.stderr)
