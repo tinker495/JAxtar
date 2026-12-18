@@ -14,7 +14,7 @@ import xtructure.numpy as xnp
 from puxle import Puzzle
 from xtructure import FieldDescriptor, Stack, Xtructurable, base_dataclass
 
-from helpers.jax_compile import compile_with_example, warmup_with_example
+from JAxtar.utils.jax_compile import warmup_search_fn
 from JAxtar.annotate import (
     ACTION_DTYPE,
     KEY_DTYPE,
@@ -798,13 +798,11 @@ def finalize_builder(
 
     if warmup_inputs is None:
         warmup_inputs = (puzzle.SolveConfig.default(), puzzle.State.default())
-    compile_with_example(jitted_fn, *warmup_inputs)
+    warmup_search_fn(jitted_fn, *warmup_inputs)
 
     if show_compile_time:
         print(f"{name} JIT compile time: {time.time() - start_t:.2f}s")
         print("JIT compiled\n\n")
-
-    warmup_with_example(jitted_fn, *warmup_inputs)
     return jitted_fn
 
 

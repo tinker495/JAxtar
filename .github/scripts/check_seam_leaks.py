@@ -62,9 +62,12 @@ JAXTAR_CORE_ALLOWED_INTRA_TARGETS: frozenset[str] = frozenset(
     {
         "heuristic.heuristic_base",
         "qfunction.q_base",
-        "helpers.jax_compile",
     }
 )
+
+JAXTAR_FORBIDDEN_INTRA_IMPORTS: dict[str, frozenset[str]] = {
+    "train_util": frozenset({"neural_util"}),
+}
 
 _AGNOSTIC_INFRA_PUXLE_EXPORTS: dict[str, frozenset[str]] = {
     "puxle": frozenset({"Puzzle", "PuzzleMetadata"}),
@@ -205,6 +208,17 @@ def _check_jaxtar_intra_import(
     rel_path: str,
     raw: str,
 ) -> SeamViolation | None:
+    if top in JAXTAR_FORBIDDEN_INTRA_IMPORTS.get(source_top, ()):
+        return SeamViolation(
+            path=rel_path,
+            lineno=lineno,
+            kind="reverse-package-dependency",
+            raw_import=raw,
+            reason=(
+                f"`{source_top}` must not import `{top}` (`{target_name}`); "
+                "preserve unidirectional layer dependencies."
+            ),
+        )
     if top == "JAxtar":
         if source_top in JAXTAR_FORBIDDEN_CORE_IMPORTERS:
             return SeamViolation(
@@ -266,6 +280,11 @@ def _check_jaxtar_intra_import_from(
     rel_path: str,
     raw: str,
 ) -> list[SeamViolation]:
+    if top in JAXTAR_FORBIDDEN_INTRA_IMPORTS.get(source_top, ()):
+        violation = _check_jaxtar_intra_import(
+            source_top, pkg_relpath, top, mod, None, lineno, rel_path, raw
+        )
+        return [] if violation is None else [violation]
     if top == "JAxtar":
         violation = _check_jaxtar_intra_import(
             source_top, pkg_relpath, top, mod, None, lineno, rel_path, raw

@@ -5,7 +5,8 @@ import jax
 import xtructure.numpy as xnp
 from puxle import Puzzle
 
-from helpers.jax_compile import compile_with_example, jit_vmapped_search, warmup_with_example
+from helpers.jax_compile import compile_with_example, warmup_with_example
+from JAxtar.utils.jax_compile import jit_vmapped_search
 
 _VMAPPED_STAR_CACHE: dict[tuple[int, int], tuple[Callable, Callable]] = {}
 
