@@ -561,15 +561,18 @@ def _compute_diffusion_q(
 ):
     raw_move_costs = move_costs.reshape((-1,))
     num_rows = solve_configs.shape[0]
-    actions_i32 = trajectory_actions.astype(jnp.int32)
-    _, inverse_indices = xnp.unique_mask(
-        (solve_configs, states, actions_i32), exact=True, return_index=False, return_inverse=True
-    )
-
     if inverse_state_indices is None:
         _, inverse_state_indices = xnp.unique_mask(
             (solve_configs, states), exact=True, return_index=False, return_inverse=True
         )
+
+    # The exact state group already identifies both the goal and the state.
+    _, inverse_indices = xnp.unique_mask(
+        (inverse_state_indices, trajectory_actions.astype(jnp.int32)),
+        exact=True,
+        return_index=False,
+        return_inverse=True,
+    )
 
     return compute_diffusion_targets(
         initial_values=raw_move_costs[:, jnp.newaxis],
