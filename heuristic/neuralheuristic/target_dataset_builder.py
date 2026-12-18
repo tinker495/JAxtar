@@ -135,13 +135,8 @@ def _compute_row_independent_td_targets(
     # hash-sorted unique_indices order so adjacent trajectory states stay in the same
     # chunk and maximize within-chunk neighbor deduplication.
     active_mask = unique_mask & (~is_solved)
-    eval_count = jnp.sum(active_mask, dtype=jnp.int32)
-    identity = jnp.arange(total, dtype=jnp.int32)
-    eval_slots = jnp.maximum(jnp.cumsum(active_mask.astype(jnp.int32)) - 1, 0)
-    active_rows = (
-        jnp.full((total,), total, dtype=jnp.int32)
-        .at[eval_slots]
-        .min(jnp.where(active_mask, identity, total))
+    active_rows, eval_count = xnp.compact(
+        jnp.arange(total, dtype=jnp.int32), active_mask, fill_value=total
     )
 
     def compute_heur_for_action(model_key: chex.PRNGKey, preproc_neighbor: jax.Array) -> jax.Array:

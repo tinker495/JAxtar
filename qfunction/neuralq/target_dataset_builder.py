@@ -235,13 +235,8 @@ def _compute_row_independent_policy_targets(
         .at[jnp.where(row_needs_next_q, inverse_next_indices, total)]
         .set(True, mode="drop")
     )
-    eval_next_count = jnp.sum(group_needs_eval, dtype=jnp.int32)
-    group_ids = jnp.arange(total, dtype=jnp.int32)
-    eval_next_slots = jnp.maximum(jnp.cumsum(group_needs_eval.astype(jnp.int32)) - 1, 0)
-    active_next_groups = (
-        jnp.full((total,), total, dtype=jnp.int32)
-        .at[eval_next_slots]
-        .min(jnp.where(group_needs_eval, group_ids, total))
+    active_next_groups, eval_next_count = xnp.compact(
+        jnp.arange(total, dtype=jnp.int32), group_needs_eval, fill_value=total
     )
     safe_unique_next_indices = jnp.clip(unique_next_indices, 0, total - 1)
     target_root_key, online_root_key = jax.random.split(next_key)

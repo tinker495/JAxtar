@@ -2741,12 +2741,11 @@ wheels = [
 [[package]]
 name = "xtructure"
 version = "0.1.5"
-source = { git = "https://github.com/tinker495/xtructure.git?rev=main#76f13e0365edd90132583f4439d97fc3e0febf1c" }
+source = { git = "https://github.com/tinker495/xtructure.git?rev=main#d6e30762d6ca582ee03ba56c59c24efc3680b283" }
 dependencies = [
     { name = "absl-py" },
     { name = "chex" },
     { name = "jax" },
-    { name = "jax", extra = ["cuda"], marker = "sys_platform == 'linux'" },
     { name = "jaxtyping" },
     { name = "matplotlib" },
     { name = "numpy" },
