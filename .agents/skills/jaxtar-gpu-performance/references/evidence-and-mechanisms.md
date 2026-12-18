@@ -89,7 +89,7 @@ In the handoff, cite the prior source URL alongside that decision and the next e
 
 ## 4. Offline GPU Compiler Inspection Checklist
 
-Compile the **actual downstream public `JAxtar` solver step** (not an isolated micro-kernel or toy `B=16` shape) at the resolved benchmark shape for the target SM with production `helpers/jax_compile.py::SEARCH_COMPILER_OPTIONS` and `--xla_dump_to=<dir>`:
+Compile the **actual downstream public `JAxtar` solver step** (not an isolated micro-kernel or toy `B=16` shape) at the resolved benchmark shape for the target SM with production `JAxtar/utils/jax_compile.py::SEARCH_COMPILER_OPTIONS` and `--xla_dump_to=<dir>`:
 
 | Artifact | Exact Source | What to check | What it leaves unmeasured |
 |---|---|---|---|

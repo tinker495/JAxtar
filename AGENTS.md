@@ -36,13 +36,13 @@ infrastructure and the **Puzzle-aware layer** across eight top-level packages
 
 | Package | Layer | Concrete `puxle` puzzles | Intra-repo dependency contract |
 | --- | --- | --- | --- |
-| `JAxtar` | Search core | Forbidden (`Puzzle` only) | Outbound intra-repo imports limited to `heuristic.heuristic_base`, `qfunction.q_base`, and `helpers.jax_compile` (no bare dotted `import` binding parent packages) |
+| `JAxtar` | Search core | Forbidden (`Puzzle` only) | Outbound intra-repo imports limited to `heuristic.heuristic_base` and `qfunction.q_base` (no bare dotted `import` binding parent packages) |
 | `qfunction` | Puzzle-agnostic layer | Forbidden (abstract `puxle` contracts only) | Must not import `JAxtar` |
-| `train_util` | Puzzle-agnostic layer | Forbidden (abstract `puxle` contracts only) | Must not import `JAxtar` |
-| `helpers` | Puzzle-agnostic layer | Forbidden (abstract `puxle` contracts only; `helpers/util.py` may read `puxle.__file__`) | May import `JAxtar` search traces/annotations (`helpers/path_steps.py`) |
+| `train_util` | Puzzle-agnostic layer | Forbidden (abstract `puxle` contracts only) | Must not import `JAxtar` or `neural_util` |
+| `helpers` | Puzzle-agnostic layer | Forbidden (abstract `puxle` contracts only; `helpers/util.py` may read `puxle.__file__`) | May import `JAxtar` search traces/annotations (`helpers/path_steps.py`) and search compiler wrappers (`helpers/search_utils.py`) |
 | `cli` | Puzzle-agnostic layer | Forbidden (abstract `puxle` contracts only) | May import `JAxtar` search specs/results |
 | `heuristic` | Puzzle-aware layer | Allowed (via sanctioned top-level `puxle`) | Must not import `JAxtar` |
-| `neural_util` | Puzzle-aware layer | Allowed (via sanctioned top-level `puxle`) | Must not import `JAxtar` |
+| `neural_util` | Puzzle-aware layer | Allowed (via sanctioned top-level `puxle`) | May import `train_util`; must not import `JAxtar` |
 | `config` | Puzzle-aware layer | Allowed (via sanctioned `puxle` / `puxle.benchmark`) | Only `config/algorithm_registry.py` may import `JAxtar` |
 
 Abstract `puxle` contracts allowed in the Puzzle-agnostic layer (`qfunction`, `train_util`,
