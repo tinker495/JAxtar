@@ -1,53 +1,37 @@
-"""Lightweight tyro training entry points; load training backends on execution."""
+"""Lightweight lazy facade for distance-training CLI commands."""
 
-from dataclasses import asdict
+from __future__ import annotations
 
-import tyro
+from typing import TYPE_CHECKING
 
-from ..options import (
-    HeuristicTrainArgs,
-    QFunctionTrainArgs,
-    resolve_puzzle,
-    resolve_train,
-    resolve_train_model,
-)
-from ..runtime import run_cli
+from _lazy_imports import lazy_dir, load_lazy_export
 
-distance_train_app = tyro.extras.SubcommandApp()
-
-
-@distance_train_app.command(name="heuristic")
-def _heuristic(options: HeuristicTrainArgs):
-    kwargs = resolve_puzzle(asdict(options), default_hard=True, use_seeds_flag=False)
-    kwargs = resolve_train(kwargs, preset_category="heuristic_train")
-    kwargs = resolve_train_model(kwargs, "heuristic")
-    from .dist_train_command import run_heuristic_training
-
-    return run_heuristic_training(**kwargs)
-
-
-@distance_train_app.command(name="qfunction")
-def _qfunction(options: QFunctionTrainArgs):
-    kwargs = resolve_puzzle(asdict(options), default_hard=True, use_seeds_flag=False)
-    kwargs = resolve_train(kwargs, preset_category="qfunction_train")
-    kwargs = resolve_train_model(kwargs, "qfunction")
-    from .dist_train_command import run_qfunction_training
-
-    return run_qfunction_training(**kwargs)
-
-
-def heuristic_train_command(args=None):
-    return run_cli(lambda **kwargs: tyro.cli(_heuristic, **kwargs), args)
-
-
-def qfunction_train_command(args=None):
-    return run_cli(lambda **kwargs: tyro.cli(_qfunction, **kwargs), args)
-
-
-def distance_train(args=None):
-    return run_cli(
-        distance_train_app.cli,
-        args,
-        prog="distance-train",
-        description="Train neural heuristic and Q-function distance estimators.",
+if TYPE_CHECKING:
+    from .app import (
+        distance_train,
+        distance_train_app,
+        heuristic_train_command,
+        qfunction_train_command,
     )
+
+__all__ = [
+    "distance_train_app",
+    "distance_train",
+    "heuristic_train_command",
+    "qfunction_train_command",
+]
+
+_EXPORTS: dict[str, tuple[str, str | None]] = {
+    "distance_train_app": ("cli.train_commands.app", "distance_train_app"),
+    "distance_train": ("cli.train_commands.app", "distance_train"),
+    "heuristic_train_command": ("cli.train_commands.app", "heuristic_train_command"),
+    "qfunction_train_command": ("cli.train_commands.app", "qfunction_train_command"),
+}
+
+
+def __getattr__(name: str):
+    return load_lazy_export(name, __name__, _EXPORTS, globals())
+
+
+def __dir__() -> list[str]:
+    return lazy_dir(globals(), __all__)
