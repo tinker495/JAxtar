@@ -762,7 +762,6 @@ def build_bi_deferred_expand_direction(
             current_solve_config = inverse_solveconfig
 
         sr_batch_size = search_result.batch_size
-        flat_size = action_size * sr_batch_size
 
         cost = current.cost
         hash_idx = current.hashidx
@@ -798,22 +797,26 @@ def build_bi_deferred_expand_direction(
         flattened_optimal_mask = optimal_mask.flatten()
         flattened_neighbour_keys = jnp.where(flattened_optimal_mask, flattened_keys, jnp.inf)
 
-        sorted_key, sorted_idx = jax.lax.sort_key_val(
-            flattened_neighbour_keys, jnp.arange(flat_size)
+        sorted_key, (sorted_vals, sorted_optimal_mask) = xnp.sort_by_key(
+            flattened_neighbour_keys,
+            (flattened_vals, flattened_optimal_mask),
+            axis=0,
+            stable=True,
         )
-        sorted_vals = flattened_vals[sorted_idx]
-        sorted_optimal_mask = flattened_optimal_mask[sorted_idx]
 
         neighbour_keys_reshaped = sorted_key.reshape(action_size, sr_batch_size)
         vals_reshaped = sorted_vals.reshape((action_size, sr_batch_size))
         optimal_mask_reshaped = sorted_optimal_mask.reshape(action_size, sr_batch_size)
 
+        # The global sort puts every finite key first, so all finite-key rows
+        # form a prefix that insert_priority_queue_batches can push in one wavefront.
         search_result = insert_priority_queue_batches(
             search_result,
             neighbour_keys_reshaped,
             vals_reshaped,
             optimal_mask_reshaped,
             presorted=True,
+            prefix_rows=True,
         )
 
         # Step 3: Pop and commit into the shared hash table. The returned hashidxs are
