@@ -451,10 +451,11 @@ class DeferredSearchResult(SearchResult):
             hashidx=HashIdx.default(),
             cost=jnp.asarray(jnp.inf, dtype=KEY_DTYPE),
         )
-        packed_currents, packed_count = xnp.compact(
-            final_currents, final_process_mask, fill_value=default_current
+        (packed_currents, packed_states), packed_count = xnp.compact(
+            (final_currents, final_states),
+            final_process_mask,
+            fill_value=(default_current, None),
         )
-        packed_states, _ = xnp.compact(final_states, final_process_mask)
         packed_mask = jnp.arange(batch_size, dtype=jnp.int32) < packed_count
         return search_result, packed_currents, packed_states, packed_mask
 
