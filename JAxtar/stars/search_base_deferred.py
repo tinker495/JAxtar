@@ -414,32 +414,26 @@ class DeferredSearchResult(SearchResult):
 
         # The merge loop deduplicated final_states, so each
         # selected hash index appears once: masked scatter without first-true-wins.
-        search_result.cost = xnp.update_on_condition(
+        (
             search_result.cost,
-            hash_idx.index,
-            final_process_mask,
-            final_costs,
-            unique_indices=True,
-        )
-        search_result.dist = xnp.update_on_condition(
             search_result.dist,
-            hash_idx.index,
-            final_process_mask,
-            final_dists,
-            unique_indices=True,
-        )
-        search_result.parent = xnp.update_on_condition(
             search_result.parent,
-            hash_idx.index,
-            final_process_mask,
-            final_parents,
-            unique_indices=True,
-        )
-        search_result.pop_generation = xnp.update_on_condition(
             search_result.pop_generation,
+        ) = xnp.update_on_condition(
+            (
+                search_result.cost,
+                search_result.dist,
+                search_result.parent,
+                search_result.pop_generation,
+            ),
             hash_idx.index,
             final_process_mask,
-            search_result.pop_count,
+            (
+                final_costs,
+                final_dists,
+                final_parents,
+                search_result.pop_count,
+            ),
             unique_indices=True,
         )
         search_result.pop_count += 1

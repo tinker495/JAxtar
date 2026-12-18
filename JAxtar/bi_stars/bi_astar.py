@@ -247,17 +247,11 @@ def _bi_astar_loop_builder(
         final_process_mask = jnp.logical_and(cheapest_uniques_mask, optimal_mask)
 
         # Update cost and parent
-        search_result.cost = xnp.update_on_condition(
-            search_result.cost,
+        search_result.cost, search_result.parent = xnp.update_on_condition(
+            (search_result.cost, search_result.parent),
             hash_idx.index,
             final_process_mask,
-            flatten_nextcosts,
-        )
-        search_result.parent = xnp.update_on_condition(
-            search_result.parent,
-            hash_idx.index,
-            final_process_mask,
-            flatten_parents,
+            (flatten_nextcosts, flatten_parents),
         )
 
         # A rediscovery can meet the opposite frontier at its stored g-value.
