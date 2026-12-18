@@ -506,7 +506,6 @@ def build_deferred_loop_body(
 
         action_size = search_result.action_size
         sr_batch_size = search_result.batch_size
-        flat_size = action_size * sr_batch_size
         idx_tiles = xnp.tile(hash_idx, (action_size, 1))  # [action_size, batch_size, ...]
         action = jnp.tile(
             jnp.arange(action_size, dtype=ACTION_DTYPE)[:, jnp.newaxis],
@@ -536,16 +535,18 @@ def build_deferred_loop_body(
             dist=dists.flatten(),
         )
 
+        flattened_optimal_mask = optimal_mask.flatten()
         flattened_neighbour_keys = jnp.where(
-            optimal_mask.flatten(), neighbour_keys.flatten(), jnp.inf
+            flattened_optimal_mask, neighbour_keys.flatten(), jnp.inf
         )
 
-        # Sort to keep best candidates
-        sorted_key, sorted_idx = jax.lax.sort_key_val(
-            flattened_neighbour_keys, jnp.arange(flat_size)
+        # Globally sort all finite keys into prefix rows for single-wavefront insert.
+        sorted_key, (sorted_vals, optimal_mask_sorted) = xnp.sort_by_key(
+            flattened_neighbour_keys,
+            (flattened_vals, flattened_optimal_mask),
+            axis=0,
+            stable=True,
         )
-        sorted_vals = flattened_vals[sorted_idx]
-        optimal_mask_sorted = optimal_mask.flatten()[sorted_idx]
 
         neighbour_keys_out = sorted_key.reshape(action_size, sr_batch_size)
         vals_out = sorted_vals.reshape((action_size, sr_batch_size))

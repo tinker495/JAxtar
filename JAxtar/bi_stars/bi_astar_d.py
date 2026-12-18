@@ -244,17 +244,20 @@ def _bi_astar_d_loop_builder(
                     flat_keys = base_keys.flatten()
                     masked_flat_keys = jnp.where(optimal_mask_flat, flat_keys, jnp.inf)
 
-                    sort_idx = jnp.arange(flat_size, dtype=jnp.int32)
-                    sorted_keys, sorted_idx = jax.lax.sort_key_val(masked_flat_keys, sort_idx)
-
                     k = (
                         sr_batch_size
                         if backward_value_lookahead_k is None
                         else backward_value_lookahead_k
                     )
                     k = min(k, sr_batch_size, flat_size)
-                    sel_idx = sorted_idx[:k]
-                    sel_valid = jnp.isfinite(sorted_keys[:k])
+                    sel_keys, sel_idx = xnp.topk(
+                        masked_flat_keys,
+                        jnp.arange(flat_size, dtype=jnp.int32),
+                        k,
+                        axis=0,
+                        largest=False,
+                    )
+                    sel_valid = jnp.isfinite(sel_keys)
 
                     sel_states = flattened_neighbour_look_head[sel_idx]
                     succ_states, succ_costs = puzzle.batched_get_neighbours(
