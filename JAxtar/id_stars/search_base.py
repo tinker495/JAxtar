@@ -3,7 +3,7 @@ Search Base for Iterative Deepening Algorithms (IDA* / ID-Q*)
 """
 
 import time
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from functools import partial
 from typing import Annotated, Any, Callable
 
@@ -24,10 +24,13 @@ from JAxtar.annotate import (
 from JAxtar.expansion_trace import ExpansionTrace
 from JAxtar.id_stars.id_frontier import (
     ACTION_PAD,
+    FrontierNodeBatch,
     IDFrontier,
     IDNodeBatch,
+    build_flat_children,
     compact_scores,
     take_nodes,
+    update_action_history,
 )
 from JAxtar.solution_trace import (
     SolutionTrace,
@@ -776,6 +779,96 @@ def apply_standard_deduplication(
         flat_size,
         trail_indices,
         batch_size,
+    )
+
+
+@dataclass(frozen=True)
+class FrontierExpansion:
+    """One action-major batch. The first solution survives filtering and top-k."""
+
+    parents: IDFrontier
+    children: FrontierNodeBatch
+    valid: jax.Array
+    solution: tuple[jax.Array, Xtructurable, jax.Array, jax.Array]
+    action_size: int
+    trail_indices: jax.Array
+
+    def eligible_mask(self) -> jax.Array:
+        """ID-Q* scores parents before this filter. ID-A* evaluates children afterwards."""
+        return apply_standard_deduplication(
+            self.children.state,
+            self.children.cost,
+            self.valid,
+            self.parents.states,
+            self.parents.trail,
+            self.parents.depths,
+            self.trail_indices.size,
+            self.action_size,
+            self.valid.size,
+            self.trail_indices,
+            self.parents.valid_mask.size,
+        )
+
+    def select(self, scores: jax.Array, eligible: jax.Array) -> IDFrontier:
+        return self.parents.select_top_k(
+            self.children,
+            eligible,
+            jnp.where(eligible, jnp.nan_to_num(scores, nan=1e5, posinf=1e5), jnp.inf),
+            self.parents.valid_mask.size,
+            *self.solution,
+        )
+
+
+def expand_frontier(
+    puzzle: Puzzle,
+    solve_config: Puzzle.SolveConfig,
+    frontier: IDFrontier,
+    action_ids: jax.Array,
+    trail_indices: jax.Array,
+    empty_trail_flat: Xtructurable,
+) -> FrontierExpansion:
+    """Record the first legal goal in action order before discarding any candidates."""
+    batch_size, max_path_len = frontier.action_history.shape
+    flat_size = action_ids.size * batch_size
+    neighbours, step_costs = puzzle.batched_get_neighbours(
+        solve_config, frontier.states, frontier.valid_mask
+    )
+    states, costs, depths, trail, valid = build_flat_children(
+        neighbours,
+        step_costs,
+        frontier.costs,
+        frontier.depths,
+        frontier.states,
+        frontier.trail,
+        action_ids.size,
+        batch_size,
+        flat_size,
+        trail_indices.size,
+        empty_trail_flat,
+        frontier.valid_mask,
+    )
+
+    # Frontier histories seed the immutable prefix of the DFS trace arena.
+    history = update_action_history(
+        frontier.action_history,
+        frontier.depths,
+        action_ids,
+        action_ids.size,
+        batch_size,
+        flat_size,
+        max_path_len,
+    )
+    history = jnp.where(valid[:, None], history, jnp.full_like(history, ACTION_PAD))
+    solved, state, cost, actions, _ = IDSearchResult.detect_solution(
+        puzzle, solve_config, states, costs, history, valid
+    )
+    return FrontierExpansion(
+        parents=frontier,
+        children=FrontierNodeBatch(states, costs, depths, trail, history),
+        valid=valid,
+        solution=merge_frontier_solution(frontier, solved, state, cost, actions),
+        action_size=action_ids.size,
+        trail_indices=trail_indices,
     )
 
 
