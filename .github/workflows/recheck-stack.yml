@@ -42,7 +42,15 @@ jobs:
               # Multiple PRs can share a head SHA, and runs can have no pull_requests metadata.
               runs = pages("actions/workflows/ci.yml/runs", event="pull_request", head_sha=child["head"]["sha"])
               title = f"CI PR {number} into {parent}"
-              run = next((r for p in runs for r in p["workflow_runs"] if r["display_title"] == title), None)
+              # Concurrent stack updates can create same-second runs in either API order.
+              run = max(
+                  (
+                      r for page in runs for r in page["workflow_runs"]
+                      if r["display_title"] == title and r["conclusion"] != "cancelled"
+                  ),
+                  key=lambda r: r["run_number"],
+                  default=None,
+              )
               if run is None:
                   raise ValueError("No matching CI run with the stack base check")
               if run["status"] != "completed":
