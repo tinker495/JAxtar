@@ -10,6 +10,7 @@ from helpers.metrics import (
 from heuristic import EmptyHeuristic
 from qfunction import EmptyQFunction
 from train_util.optimizer import LRScheduleName
+from train_util.util import BackupOperator
 
 
 class PuzzleOptions(BaseModel):
@@ -315,14 +316,33 @@ class DistTrainOptions(BaseModel):
             "(min(td_target, diffusion + slack)). Default 0.5."
         ),
     )
+    backup_operator: BackupOperator = Field(
+        "sparsemax",
+        description=(
+            "Adaptive Bellman min-backup smoothing operator for TD targets: "
+            "'sparsemax' (deterministic sparsemax weighted average over near-tied valid "
+            "actions with exact zero weight on gaps > tau) or 'noisy_argmin' (1-sample "
+            "Gaussian perturbed argmin with unperturbed gather). Default 'sparsemax'."
+        ),
+    )
     noisy_argmin_scale: float = Field(
         1.0,
         ge=0.0,
         allow_inf_nan=False,
         description=(
             "Adaptive Gaussian noise multiplier for 1-sample perturbed-argmin Bellman backup "
-            "(sigma_z = scale * EMA(debiased sigma_net); noise perturbs argmin selection only, "
-            "not the backed-up value). Default 1.0; 0.0 disables."
+            "(sigma_z = scale * EMA(debiased sigma_net); used when backup_operator='noisy_argmin'). "
+            "Default 1.0; 0.0 disables."
+        ),
+    )
+    sparsemax_scale: float = Field(
+        2.5,
+        ge=0.0,
+        allow_inf_nan=False,
+        description=(
+            "Adaptive temperature multiplier for deterministic sparsemax Bellman backup "
+            "(tau = scale * EMA(debiased sigma_net); used when backup_operator='sparsemax'). "
+            "Default 2.5; 0.0 disables."
         ),
     )
     debug: bool = False

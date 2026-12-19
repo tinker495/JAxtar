@@ -27,6 +27,7 @@ from neural_util.blueprint import Blueprint, resolve_blueprint_for_puzzle
 from neural_util.util import download_model, is_model_downloaded, resolve_model_path
 from qfunction.neuralq import NeuralQFunction
 from train_util.optimizer import LRScheduleName, OPTIMIZERS
+from train_util.util import BackupOperator
 
 
 def parse_bool(value: str) -> bool:
@@ -427,6 +428,17 @@ class TrainArgs:
             )
         ),
     ] = None
+    backup_operator: Annotated[
+        BackupOperator | None,
+        tyro.conf.DisallowNone,
+        tyro.conf.arg(
+            help=(
+                "Adaptive Bellman min-backup operator for TD targets: "
+                "'sparsemax' (deterministic, exact zero weight on gaps > tau; default) "
+                "or 'noisy_argmin' (1-sample Gaussian perturbed argmin)."
+            )
+        ),
+    ] = None
     noisy_argmin_scale: Annotated[
         HumanFloat | None,
         tyro.conf.DisallowNone,
@@ -434,6 +446,16 @@ class TrainArgs:
             help=(
                 "Adaptive Gaussian noise multiplier for 1-sample noisy-argmin TD backup "
                 "(sigma_z = scale * EMA(debiased sigma_net)); default 1.0, 0.0 disables."
+            )
+        ),
+    ] = None
+    sparsemax_scale: Annotated[
+        HumanFloat | None,
+        tyro.conf.DisallowNone,
+        tyro.conf.arg(
+            help=(
+                "Adaptive temperature multiplier for deterministic sparsemax TD backup "
+                "(tau = scale * EMA(debiased sigma_net)); default 2.5, 0.0 disables."
             )
         ),
     ] = None

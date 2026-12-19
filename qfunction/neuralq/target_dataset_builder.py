@@ -23,10 +23,12 @@ from train_util.trajectory_dataset_adapter import (
     create_target_shuffled_path,
 )
 from train_util.util import (
+    BackupOperator,
     boltzmann_action_selection,
     derive_backup_noise_key,
     masked_backup_shift_ms,
     noisy_argmin_backup,
+    sparsemax_min_backup,
 )
 
 
@@ -69,6 +71,7 @@ def _compute_min_next_q(
     use_double_dqn: bool,
     backup_noise_std: jax.Array | None = None,
     noise_key: chex.PRNGKey | None = None,
+    backup_operator: BackupOperator = "noisy_argmin",
 ) -> tuple[jax.Array, jax.Array]:
     _, neighbor_cost = puzzle.batched_get_neighbours(
         chunk_sc,
@@ -106,12 +109,17 @@ def _compute_min_next_q(
         hard_next_q = jnp.min(q_next, axis=1)
 
     if backup_noise_std is not None:
-        resolved_noise_key = (
-            noise_key if noise_key is not None else derive_backup_noise_key(target_key)
-        )
-        noisy_next_q = noisy_argmin_backup(
-            selection_q, q_next, noise_std=backup_noise_std, key=resolved_noise_key, axis=1
-        )
+        if backup_operator == "sparsemax":
+            noisy_next_q = sparsemax_min_backup(
+                selection_q, q_next, temperature=backup_noise_std, axis=1
+            )
+        else:
+            resolved_noise_key = (
+                noise_key if noise_key is not None else derive_backup_noise_key(target_key)
+            )
+            noisy_next_q = noisy_argmin_backup(
+                selection_q, q_next, noise_std=backup_noise_std, key=resolved_noise_key, axis=1
+            )
     else:
         noisy_next_q = hard_next_q
 
@@ -176,6 +184,7 @@ def _compute_row_independent_policy_targets(
     temperature: float,
     use_double_dqn: bool,
     backup_noise_std: jax.Array | None = None,
+    backup_operator: BackupOperator = "noisy_argmin",
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, Xtructurable, jax.Array, jax.Array | None]:
     total = solve_configs.shape[0]
     is_solved = puzzle.batched_is_solved(solve_configs, states, multi_solve_config=True).reshape(
@@ -313,6 +322,7 @@ def _compute_row_independent_policy_targets(
             use_double_dqn,
             backup_noise_std=backup_noise_std,
             noise_key=derive_backup_noise_key(tk),
+            backup_operator=backup_operator,
         )[0],
         solve_configs[:minibatch_size],
         selected_neighbors[:minibatch_size],
@@ -348,6 +358,7 @@ def _compute_row_independent_policy_targets(
             use_double_dqn,
             backup_noise_std=backup_noise_std,
             noise_key=derive_backup_noise_key(target_root_key, chunk_idx),
+            backup_operator=backup_operator,
         )
         unique_min_next_q = unique_min_next_q.at[chunk_groups].set(chunk_min_next_q, mode="drop")
         if unique_hard_next_q is not None:
@@ -405,6 +416,7 @@ def _compute_scan_policy_targets(
     temperature: float,
     use_double_dqn: bool,
     backup_noise_std: jax.Array | None = None,
+    backup_operator: BackupOperator = "noisy_argmin",
 ) -> tuple[jax.Array, jax.Array, jax.Array, Xtructurable, jax.Array, jax.Array | None]:
     minibatched_solve_configs = solve_configs.reshape((-1, minibatch_size))
     minibatched_states = states.reshape((-1, minibatch_size))
@@ -448,6 +460,7 @@ def _compute_scan_policy_targets(
             use_double_dqn,
             backup_noise_std=backup_noise_std,
             noise_key=derive_backup_noise_key(target_key),
+            backup_operator=backup_operator,
         )
         target_q = selected_cost + jnp.where(selected_neighbors_solved, 0.0, min_next_q)
         target_q = jnp.where(has_valid_action, target_q, jnp.inf)
@@ -536,6 +549,7 @@ def _get_datasets_with_policy(
     diffusion_cap_slack: float = 0.5,
     using_triangular_sampling: bool = False,
     backup_noise_std: jax.Array | None = None,
+    backup_operator: BackupOperator = "noisy_argmin",
 ):
     solve_configs = shuffled_path["solve_configs"].reshape((-1,))
     states = shuffled_path["states"].reshape((-1,))
@@ -565,6 +579,7 @@ def _get_datasets_with_policy(
             temperature,
             use_double_dqn,
             backup_noise_std=backup_noise_std,
+            backup_operator=backup_operator,
         )
     else:
         (
@@ -588,6 +603,7 @@ def _get_datasets_with_policy(
             temperature,
             use_double_dqn,
             backup_noise_std=backup_noise_std,
+            backup_operator=backup_operator,
         )
         inverse_state_indices = None
 
@@ -760,9 +776,12 @@ def get_qfunction_dataset_builder(
     non_backtracking_steps: int = 3,
     diffusion_cap_slack: float = 0.5,
     use_noisy_argmin: bool = False,
+    backup_operator: BackupOperator = "noisy_argmin",
 ):
     if label not in ("td", "diffusion", "warmup_td"):
         raise ValueError(f"Unknown training label: {label!r}")
+    if backup_operator not in ("noisy_argmin", "sparsemax"):
+        raise ValueError(f"Unknown backup_operator: {backup_operator!r}")
     if label == "warmup_td" and diffusion_warmup_steps <= 0:
         raise ValueError("label='warmup_td' requires diffusion_warmup_steps > 0")
     if not math.isfinite(diffusion_cap_slack) or diffusion_cap_slack < 0.0:
@@ -802,6 +821,7 @@ def get_qfunction_dataset_builder(
         use_double_dqn=use_double_dqn,
         diffusion_cap_slack=float(diffusion_cap_slack),
         using_triangular_sampling=triangular_hindsight,
+        backup_operator=backup_operator,
     )
     diffusion_get_datasets = partial(
         _get_datasets_with_diffusion_distance,
