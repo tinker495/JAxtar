@@ -25,6 +25,7 @@ from puxle import (
     WorldModelPuzzle,
 )
 
+from helpers.metrics import GPU_WORKLOAD_MIN_BATCH_SIZE
 from heuristic import (
     DotKnotHeuristic,
     LightsOutHeuristic,
@@ -39,11 +40,11 @@ from heuristic import (
 from qfunction.q_base import QFromHeuristic
 
 from .pydantic_models import (
-    EvalOptions,
+    OptionOverrides,
     PretrainedCheckpoint,
     PuzzleBundle,
     PuzzleConfig,
-    SearchOptions,
+    SearchDefaults,
 )
 
 
@@ -169,19 +170,18 @@ puzzle_bundles: Dict[str, PuzzleBundle] = {
                 legacy_overrides=("backbone.dense_dim=1024", "backbone.block_norm_fn=batch"),
             ),
         },
-        eval_options_configs={
-            "default": EvalOptions(
+        search_defaults=SearchDefaults(
+            batch_size=GPU_WORKLOAD_MIN_BATCH_SIZE,
+            cost_weight=0.2,
+            expansion_margin=float("inf"),
+        ),
+        preset_overrides={
+            # Original DeepCubeA LightsOut paper setting (batch_size=1,000, lambda=0.2).
+            "deepcubea": OptionOverrides(
                 batch_size=1000,
                 cost_weight=0.2,
                 expansion_margin=float("inf"),
-            )
-        },
-        search_options_configs={
-            "default": SearchOptions(
-                cost_weight=0.2,
-                batch_size=1000,
-                expansion_margin=float("inf"),
-            )
+            ),
         },
         eval_benchmark="lightsout-deepcubea",
     ),

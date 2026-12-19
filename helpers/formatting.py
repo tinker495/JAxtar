@@ -3,7 +3,9 @@ from rich.text import Text
 
 
 def parse_human_int(value: str | int) -> int:
-    """Parse integers with the CLI's suffix and power notation."""
+    """Parse integers with decimal SI suffixes (1K=1000) or power notation (2^10=1024)."""
+    if isinstance(value, bool):
+        raise ValueError(f"{value!r} is not a valid human-formatted integer")
     if isinstance(value, int):
         return value
     try:
@@ -13,6 +15,7 @@ def parse_human_int(value: str | int) -> int:
 
 
 def human_format_to_float(num_str):
+    """Parse decimal SI suffixes (`K=1e3`, `M=1e6`, `B=1e9`, `T=1e12`) or `base^exp` powers."""
     if isinstance(num_str, (int, float)):
         return float(num_str)
     num_str = num_str.upper()  # convert to uppercase

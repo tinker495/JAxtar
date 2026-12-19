@@ -21,9 +21,13 @@ from helpers.eval_set import (
 )
 from helpers.formatting import human_format
 from helpers.metrics import (
+    GPU_WORKLOAD_MIN_BATCH_SIZE,
+    SMOKE_MAX_BATCH_SIZE,
     SearchConfigSummary,
     SearchSweepReport,
+    classify_workload_scope,
     format_config_id,
+    is_gpu_workload_batch_size,
     summarize_search_config,
 )
 from helpers.rich_progress import trange
@@ -368,18 +372,36 @@ class SearchSweepEvaluator:
             else:
                 warmup_inputs = self.puzzle.get_inits(jax.random.PRNGKey(int(warmup_id)))
 
+        # Prefer the first GPU-workload-eligible configuration (>= 1,024) as the
+        # representative config so a small smoke in a mixed sweep never represents the run.
+        rep_index = next(
+            (
+                i
+                for i, (_, _, bs) in enumerate(param_combinations)
+                if is_gpu_workload_batch_size(bs)
+            ),
+            0,
+        )
+
         all_rows: list[dict[str, Any]] = []
         raw_summaries: list[tuple[str, float, float, int, bool, bool, list[dict[str, Any]]]] = []
         configs_meta: list[dict[str, Any]] = []
 
         for idx, (em, cw, bs) in enumerate(param_combinations):
             config_id = format_config_id(em, cw, bs)
-            is_rep = idx == 0
+            is_rep = idx == rep_index
+            workload_scope = classify_workload_scope(bs)
+            gpu_eligible = is_gpu_workload_batch_size(bs)
             if is_sweep:
                 em_label = "inf" if math.isinf(em) else f"{em:g}"
+                scope_tag = {
+                    "gpu_workload": "",
+                    "below_gpu_floor": " (below_gpu_floor <1024)",
+                    "smoke": f" (smoke <={SMOKE_MAX_BATCH_SIZE})",
+                }[workload_scope]
                 self.console.rule(
                     f"[bold cyan]Run {idx + 1}/{len(param_combinations)}: "
-                    f"em={em_label}, cw={cw:g}, bs={bs}[/bold cyan]"
+                    f"em={em_label}, cw={cw:g}, bs={bs}{scope_tag}[/bold cyan]"
                 )
 
             spec = SearchBuildSpec(
@@ -415,6 +437,8 @@ class SearchSweepEvaluator:
                     "expansion_margin": em,
                     "cost_weight": cw,
                     "batch_size": bs,
+                    "workload_scope": workload_scope,
+                    "gpu_workload_eligible": gpu_eligible,
                 }
             )
 
@@ -453,8 +477,29 @@ class SearchSweepEvaluator:
 
         summary_df = pd.DataFrame(summary_rows)
         results_df = pd.DataFrame(all_rows)
-        rep_summary = config_summaries[0]
-        rep_config = configs_meta[0]
+        rep_summary = config_summaries[rep_index]
+        rep_config = configs_meta[rep_index]
+
+        below_floor_batches = [
+            int(cfg["batch_size"])
+            for cfg in configs_meta
+            if cfg["workload_scope"] == "below_gpu_floor"
+        ]
+        smoke_batches = [
+            int(cfg["batch_size"]) for cfg in configs_meta if cfg["workload_scope"] == "smoke"
+        ]
+        if below_floor_batches:
+            unique_below = ", ".join(str(b) for b in dict.fromkeys(below_floor_batches))
+            self.console.print(
+                f"[yellow]Note: batch_size={unique_below} (below_gpu_floor, < {GPU_WORKLOAD_MIN_BATCH_SIZE:,}) "
+                "preserved as legacy/paper setting and excluded from GPU workload aggregation.[/yellow]"
+            )
+        if smoke_batches:
+            unique_smoke = ", ".join(str(b) for b in dict.fromkeys(smoke_batches))
+            self.console.print(
+                f"[yellow]Note: batch_size={unique_smoke} (smoke <= {SMOKE_MAX_BATCH_SIZE}) "
+                "marked functional smoke and excluded from GPU workload aggregation.[/yellow]"
+            )
 
         if is_sweep:
             self.console.rule("[bold green]Sweep Complete[/bold green]")

@@ -41,7 +41,7 @@ These options control the behavior of the search algorithm.
 
 -   `-m, --max_node_size`: The maximum number of nodes to explore.
     -   Type: `String`
--   `-b, --batch_size`: The number of nodes to process in a single batch.
+-   `-b, --batch_size`: The number of nodes to process in a single batch. Suffixes are decimal (`1K = 1,000`, `10K = 10,000`); use exact integers (`1024`) or power syntax (`2^10`) for binary sizes. GPU container workload validation starts at `1,024`.
     -   Type: `Integer`
 -   `-w, --cost_weight`: The weight `w` for the path cost.
     -   Type: `Float`
@@ -55,7 +55,7 @@ These options control the behavior of the search algorithm.
     -   Type: `Flag`
 -   `--show_compile_time`: Prints compilation time.
     -   Type: `Flag`
--   `--search-preset`: Apply puzzle-specific search defaults.
+-   `--search-preset`: Apply shared puzzle-specific search presets (`default`, `small_batch` [`1,024`], `large_batch` [`262,144`], `deepcubea` [paper setting], `cayleypy` [`2^18, cw=0.9`], or `smoke` [`128`, non-GPU functional check]).
     -   Type: `String`
 
 ### Heuristic Options
@@ -91,9 +91,9 @@ Training-time evaluation can also use this algorithm via:
 uv run distance_train heuristic --eval-search-metric bi_astar
 ```
 
-## Low-memory benchmark fallback profile
+## Low-memory functional smoke check (non-GPU workload)
 
-If default benchmark settings trigger OOM on your machine, start with:
+To verify end-to-end execution on a tightly memory-constrained machine without OOM, run a small functional smoke check. Configurations with `batch_size < 1,024` are tagged `gpu_workload_eligible=False` and excluded from GPU container workload validation:
 
 ```bash
 uv run benchmark bi-astar \
@@ -102,4 +102,14 @@ uv run benchmark bi-astar \
   --batch-size 16 \
   --max-node-size 4096 \
   --model heuristic/neuralheuristic/model/params/rubikscube_3_v2.pkl
+```
+
+For low-memory **GPU container workload validation**, keep `--batch-size` at or above `1024` (standard sweep: `1024,4096,16384`) and lower `--max-node-size` (and optionally enable `-q`) instead:
+
+```bash
+uv run benchmark bi-astar \
+  --benchmark rubikscube-deepcubea \
+  --sample-limit 5 \
+  --batch-size 1024 \
+  --max-node-size 65536
 ```

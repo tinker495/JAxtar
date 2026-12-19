@@ -413,6 +413,10 @@ class IDSearchResult:
         Push a batch of items onto the stack.
         Only pushes items where valid_mask is True.
 
+        The input buffer keeps static search-batch shape while ``valid_mask`` selects the
+        active subset after bound pruning; partial masked writes are an algorithmic DFS
+        mechanism independent of the GPU workload validation floor.
+
         ``count_generated`` gates the ``generated_count`` metric: frontier re-pushes at
         each IDA* threshold reset pass False so seed nodes are counted once, not once
         per iteration.
@@ -445,6 +449,9 @@ class IDSearchResult:
         Push a pre-packed batch of items onto the stack.
         Assumes the items are already sorted/packed such that the valid items
         to be pushed are at the beginning of the arrays.
+
+        ``n_push`` counts active prefix items inside the static child buffer after bound
+        pruning and stays independent of the GPU container workload validation floor.
         """
         items = self.ItemCls(
             state=states,

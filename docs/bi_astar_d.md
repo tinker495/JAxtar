@@ -36,14 +36,14 @@ The `bi_astar_d` command uses the same option groups as `bi_astar`.
 ### Search Options (`@search_options`)
 
 -   `-m, --max_node_size`: Max nodes to explore.
--   `-b, --batch_size`: Batch size for GPU processing.
+-   `-b, --batch_size`: Batch size for GPU processing (`1K = 1,000`, `2^10 = 1,024`; GPU container workload validation starts at `1,024`).
 -   `-w, --cost_weight`: Path cost weight.
 -   `-em, --expansion-margin`: Additive score margin above the best candidate in a batch (cost units).
 -   `-vm, --vmap_size`: Parallel solve size via vmap.
 -   `--debug`: Disable JIT.
 -   `--profile`: Enable profiling.
 -   `--show_compile_time`: Print compile time.
--   `--search-preset`: Apply puzzle-specific search defaults.
+-   `--search-preset`: Apply shared puzzle-specific search presets (`default`, `small_batch` [`1,024`], `large_batch` [`262,144`], `deepcubea` [paper setting], `cayleypy` [`2^18, cw=0.9`], or `smoke` [`128`, non-GPU functional check]).
 
 ### Heuristic Options
 
@@ -71,9 +71,9 @@ Training-time evaluation can also use this algorithm via:
 uv run distance_train heuristic --eval-search-metric bi_astar_d
 ```
 
-## Low-memory benchmark fallback profile
+## Low-memory functional smoke check (non-GPU workload)
 
-If default benchmark settings trigger OOM on your machine, start with:
+To verify end-to-end execution on a tightly memory-constrained machine without OOM, run a small functional smoke check. Configurations with `batch_size < 1,024` are tagged `gpu_workload_eligible=False` and excluded from GPU container workload validation:
 
 ```bash
 uv run benchmark bi-astar-d \
@@ -82,4 +82,14 @@ uv run benchmark bi-astar-d \
   --batch-size 16 \
   --max-node-size 4096 \
   --model heuristic/neuralheuristic/model/params/rubikscube_3_v2.pkl
+```
+
+For low-memory **GPU container workload validation**, keep `--batch-size` at or above `1024` (standard sweep: `1024,4096,16384`) and lower `--max-node-size` (and optionally enable `-q`) instead:
+
+```bash
+uv run benchmark bi-astar-d \
+  --benchmark rubikscube-deepcubea \
+  --sample-limit 5 \
+  --batch-size 1024 \
+  --max-node-size 65536
 ```

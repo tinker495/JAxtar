@@ -28,6 +28,9 @@ def variable_batch_switcher_builder(
     Build a callable that dynamically selects a pre-JITed branch based on how many
     entries in ``filled`` are active.
 
+    This switcher sizes neural/distance evaluator calls only (typically floored at
+    ``MIN_EVAL_BATCH_SIZE``) and stays independent of Xtructure container block sizes.
+
     Args:
         eval_fn: Callable taking ``(solve_config, current_states)`` and returning an
             array whose leading dimension corresponds to the batch size.

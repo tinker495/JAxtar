@@ -84,6 +84,11 @@ class EagerSearchResult(SearchResult):
             emit_workload_signature,
         )
 
+    @property
+    def ht_insert_batch_size(self) -> int:
+        """Eager expansion inserts all ``action_size * batch_size`` candidates per step."""
+        return self.action_size * self.batch_size
+
     def pop_full(search_result) -> tuple["EagerSearchResult", Current, jax.Array]:
         """
         Removes and returns the minimum elements from the priority queue while maintaining

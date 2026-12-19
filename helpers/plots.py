@@ -17,6 +17,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 from helpers.metrics import (  # noqa: E402
     AccuracyReport,
     LoadedEvalUnit,
+    is_gpu_workload_batch_size,
     resolve_compare_node_metric_label,
 )
 
@@ -552,10 +553,22 @@ def _select_representative_rows(
         sdf = unit.summary_df
         if sdf.empty:
             continue
-        if "is_representative" in sdf.columns and sdf["is_representative"].astype(bool).any():
-            rep_row = sdf[sdf["is_representative"].astype(bool)].iloc[[0]].copy()
+        candidates = sdf
+        if "gpu_workload_eligible" in sdf.columns:
+            gpu_rows = sdf[sdf["gpu_workload_eligible"].astype(bool)]
+            if not gpu_rows.empty:
+                candidates = gpu_rows
+        elif "batch_size" in sdf.columns:
+            gpu_rows = sdf[sdf["batch_size"].map(is_gpu_workload_batch_size)]
+            if not gpu_rows.empty:
+                candidates = gpu_rows
+        if (
+            "is_representative" in candidates.columns
+            and candidates["is_representative"].astype(bool).any()
+        ):
+            rep_row = candidates[candidates["is_representative"].astype(bool)].iloc[[0]].copy()
         else:
-            rep_row = sdf.iloc[[0]].copy()
+            rep_row = candidates.iloc[[0]].copy()
         rep_config_id = str(rep_row["config_id"].iloc[0])
         rep_row.insert(0, "run_id", unit.run_id)
         rep_summaries.append(rep_row)

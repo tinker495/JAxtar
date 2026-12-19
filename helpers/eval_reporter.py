@@ -11,14 +11,19 @@ from typing import Any
 import matplotlib.pyplot as plt
 import pandas as pd
 from rich.console import Console
+from rich.markup import escape
 
 from helpers.logger import BaseLogger
 from helpers.metrics import (
     COMPARE_ACCURACY_COLUMNS,
     EVAL_UNIT_SCHEMA_VERSION,
+    GPU_WORKLOAD_MIN_BATCH_SIZE,
+    GPU_WORKLOAD_STANDARD_BATCH_SIZES,
     AccuracyReport,
     LoadedEvalUnit,
     SearchSweepReport,
+    classify_workload_scope,
+    is_gpu_workload_batch_size,
     resolve_compare_node_metric_label,
 )
 from helpers.plots import plot_compare_summary, plot_eval_summary
@@ -43,6 +48,27 @@ RESULTS_CSV_COLUMNS: tuple[str, ...] = (
     "benchmark_verification_error",
     "path_actions",
 )
+
+
+def _ensure_gpu_workload_columns(df: pd.DataFrame) -> pd.DataFrame:
+    """Backfill ``workload_scope`` and ``gpu_workload_eligible`` on older Eval Units."""
+    if "batch_size" not in df.columns:
+        return df
+    out = df
+    if "workload_scope" not in out.columns:
+        out = out.copy()
+        insert_at = list(out.columns).index("batch_size") + 1
+        out.insert(insert_at, "workload_scope", out["batch_size"].map(classify_workload_scope))
+    if "gpu_workload_eligible" not in out.columns:
+        if out is df:
+            out = out.copy()
+        insert_at = list(out.columns).index("workload_scope") + 1
+        out.insert(
+            insert_at,
+            "gpu_workload_eligible",
+            out["batch_size"].map(is_gpu_workload_batch_size),
+        )
+    return out
 
 
 def _write_strict_json(path: Path, payload: dict[str, Any]) -> None:
@@ -144,7 +170,7 @@ def load_eval_unit(run_dir: Path, *, run_id: str) -> LoadedEvalUnit:
             f"Eval Unit '{run_dir}' is incomplete: expected summary.csv and results.csv."
         )
 
-    summary_df = pd.read_csv(summary_path)
+    summary_df = _ensure_gpu_workload_columns(pd.read_csv(summary_path))
     results_df = pd.read_csv(results_path)
     return LoadedEvalUnit(
         run_id=run_id,
@@ -182,12 +208,36 @@ class EvalReporter:
     ) -> Path:
         """Render plot, write 5-file Eval Unit (structured 4 files), print console, and log remotely."""
         mode = "sweep" if len(search_report.summary_df) > 1 else "single"
+        eligible_config_ids: list[str] = []
+        below_gpu_floor_config_ids: list[str] = []
+        excluded_smoke_config_ids: list[str] = []
+        for cfg in search_report.configs:
+            scope = str(
+                cfg.get(
+                    "workload_scope",
+                    classify_workload_scope(int(cfg["batch_size"])),
+                )
+            )
+            cfg_id = str(cfg["config_id"])
+            if scope == "gpu_workload":
+                eligible_config_ids.append(cfg_id)
+            elif scope == "below_gpu_floor":
+                below_gpu_floor_config_ids.append(cfg_id)
+            else:
+                excluded_smoke_config_ids.append(cfg_id)
         full_payload = {
             **config_payload,
             "mode": mode,
             "node_metric_label": search_report.node_metric_label,
             "representative_config": search_report.representative_config,
             "configs": search_report.configs,
+            "gpu_workload_validation": {
+                "min_batch_size": GPU_WORKLOAD_MIN_BATCH_SIZE,
+                "standard_batch_sizes": list(GPU_WORKLOAD_STANDARD_BATCH_SIZES),
+                "eligible_config_ids": eligible_config_ids,
+                "below_gpu_floor_config_ids": below_gpu_floor_config_ids,
+                "excluded_smoke_config_ids": excluded_smoke_config_ids,
+            },
             "accuracy": accuracy_report.to_config_dict() if accuracy_report is not None else None,
         }
 
@@ -288,9 +338,29 @@ def compare_eval_units(
     combined_summary_df = pd.concat(summary_parts, ignore_index=True)
 
     source_runs: list[dict[str, Any]] = []
+    eligible_run_ids: list[str] = []
+    below_gpu_floor_run_ids: list[str] = []
+    excluded_smoke_run_ids: list[str] = []
     for unit in loaded_units:
         acc = unit.config.get("accuracy")
         meta = acc.get("eval_set_meta", {}) if isinstance(acc, dict) else {}
+        sdf = unit.summary_df
+        unit_eligible_ids: list[str] = []
+        unit_below_floor_ids: list[str] = []
+        unit_smoke_ids: list[str] = []
+        if "workload_scope" in sdf.columns and "config_id" in sdf.columns:
+            scopes = sdf["workload_scope"].astype(str)
+            cids = sdf["config_id"].astype(str)
+            unit_eligible_ids = cids[scopes == "gpu_workload"].tolist()
+            unit_below_floor_ids = cids[scopes == "below_gpu_floor"].tolist()
+            unit_smoke_ids = cids[scopes == "smoke"].tolist()
+        unit_gpu_eligible = bool(unit_eligible_ids)
+        if unit_gpu_eligible:
+            eligible_run_ids.append(unit.run_id)
+        elif unit_below_floor_ids:
+            below_gpu_floor_run_ids.append(unit.run_id)
+        else:
+            excluded_smoke_run_ids.append(unit.run_id)
         source_runs.append(
             {
                 "run_id": unit.run_id,
@@ -298,6 +368,10 @@ def compare_eval_units(
                 "mode": unit.config.get("mode"),
                 "puzzle_key": meta.get("puzzle_key"),
                 "source_tier": meta.get("source_tier"),
+                "gpu_workload_eligible": unit_gpu_eligible,
+                "eligible_config_ids": unit_eligible_ids,
+                "below_gpu_floor_config_ids": unit_below_floor_ids,
+                "excluded_smoke_config_ids": unit_smoke_ids,
             }
         )
 
@@ -306,10 +380,39 @@ def compare_eval_units(
         "schema_version": EVAL_UNIT_SCHEMA_VERSION,
         "mode": "compare",
         "source_runs": source_runs,
+        "gpu_workload_validation": {
+            "min_batch_size": GPU_WORKLOAD_MIN_BATCH_SIZE,
+            "standard_batch_sizes": list(GPU_WORKLOAD_STANDARD_BATCH_SIZES),
+            "eligible_run_ids": eligible_run_ids,
+            "below_gpu_floor_run_ids": below_gpu_floor_run_ids,
+            "excluded_smoke_run_ids": excluded_smoke_run_ids,
+        },
         "runtime_provenance": runtime_provenance(),
     }
 
-    fig = plot_compare_summary(loaded_units=loaded_units)
+    # When 2+ GPU-workload runs are compared alongside smoke-only or below-floor runs,
+    # keep smoke-only runs out of the GPU comparison figure while preserving all flagged rows in CSV.
+    has_non_gpu = bool(below_gpu_floor_run_ids or excluded_smoke_run_ids)
+    plot_units = (
+        [u for u in loaded_units if u.run_id in eligible_run_ids]
+        if len(eligible_run_ids) >= 2 and has_non_gpu
+        else loaded_units
+    )
+    if console is not None and eligible_run_ids:
+        if below_gpu_floor_run_ids:
+            below_list = escape(", ".join(below_gpu_floor_run_ids))
+            console.print(
+                f"[yellow]Note: below_gpu_floor / legacy run(s) (< {GPU_WORKLOAD_MIN_BATCH_SIZE:,} batch_size) "
+                f"excluded from GPU workload validation: {below_list}[/yellow]"
+            )
+        if excluded_smoke_run_ids:
+            excluded_list = escape(", ".join(excluded_smoke_run_ids))
+            console.print(
+                f"[yellow]Note: smoke run(s) (<= 128 batch_size) "
+                f"excluded from GPU workload validation: {excluded_list}[/yellow]"
+            )
+
+    fig = plot_compare_summary(loaded_units=plot_units)
     try:
         _write_strict_json(output_dir / "config.json", config_payload)
         combined_summary_df.to_csv(output_dir / "summary.csv", index=False)
