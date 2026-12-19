@@ -23,7 +23,13 @@ from train_util.trajectory_dataset_adapter import (
     create_hindsight_target_triangular_shuffled_path,
     create_target_shuffled_path,
 )
-from train_util.util import derive_backup_noise_key, masked_backup_shift_ms, noisy_argmin_backup
+from train_util.util import (
+    BackupOperator,
+    derive_backup_noise_key,
+    masked_backup_shift_ms,
+    noisy_argmin_backup,
+    sparsemax_min_backup,
+)
 
 
 def _state_key(
@@ -95,6 +101,7 @@ def _reduce_td_candidates(
     neighbors_solved: jax.Array,
     backup_noise_std: jax.Array | None,
     noise_key: chex.PRNGKey,
+    backup_operator: BackupOperator = "noisy_argmin",
 ) -> tuple[jax.Array, jax.Array]:
     heur = jnp.where(neighbors_solved, jnp.asarray(0.0, dtype=heur.dtype), heur)
     backup = jnp.where(jnp.isfinite(cost), heur + cost, cost)
@@ -102,15 +109,23 @@ def _reduce_td_candidates(
     hard = jnp.min(candidates, axis=0)
     if backup_noise_std is None:
         return hard, hard
-    noisy = noisy_argmin_backup(
-        candidates,
-        candidates,
-        noise_std=backup_noise_std,
-        key=noise_key,
-        axis=0,
-    )
+    if backup_operator == "sparsemax":
+        smoothed = sparsemax_min_backup(
+            candidates,
+            candidates,
+            temperature=backup_noise_std,
+            axis=0,
+        )
+    else:
+        smoothed = noisy_argmin_backup(
+            candidates,
+            candidates,
+            noise_std=backup_noise_std,
+            key=noise_key,
+            axis=0,
+        )
     has_solved_neighbor = jnp.any(neighbors_solved & jnp.isfinite(cost), axis=0)
-    return jnp.where(has_solved_neighbor, hard, noisy), hard
+    return jnp.where(has_solved_neighbor, hard, smoothed), hard
 
 
 def _compute_row_independent_td_targets(
@@ -123,6 +138,7 @@ def _compute_row_independent_td_targets(
     states: Xtructurable,
     key: chex.PRNGKey,
     backup_noise_std: jax.Array | None = None,
+    backup_operator: BackupOperator = "noisy_argmin",
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array | None]:
     total = solve_configs.shape[0]
     is_solved = puzzle.batched_is_solved(solve_configs, states, multi_solve_config=True).reshape(
@@ -209,6 +225,7 @@ def _compute_row_independent_td_targets(
             neighbors_solved,
             backup_noise_std,
             derive_backup_noise_key(key, chunk_idx),
+            backup_operator=backup_operator,
         )
         chunk_groups = jnp.where(slot_valid, inverse_indices[safe_rows], total)
         unique_targets = unique_targets.at[chunk_groups].set(chunk_targets, mode="drop")
@@ -240,6 +257,7 @@ def _compute_scan_td_targets(
     states: Xtructurable,
     key: chex.PRNGKey,
     backup_noise_std: jax.Array | None = None,
+    backup_operator: BackupOperator = "noisy_argmin",
 ) -> tuple[jax.Array, jax.Array, jax.Array | None]:
     minibatched_solve_configs = solve_configs.reshape((-1, minibatch_size))
     minibatched_states = states.reshape((-1, minibatch_size))
@@ -277,6 +295,7 @@ def _compute_scan_td_targets(
             neighbors_solved,
             backup_noise_std,
             derive_backup_noise_key(inference_key),
+            backup_operator=backup_operator,
         )
         target_heuristic = jnp.where(solved, 0.0, target_heuristic)
         if backup_noise_std is not None:
@@ -313,6 +332,7 @@ def _get_datasets(
     temperature: float = 1.0 / 3.0,
     diffusion_cap_slack: float = 0.5,
     backup_noise_std: jax.Array | None = None,
+    backup_operator: BackupOperator = "noisy_argmin",
 ):
     solve_configs = shuffled_path["solve_configs"].reshape((-1,))
     states = shuffled_path["states"].reshape((-1,))
@@ -329,6 +349,7 @@ def _get_datasets(
                 states,
                 key,
                 backup_noise_std=backup_noise_std,
+                backup_operator=backup_operator,
             )
         )
     else:
@@ -342,6 +363,7 @@ def _get_datasets(
             states,
             key,
             backup_noise_std=backup_noise_std,
+            backup_operator=backup_operator,
         )
         inverse_indices = None
 
@@ -467,9 +489,12 @@ def get_heuristic_dataset_builder(
     non_backtracking_steps: int = 3,
     diffusion_cap_slack: float = 0.5,
     use_noisy_argmin: bool = False,
+    backup_operator: BackupOperator = "noisy_argmin",
 ):
     if label not in ("td", "diffusion", "warmup_td"):
         raise ValueError(f"Unknown training label: {label!r}")
+    if backup_operator not in ("noisy_argmin", "sparsemax"):
+        raise ValueError(f"Unknown backup_operator: {backup_operator!r}")
     if label == "warmup_td" and diffusion_warmup_steps <= 0:
         raise ValueError("label='warmup_td' requires diffusion_warmup_steps > 0")
     if not math.isfinite(diffusion_cap_slack) or diffusion_cap_slack < 0.0:
@@ -506,6 +531,7 @@ def get_heuristic_dataset_builder(
         k_max=k_max,
         temperature=temperature,
         diffusion_cap_slack=float(diffusion_cap_slack),
+        backup_operator=backup_operator,
     )
     diffusion_get_datasets = partial(
         _get_datasets_with_diffusion_distance,

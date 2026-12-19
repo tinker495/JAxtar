@@ -318,8 +318,13 @@ def _run_distance_training(
         label=train_options.label,
         diffusion_warmup_steps=diffusion_warmup_steps,
     )
+    active_backup_scale = (
+        train_options.sparsemax_scale
+        if train_options.backup_operator == "sparsemax"
+        else train_options.noisy_argmin_scale
+    )
     backup_noise_tracker = AdaptiveBackupNoiseTracker(
-        scale=0.0 if train_options.label == "diffusion" else train_options.noisy_argmin_scale
+        scale=0.0 if train_options.label == "diffusion" else active_backup_scale
     )
 
     dataset_kwargs = {
@@ -330,6 +335,7 @@ def _run_distance_training(
         "non_backtracking_steps": train_options.sampling_non_backtracking_steps,
         "diffusion_cap_slack": train_options.diffusion_cap_slack,
         "use_noisy_argmin": backup_noise_tracker.enabled,
+        "backup_operator": train_options.backup_operator,
     }
     if dataset_extra_kwargs:
         dataset_kwargs.update(dataset_extra_kwargs)
@@ -431,10 +437,16 @@ def _run_distance_training(
         step_scalars.update({name: float(value) for name, value in scalars.items()})
         step_scalars["Diagnostics/lr"] = float(lr)
         if backup_noise_tracker.enabled:
-            step_scalars["Metrics/noisy_argmin/std"] = backup_noise_std
-            step_scalars["Metrics/noisy_argmin/sigma_net_est"] = (
-                backup_noise_tracker.estimated_sigma
-            )
+            if train_options.backup_operator == "sparsemax":
+                step_scalars["Metrics/sparsemax/tau"] = backup_noise_std
+                step_scalars["Metrics/sparsemax/sigma_net_est"] = (
+                    backup_noise_tracker.estimated_sigma
+                )
+            else:
+                step_scalars["Metrics/noisy_argmin/std"] = backup_noise_std
+                step_scalars["Metrics/noisy_argmin/sigma_net_est"] = (
+                    backup_noise_tracker.estimated_sigma
+                )
             if not is_diffusion_step:
                 backup_noise_tracker.update(
                     td_error_var=float(td_error_var),

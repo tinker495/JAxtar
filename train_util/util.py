@@ -1,10 +1,13 @@
 from dataclasses import dataclass, field
 import math
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 import chex
 import jax
 import jax.numpy as jnp
+import optax
+
+BackupOperator = Literal["noisy_argmin", "sparsemax"]
 
 # Domain salt separating backup-noise PRNG streams from inference keys without
 # changing split cadence when noisy-argmin backup is disabled.
@@ -183,6 +186,48 @@ def noisy_argmin_backup(
     perturbed = jnp.where(valid_mask, jnp.minimum(safe_selection + noise, max_f32), jnp.inf)
     best_actions = jnp.argmin(perturbed, axis=axis, keepdims=True)
     return jnp.take_along_axis(eval_values, best_actions, axis=axis).squeeze(axis=axis)
+
+
+def sparsemax_min_backup(
+    selection_values: jax.Array,
+    eval_values: jax.Array,
+    *,
+    temperature: jax.Array | float,
+    axis: int,
+) -> jax.Array:
+    """Compute deterministic sparsemax-weighted min backup over valid actions.
+
+    Projects ``-(selection_values - sel_min) / temperature`` onto the probability
+    simplex via ``optax.projections.projection_simplex``. Because the best valid
+    entry is shifted to ``0.0``, the simplex threshold is guaranteed ``>= -1.0``,
+    so clamping invalid and far-suboptimal entries at ``-2.0`` is exact and keeps
+    all inputs finite. Non-positive or non-finite temperatures fall back to exact
+    hard argmin.
+    """
+    sel = jnp.moveaxis(selection_values, axis, -1)
+    ev = jnp.moveaxis(eval_values, axis, -1)
+    valid_mask = jnp.isfinite(sel)
+    has_valid = jnp.any(valid_mask, axis=-1, keepdims=True)
+    safe_sel_inf = jnp.where(valid_mask, sel.astype(jnp.float32), jnp.inf)
+    hard_actions = jnp.argmin(safe_sel_inf, axis=-1, keepdims=True)
+    hard_val = jnp.take_along_axis(ev, hard_actions, axis=-1).squeeze(-1)
+
+    raw_tau = jnp.asarray(temperature, dtype=jnp.float32)
+    use_sparse = jnp.isfinite(raw_tau) & (raw_tau > 0.0)
+    safe_tau = jnp.where(use_sparse, raw_tau, 1.0)
+
+    sel_min = jnp.where(has_valid, jnp.min(safe_sel_inf, axis=-1, keepdims=True), 0.0)
+    safe_sel = jnp.where(valid_mask, sel.astype(jnp.float32), sel_min)
+    # Exact floor: max(z) == 0 => simplex threshold >= -1, so any entry <= -2 has weight 0.
+    z = jnp.where(valid_mask, jnp.maximum(-(safe_sel - sel_min) / safe_tau, -2.0), -2.0)
+
+    flat_z = z.reshape((-1, z.shape[-1]))
+    weights = jax.vmap(optax.projections.projection_simplex)(flat_z).reshape(z.shape)
+    weights = jnp.where(valid_mask, weights, 0.0)
+    safe_ev = jnp.where(valid_mask, ev.astype(jnp.float32), 0.0)
+    sparse_val = jnp.sum(weights * safe_ev, axis=-1).astype(eval_values.dtype)
+    sparse_val = jnp.where(has_valid.squeeze(-1), sparse_val, hard_val)
+    return jnp.where(use_sparse, sparse_val, hard_val)
 
 
 def masked_backup_shift_ms(target: jax.Array, hard_target: jax.Array) -> jax.Array:
