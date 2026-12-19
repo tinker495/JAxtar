@@ -9,6 +9,8 @@ import pytest
 from puxle import SlidePuzzle
 
 from heuristic.slidepuzzle_heuristic import SlidePuzzleHeuristic
+from JAxtar.id_stars.id_astar import id_astar_builder
+from JAxtar.id_stars.id_qstar import id_qstar_builder
 from JAxtar.search_build_spec import SearchBuildSpec
 from JAxtar.stars.astar import astar_builder
 from JAxtar.stars.astar_d import astar_d_builder
@@ -52,3 +54,45 @@ def test_small_puzzle_solution_on_cpu(algorithm: str) -> None:
             assert math.isfinite(float(cost)), f"Invalid action {action}"
         assert bool(puzzle.is_solved(solve_config, current))
         np.testing.assert_array_equal(current.board_unpacked, solve_config.GoalSpec.board_unpacked)
+
+
+# Author: tinker495. A single right move solves this board. At depth one,
+# the goal alone has minimum distance for ID-A*. With QFromHeuristic all
+# three legal children tie: a move from the goal costs 1 and leaves distance
+# 1, and each other child can return to the start at the same total cost.
+# Count the initial stack writes even for a frontier solution. Disabling or
+# enabling a trail cannot change either the first move or those counts.
+@pytest.mark.parametrize("steps", [0, 2])
+@pytest.mark.parametrize(("algorithm", "nodes"), [("id-astar", 1), ("id-qstar", 3)])
+def test_id_frontier_solution_on_cpu(algorithm: str, nodes: int, steps: int) -> None:
+    with jax.default_device(jax.devices("cpu")[0]):
+        puzzle = SlidePuzzle(size=3)
+        solve_config = puzzle.get_solve_config()
+        start = puzzle.State.from_unpacked(
+            board=jnp.array([1, 2, 3, 4, 5, 6, 7, 0, 8], dtype=jnp.uint8)
+        )
+        heuristic = SlidePuzzleHeuristic(puzzle)
+        spec = SearchBuildSpec(warmup_inputs=(solve_config, start), max_path_len=16)
+        if algorithm == "id-astar":
+            search = id_astar_builder(
+                puzzle,
+                heuristic,
+                batch_size=1024,
+                max_nodes=4096,
+                spec=spec,
+                non_backtracking_steps=steps,
+            )
+        else:
+            search = id_qstar_builder(
+                puzzle,
+                QFromHeuristic(heuristic),
+                batch_size=1024,
+                max_nodes=4096,
+                spec=spec,
+                non_backtracking_steps=steps,
+            )
+        result = search(solve_config, start)
+        trace = result.to_solution_trace(puzzle=puzzle)
+        assert trace.solved
+        assert trace.actions == (0,)
+        assert int(result.generated_size) == nodes

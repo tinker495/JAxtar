@@ -1,12 +1,12 @@
-from typing import Annotated, Any
+from typing import NamedTuple, TypeVar
 
 import jax
 import jax.numpy as jnp
 import xtructure.numpy as xnp
 from puxle import Puzzle
-from xtructure import FieldDescriptor, Xtructurable, base_dataclass
+from xtructure import Xtructurable, base_dataclass
 
-from JAxtar.annotate import ACTION_DTYPE, ACTION_PAD, KEY_DTYPE, TRACE_INDEX_DTYPE
+from JAxtar.annotate import ACTION_DTYPE, ACTION_PAD, KEY_DTYPE
 
 
 def validate_non_backtracking_steps(steps: int) -> int:
@@ -14,6 +14,45 @@ def validate_non_backtracking_steps(steps: int) -> int:
     if steps < 0:
         raise ValueError("non_backtracking_steps must be non-negative")
     return int(steps)
+
+
+class FrontierNodeBatch(NamedTuple):
+    """Frontier nodes carry their complete action history until the stack is seeded."""
+
+    state: Xtructurable
+    cost: jax.Array
+    depth: jax.Array
+    trail: Xtructurable
+    action_history: jax.Array
+
+
+class IDNodeBatch(NamedTuple):
+    """Stack candidates refer to the parent trace and store only their last action."""
+
+    state: Xtructurable
+    cost: jax.Array
+    depth: jax.Array
+    trail: Xtructurable
+    parent_trace: jax.Array
+    action: jax.Array
+
+
+BatchT = TypeVar("BatchT", FrontierNodeBatch, IDNodeBatch)
+
+
+def compact_scores(
+    scores: jax.Array, valid: jax.Array
+) -> tuple[tuple[jax.Array, jax.Array], jax.Array]:
+    """Pack scores with their source rows. Padding sorts last and gathers row zero."""
+    return xnp.compact(
+        (scores, jnp.arange(valid.size, dtype=jnp.int32)), valid, fill_value=(jnp.inf, 0)
+    )
+
+
+def take_nodes(nodes: BatchT, indices: jax.Array) -> BatchT:
+    # A trail has batch shape (rows, steps), even for zero steps. Gather only
+    # the row axis after selecting indices so all leaves follow one permutation.
+    return jax.tree.map(lambda leaf: xnp.take(leaf, indices, axis=0), nodes)
 
 
 @base_dataclass
@@ -79,7 +118,7 @@ class IDFrontier:
 
     def select_top_k(
         self,
-        flat_batch: Any,
+        flat_batch: FrontierNodeBatch,
         flat_valid: jax.Array,
         f_safe: jax.Array,
         batch_size: int,
@@ -88,10 +127,9 @@ class IDFrontier:
         new_sol_cost: jax.Array,
         new_sol_actions: jax.Array,
     ) -> "IDFrontier":
-        packed_batch, packed_valid, _, packed_idx = compact_by_valid(flat_batch, flat_valid)
-        packed_f = jnp.where(packed_valid, f_safe[packed_idx], jnp.inf)
-
-        selected_f, selected = xnp.topk(packed_f, packed_batch, batch_size, axis=0, largest=False)
+        (packed_f, indices), _ = compact_scores(f_safe, flat_valid)
+        selected_f, selected_idx = xnp.topk(packed_f, indices, batch_size, axis=0, largest=False)
+        selected = take_nodes(flat_batch, selected_idx)
         selected_f = selected_f.astype(KEY_DTYPE)
         selected_valid = jnp.isfinite(selected_f)
 
@@ -108,51 +146,6 @@ class IDFrontier:
             solution_actions_arr=new_sol_actions,
             action_history=selected.action_history,
         )
-
-
-def compact_by_valid(
-    values: Any,
-    valid_mask: jax.Array,
-):
-    # Preserve the zero index used for padding without accumulating the
-    # repeated offsets produced by nonzero on a sparse mask.
-    indices = jnp.arange(valid_mask.size, dtype=jnp.int32)
-    valid_idx, valid_count = xnp.compact(indices, valid_mask, fill_value=0)
-    packed_valid = indices < valid_count
-    packed_values = xnp.take(values, valid_idx, axis=0)
-    return packed_values, packed_valid, valid_count, valid_idx
-
-
-def build_frontier_node_batch(statecls, non_backtracking_steps: int, max_path_len: int):
-    """Frontier BFS nodes. The frontier is one `batch_size`-wide array that never enters
-    the stack, so it can afford to carry the full action history inline."""
-    trail_shape = (int(non_backtracking_steps),) if non_backtracking_steps > 0 else (0,)
-
-    class FrontierNodeBatch(Xtructurable):
-        state: Annotated[Xtructurable, FieldDescriptor.scalar(dtype=statecls)]
-        cost: Annotated[jax.Array, FieldDescriptor.scalar(dtype=KEY_DTYPE)]
-        depth: Annotated[jax.Array, FieldDescriptor.scalar(dtype=jnp.int32)]
-        trail: Annotated[Xtructurable, FieldDescriptor.tensor(dtype=statecls, shape=trail_shape)]
-        action_history: Annotated[
-            jax.Array, FieldDescriptor.tensor(dtype=ACTION_DTYPE, shape=(max_path_len,))
-        ]
-
-    return FrontierNodeBatch
-
-
-def build_id_node_batch(statecls, non_backtracking_steps: int):
-    trail_shape = (int(non_backtracking_steps),) if non_backtracking_steps > 0 else (0,)
-
-    class IDNodeBatch(Xtructurable):
-        state: Annotated[Xtructurable, FieldDescriptor.scalar(dtype=statecls)]
-        cost: Annotated[jax.Array, FieldDescriptor.scalar(dtype=KEY_DTYPE)]
-        depth: Annotated[jax.Array, FieldDescriptor.scalar(dtype=jnp.int32)]
-        trail: Annotated[Xtructurable, FieldDescriptor.tensor(dtype=statecls, shape=trail_shape)]
-        # Path is one arena row per node: who my parent is, and how I got here.
-        parent_trace: Annotated[jax.Array, FieldDescriptor.scalar(dtype=TRACE_INDEX_DTYPE)]
-        action: Annotated[jax.Array, FieldDescriptor.scalar(dtype=ACTION_DTYPE)]
-
-    return IDNodeBatch
 
 
 def build_child_trail(
