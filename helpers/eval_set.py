@@ -8,8 +8,7 @@ import math
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from functools import lru_cache
-from typing import Annotated, Any, Literal
+from typing import Any, Literal
 
 import jax
 import jax.numpy as jnp
@@ -21,7 +20,7 @@ from puxle.core.trajectory import (
     create_hindsight_target_shuffled_path,
     create_target_shuffled_path,
 )
-from xtructure import FieldDescriptor, Xtructurable
+from xtructure import Xtructurable
 
 from helpers.metrics import EDGE_DST_GOAL, EDGE_DST_NONE
 
@@ -84,28 +83,11 @@ def compute_puzzle_eval_key(
     return f"{safe_name}_{digest}"
 
 
-@lru_cache(maxsize=64)
-def _pair_xtructure_cls(
-    solve_config_cls: type[Xtructurable],
-    state_cls: type[Xtructurable],
-) -> type[Xtructurable]:
-    # Build with evaluated annotations because PEP 563 leaves FieldDescriptor metadata as
-    # strings; cache per (SolveConfig, State) so Xtructure TypeLayout and xnp caches hit.
-    return type(
-        "SolveConfigsAndStates",
-        (Xtructurable,),
-        {
-            "__annotations__": {
-                "solveconfigs": Annotated[
-                    Xtructurable, FieldDescriptor.scalar(dtype=solve_config_cls)
-                ],
-                "states": Annotated[Xtructurable, FieldDescriptor.scalar(dtype=state_cls)],
-            }
-        },
-    )
-
-
-def _canonical_row_keys(row_u32: np.ndarray) -> np.ndarray:
+def _canonical_row_keys(solve_configs: Xtructurable, states: Xtructurable) -> np.ndarray:
+    # A leafless SolveConfig encodes as (0,) and contributes zero words per state.
+    state_words = np.asarray(states.uint32ed)
+    config_words = np.asarray(solve_configs.uint32ed).reshape(state_words.shape[0], -1)
+    row_u32 = np.concatenate((config_words, state_words), axis=-1)
     num_rows, lanes = row_u32.shape
     if lanes == 0:
         return np.arange(num_rows, dtype=np.int64)
@@ -156,7 +138,6 @@ def _cap_whole_paths(
 
 
 def _deduplicate_with_edges(
-    puzzle: Puzzle,
     *,
     solve_configs: Any,
     states: Any,
@@ -191,10 +172,7 @@ def _deduplicate_with_edges(
     path_ids = np.asarray(path_ids, dtype=np.int32)[valid_idx]
     steps_from_goal = np.asarray(steps_from_goal, dtype=np.int32)[valid_idx]
 
-    pair_cls = _pair_xtructure_cls(puzzle.SolveConfig, puzzle.State)
-    all_pairs = pair_cls(solveconfigs=solve_configs, states=states)
-    all_u32 = np.ascontiguousarray(all_pairs.uint32ed, dtype=np.uint32).reshape(dist_arr.size, -1)
-    all_keys = _canonical_row_keys(all_u32)
+    all_keys = _canonical_row_keys(solve_configs, states)
 
     cap_mask, kept_paths = _cap_whole_paths(
         all_keys, path_ids, steps_from_goal, num_paths, max_states
@@ -212,10 +190,11 @@ def _deduplicate_with_edges(
         is_goal_next = is_goal_next[cap_idx]
         step_costs = step_costs[cap_idx]
         actions = actions[cap_idx]
-        all_pairs = pair_cls(solveconfigs=solve_configs, states=states)
 
+    # Only the deduplication key omits a config with no batch axis.
+    config_key = solve_configs if jax.tree.leaves(solve_configs) else ()
     unique_mask = np.asarray(
-        xnp.unique_mask(val=all_pairs, key=jnp.asarray(dist_arr, dtype=jnp.float32)),
+        xnp.unique_mask(val=(config_key, states), key=jnp.asarray(dist_arr), exact=True),
         dtype=bool,
     )
     keep_idx = np.flatnonzero(unique_mask)
@@ -234,7 +213,7 @@ def _deduplicate_with_edges(
 
     # The host already has each pair's encoded row from path capping.
     source_rows = keep_idx if cap_idx is None else cap_idx[keep_idx]
-    win_keys = _canonical_row_keys(all_u32[source_rows])
+    win_keys = all_keys[source_rows]
 
     canonical_order = np.argsort(win_keys, kind="mergesort")
     canonical_jnp = jnp.asarray(canonical_order, dtype=jnp.int32)
@@ -248,9 +227,7 @@ def _deduplicate_with_edges(
     sorted_keys = win_keys[canonical_order]
 
     # Map winning (solve_config, next_state) onto canonical 0..N-1 indices via binary search.
-    next_pairs = pair_cls(solveconfigs=win_sc, states=win_next_st)
-    next_u32 = np.ascontiguousarray(next_pairs.uint32ed, dtype=np.uint32).reshape(num_unique, -1)
-    next_keys = _canonical_row_keys(next_u32)
+    next_keys = _canonical_row_keys(win_sc, win_next_st)
 
     pos = np.searchsorted(sorted_keys, next_keys)
     clamped = np.minimum(pos, num_unique - 1)
@@ -414,7 +391,6 @@ def build_benchmark_optimal_eval_set(
         flat_dists = np.where(solved_mask, 0.0, flat_dists)
 
     deduped = _deduplicate_with_edges(
-        puzzle,
         solve_configs=flat_sc,
         states=flat_st,
         distances=flat_dists,
@@ -559,7 +535,6 @@ def build_trajectory_eval_set(
     all_actions = np.full(all_dists.shape[0], -1, dtype=np.int32)
 
     deduped = _deduplicate_with_edges(
-        puzzle,
         solve_configs=all_sc,
         states=all_st,
         distances=all_dists,
