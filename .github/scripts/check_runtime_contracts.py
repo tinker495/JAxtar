@@ -254,18 +254,18 @@ def check_editable_git_dep_alignment(root: Path, *, check_checkout: bool = True)
         repo_dir = _find_git_repo_root(origin_path.parent)
         if repo_dir is None:
             continue
-        if check_checkout:
-            warnings.extend(check_checkout_alignment(repo_dir))
         try:
-            head_sha = subprocess.check_output(
-                ["git", "rev-parse", "HEAD"], cwd=repo_dir, text=True, timeout=10
-            ).strip()
-            branch = subprocess.check_output(
-                ["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=repo_dir, text=True, timeout=10
-            ).strip()
+            head_sha, branch = subprocess.check_output(
+                ["git", "rev-parse", "HEAD", "--abbrev-ref", "HEAD"],
+                cwd=repo_dir,
+                text=True,
+                timeout=10,
+            ).splitlines()
         except (OSError, subprocess.SubprocessError) as exc:
             warnings.append(f"Cannot compare editable {pkg_name} to uv.lock: {exc}")
             continue
+        if check_checkout:
+            warnings.extend(check_checkout_alignment(repo_dir, branch=branch))
         if head_sha != locked_sha:
             warnings.append(
                 f"Editable `{pkg_name}` ({branch} @ {head_sha[:12]}) differs from "
@@ -515,7 +515,7 @@ def check_runtime_imports_and_cli(root: Path) -> list[str]:
     return errors
 
 
-def check_checkout_alignment(root: Path) -> list[str]:
+def check_checkout_alignment(root: Path, *, branch: str | None = None) -> list[str]:
     """Compare against the local tracking ref only, without fetching."""
     if not (root / ".git").exists():
         return []
@@ -537,12 +537,13 @@ def check_checkout_alignment(root: Path) -> list[str]:
             timeout=10,
         )
         ahead, behind = map(int, counts.split())
-        branch = subprocess.check_output(
-            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
-            cwd=root,
-            text=True,
-            timeout=10,
-        ).strip()
+        if branch is None:
+            branch = subprocess.check_output(
+                ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+                cwd=root,
+                text=True,
+                timeout=10,
+            ).strip()
     except (OSError, subprocess.SubprocessError) as exc:
         return [f"{root.name}: cannot check origin/main alignment: {exc}"]
     if behind:

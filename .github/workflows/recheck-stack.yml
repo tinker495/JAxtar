@@ -44,31 +44,40 @@ jobs:
               title = f"CI PR {number} into {parent}"
               run = next((r for p in runs for r in p["workflow_runs"] if r["display_title"] == title), None)
               if run is None:
-                  print(f"::warning::No matching CI run. Retarget with gh pr edit {number} --base main")
-                  return True
+                  raise ValueError("No matching CI run with the stack base check")
               if run["status"] != "completed":
                   return False
               jobs = pages(f"actions/runs/{run['id']}/jobs")
-              for page in jobs:
-                  for job in page["jobs"]:
-                      if job["name"] == "Lint and format" and job["conclusion"] == "success":
-                          print(f"Rechecking PR #{number}, lint job {job['id']}")
-                          subprocess.check_call(["gh", "api", f"repos/{repo}/actions/jobs/{job['id']}/rerun", "--method", "POST"])
+              lint = next((j for p in jobs for j in p["jobs"] if j["name"] == "Lint and format"), None)
+              if lint is None:
+                  raise ValueError("CI run has no lint job")
+              if lint["conclusion"] == "success":
+                  print(f"Rechecking PR #{number}, lint job {lint['id']}")
+                  path = f"repos/{repo}/actions/jobs/{lint['id']}/rerun"
+                  subprocess.check_call(["gh", "api", path, "--method", "POST"])
               return True
 
           # A run can be active when its parent closes. Refresh the list so
           # a retargeted or closed child is removed before the next attempt.
           done = set()
+          failed = False
           while True:
               waiting = False
               for page in pages("pulls", state="open", base=parent):
                   for child in page:
                       key = (child["number"], child["head"]["sha"])
-                      if key not in done:
-                          if recheck(child):
-                              done.add(key)
-                          else:
+                      if key in done:
+                          continue
+                      try:
+                          if not recheck(child):
                               waiting = True
+                              continue
+                      except (ValueError, subprocess.CalledProcessError) as exc:
+                          print(f"::error::{exc}. Retarget with gh pr edit {child['number']} --base main")
+                          failed = True
+                      done.add(key)
               if not waiting:
                   break
               time.sleep(30)
+          if failed:
+              raise SystemExit(1)
