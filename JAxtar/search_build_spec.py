@@ -34,6 +34,18 @@ class SearchBuildSpec:
     show_compile_time: bool = False
     warmup_inputs: tuple[Any, Any] | None = None
     emit_workload_signature: bool = False
+    # Opt-in sparse ragged neighbour cap per expanded state (K_cap, A* only).
+    # None keeps dense batched_get_neighbours; a positive int activates
+    # puzzle.batched_get_neighbours_ragged(max_nnz=K_cap * batch_size) when
+    # puzzle.supports_sparse_neighbours is True, falling back to action-chunked
+    # expansion on overflow so search completeness stays exact.
+    sparse_branch_cap: int | None = None
+
+    def __post_init__(self) -> None:
+        if self.sparse_branch_cap is not None and self.sparse_branch_cap <= 0:
+            raise ValueError(
+                f"sparse_branch_cap must be a positive integer or None, got {self.sparse_branch_cap!r}."
+            )
 
 
 DEFAULT_SEARCH_BUILD_SPEC = SearchBuildSpec()

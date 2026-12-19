@@ -58,6 +58,15 @@ class SearchOptions(BaseModel):
     emit_workload_signature: bool = Field(
         False, description="Emit Xtructure workload signature (xtr_* metrics)."
     )
+    sparse_branch_cap: Optional[int] = Field(
+        None,
+        gt=0,
+        description=(
+            "Opt-in A* sparse ragged expansion cap per parent state (K_cap). "
+            "None keeps dense expansion; positive int packs up to K_cap * batch_size "
+            "active neighbours when puzzle.supports_sparse_neighbours is True."
+        ),
+    )
     profile: bool = Field(False, description="Profile search.")
     debug: bool = Field(False, description="Debug mode.")
 
@@ -76,6 +85,15 @@ class EvalOptions(BaseModel):
     show_compile_time: bool = Field(False, description="Show compile time for search.")
     emit_workload_signature: bool = Field(
         False, description="Emit Xtructure workload signature (xtr_* metrics)."
+    )
+    sparse_branch_cap: Optional[int] = Field(
+        None,
+        gt=0,
+        description=(
+            "Opt-in A* sparse ragged expansion cap per parent state (K_cap). "
+            "None keeps dense expansion; positive int packs up to K_cap * batch_size "
+            "active neighbours when puzzle.supports_sparse_neighbours is True."
+        ),
     )
     cost_weight: Union[float, List[float]] = Field(
         0.6,

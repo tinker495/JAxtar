@@ -336,6 +336,7 @@ def run_search_command(
         show_compile_time=search_options.show_compile_time,
         warmup_inputs=(warmup_config, warmup_state),
         emit_workload_signature=search_options.emit_workload_signature,
+        sparse_branch_cap=search_options.sparse_branch_cap,
     )
     search_fn = builder_fn(
         puzzle,

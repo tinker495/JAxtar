@@ -412,6 +412,7 @@ class SearchSweepEvaluator:
                 show_compile_time=self.eval_options.show_compile_time,
                 warmup_inputs=warmup_inputs,
                 emit_workload_signature=self.eval_options.emit_workload_signature,
+                sparse_branch_cap=self.eval_options.sparse_branch_cap,
             )
             search_fn = self.search_builder_fn(
                 self.puzzle,
