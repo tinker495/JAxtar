@@ -1,0 +1,91 @@
+name: Recheck stacked PRs
+
+on:
+  pull_request_target:
+    types: [closed]
+
+permissions: {}
+
+jobs:
+  recheck:
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref != 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      actions: write
+      pull-requests: read
+    steps:
+      - name: Re-run the lint job of open children still targeting this branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PARENT_BRANCH: ${{ github.event.pull_request.head.ref }}
+        shell: python
+        run: |
+          import json
+          import os
+          import subprocess
+          import time
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          parent = os.environ["PARENT_BRANCH"]
+
+          def pages(path, **fields):
+              args = ["gh", "api", f"repos/{repo}/{path}", "--method", "GET", "--paginate", "--slurp"]
+              for key, value in fields.items():
+                  args.extend(["-f", f"{key}={value}"])
+              return json.loads(subprocess.check_output(args, text=True))
+
+          def recheck(child):
+              number = child["number"]
+              # Multiple PRs can share a head SHA, and runs can have no pull_requests metadata.
+              runs = pages("actions/workflows/ci.yml/runs", event="pull_request", head_sha=child["head"]["sha"])
+              title = f"CI PR {number} into {parent}"
+              # Concurrent stack updates can create same-second runs in either API order.
+              run = max(
+                  (
+                      r for page in runs for r in page["workflow_runs"]
+                      if r["display_title"] == title and r["conclusion"] != "cancelled"
+                  ),
+                  key=lambda r: r["run_number"],
+                  default=None,
+              )
+              if run is None:
+                  raise ValueError("No matching CI run with the stack base check")
+              if run["status"] != "completed":
+                  return False
+              jobs = pages(f"actions/runs/{run['id']}/jobs")
+              lint = next((j for p in jobs for j in p["jobs"] if j["name"] == "Lint and format"), None)
+              if lint is None:
+                  raise ValueError("CI run has no lint job")
+              if lint["conclusion"] == "success":
+                  print(f"Rechecking PR #{number}, lint job {lint['id']}")
+                  path = f"repos/{repo}/actions/jobs/{lint['id']}/rerun"
+                  subprocess.check_call(["gh", "api", path, "--method", "POST"])
+              return True
+
+          # A run can be active when its parent closes. Refresh the list so
+          # a retargeted or closed child is removed before the next attempt.
+          done = set()
+          failed = False
+          while True:
+              waiting = False
+              for page in pages("pulls", state="open", base=parent):
+                  for child in page:
+                      key = (child["number"], child["head"]["sha"])
+                      if key in done:
+                          continue
+                      try:
+                          if not recheck(child):
+                              waiting = True
+                              continue
+                      except (ValueError, subprocess.CalledProcessError) as exc:
+                          print(f"::error::{exc}. Retarget with gh pr edit {child['number']} --base main")
+                          failed = True
+                      done.add(key)
+              if not waiting:
+                  break
+              time.sleep(30)
+          if failed:
+              raise SystemExit(1)
