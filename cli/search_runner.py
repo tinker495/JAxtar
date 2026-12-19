@@ -18,6 +18,12 @@ from helpers import (
     vmapping_search,
 )
 from helpers.config_printer import print_config
+from helpers.metrics import (
+    GPU_WORKLOAD_MIN_BATCH_SIZE,
+    SMOKE_MAX_BATCH_SIZE,
+    classify_workload_scope,
+    is_gpu_workload_batch_size,
+)
 from helpers.rich_progress import tqdm
 from helpers.visualization import (
     build_result_table,
@@ -92,7 +98,7 @@ def search_samples(
         search_result, single_search_time = measure_search(search_fn, solve_config, state)
         outcome = normalise_search_result(
             search_result,
-            emit_workload_signature=getattr(search_options, "emit_workload_signature", False),
+            emit_workload_signature=search_options.emit_workload_signature,
         )
         states_per_second = outcome.generated_size / single_search_time
 
@@ -136,10 +142,28 @@ def search_samples(
         )
         console.print(result_table)
         if outcome.workload_signature:
+            sig_scope = outcome.workload_signature.get(
+                "xtr_workload_scope",
+                "gpu_workload"
+                if outcome.workload_signature.get("xtr_gpu_workload_eligible", True)
+                else "below_gpu_floor",
+            )
+            sig_title_by_scope = {
+                "gpu_workload": "[bold cyan]Xtructure Workload Signature (GPU Workload >= 1,024)[/bold cyan]",
+                "below_gpu_floor": (
+                    "[bold yellow]Xtructure Workload Signature "
+                    "(Below GPU Floor < 1,024 / Legacy Paper)[/bold yellow]"
+                ),
+                "smoke": (
+                    "[bold yellow]Xtructure Workload Signature "
+                    "(Functional Smoke <= 128)[/bold yellow]"
+                ),
+            }
+            sig_title = sig_title_by_scope[str(sig_scope)]
             console.print(
                 Panel(
                     Text(json.dumps(outcome.workload_signature, indent=2)),
-                    title="[bold cyan]Xtructure Workload Signature[/bold cyan]",
+                    title=sig_title,
                     expand=False,
                 )
             )
@@ -276,14 +300,30 @@ def run_search_command(
     component_metadata = (
         component.display_metadata() if isinstance(component, NeuralDistanceBase) else {}
     )
+    workload_scope = classify_workload_scope(search_options.batch_size)
+    gpu_workload_eligible = is_gpu_workload_batch_size(search_options.batch_size)
     config = {
         "puzzle_name": puzzle_name,
+        "workload_scope": workload_scope,
+        "gpu_workload_eligible": gpu_workload_eligible,
         "search_options": search_options.model_dump(),
         component_name: component.__class__.__name__,
         f"{component_name}_metadata": component_metadata,
         "visualize_options": visualize_options.model_dump(),
     }
     print_config(config_title, enrich_config(config))
+    if workload_scope == "smoke":
+        Console().print(
+            f"[yellow]Note: batch_size={search_options.batch_size} is a functional smoke run "
+            f"(<= {SMOKE_MAX_BATCH_SIZE}; below the {GPU_WORKLOAD_MIN_BATCH_SIZE:,} GPU "
+            "container workload floor).[/yellow]"
+        )
+    elif workload_scope == "below_gpu_floor":
+        Console().print(
+            f"[yellow]Note: batch_size={search_options.batch_size} is below the "
+            f"{GPU_WORKLOAD_MIN_BATCH_SIZE:,} GPU container workload floor "
+            "(below_gpu_floor / legacy paper setting; excluded from GPU workload aggregation).[/yellow]"
+        )
 
     warmup_seed = seeds[0] if seeds else 0
     warmup_config, warmup_state = puzzle.get_inits(jax.random.PRNGKey(warmup_seed))
@@ -295,7 +335,7 @@ def run_search_command(
         max_path_len=search_options.max_path_len,
         show_compile_time=search_options.show_compile_time,
         warmup_inputs=(warmup_config, warmup_state),
-        emit_workload_signature=getattr(search_options, "emit_workload_signature", False),
+        emit_workload_signature=search_options.emit_workload_signature,
     )
     search_fn = builder_fn(
         puzzle,

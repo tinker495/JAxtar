@@ -224,7 +224,10 @@ def record_pq_pop(
 
 
 def insert_start(search_result: "SearchResult", start: Xtructurable) -> HashIdx:
-    """Insert the start state with cost 0 (mutates `search_result`) and return its slot."""
+    """Insert the start state with cost 0 (mutates `search_result`) and return its slot.
+
+    One-time single-item setup write outside batched GPU container workload accounting.
+    """
     search_result.hashtable, _, hash_idx = search_result.hashtable.insert(start)
     search_result.cost = search_result.cost.at[hash_idx.index].set(0)
     return hash_idx
@@ -467,6 +470,11 @@ class SearchResult:
     def batch_size(self) -> int:
         """Batch size of the search."""
         return self.priority_queue.batch_size
+
+    @property
+    def ht_insert_batch_size(self) -> int:
+        """Configured input item count passed per batched HashTable insert call."""
+        return self.batch_size
 
     @property
     def generated_size(self) -> jax.Array:

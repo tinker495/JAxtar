@@ -3,6 +3,10 @@ from typing import Any, Callable, ClassVar, Dict, List, Literal, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from helpers.metrics import (
+    GPU_WORKLOAD_MIN_BATCH_SIZE,
+    GPU_WORKLOAD_STANDARD_BATCH_SIZES,
+)
 from heuristic import EmptyHeuristic
 from qfunction import EmptyQFunction
 from train_util.optimizer import LRScheduleName
@@ -22,8 +26,8 @@ class PuzzleOptions(BaseModel):
 
 
 class SearchOptions(BaseModel):
-    batch_size: int = Field(10000, description="Batch size for search.")
-    max_node_size: int = Field(2000000, description="Maximum number of nodes to search.")
+    batch_size: int = Field(10000, gt=0, description="Batch size for search.")
+    max_node_size: int = Field(2000000, gt=0, description="Maximum number of nodes to search.")
     cost_weight: float = Field(0.6, description="Weight for cost in search.")
     bound_step: float = Field(
         1.0,
@@ -68,7 +72,7 @@ class EvalOptions(BaseModel):
         default=[10000],
         description="Batch size for search. Can be a single int or a list of ints.",
     )
-    max_node_size: int = Field(int(2e7), description="Maximum number of nodes to search.")
+    max_node_size: int = Field(int(2e7), gt=0, description="Maximum number of nodes to search.")
     show_compile_time: bool = Field(False, description="Show compile time for search.")
     emit_workload_signature: bool = Field(
         False, description="Emit Xtructure workload signature (xtr_* metrics)."
@@ -137,30 +141,134 @@ class EvalOptions(BaseModel):
         )
 
 
-def _default_eval_configs() -> Dict[str, EvalOptions]:
-    return {
-        "default": EvalOptions(),
-        "small_batch": EvalOptions(
-            batch_size=128,
+class SearchDefaults(BaseModel):
+    """Shared puzzle-level defaults used by both search and evaluation presets.
+
+    Enforces the GPU container workload lower bound (`GPU_WORKLOAD_MIN_BATCH_SIZE`)
+    for registered puzzle defaults while leaving explicit CLI overrides (`-b 1000`,
+    `-b 128`, `--search-preset smoke`) unrestricted.
+    """
+
+    batch_size: int = Field(
+        10000,
+        ge=GPU_WORKLOAD_MIN_BATCH_SIZE,
+        description=(
+            "Default GPU search and evaluation batch size "
+            f"(must be >= {GPU_WORKLOAD_MIN_BATCH_SIZE})."
         ),
-        "large_batch": EvalOptions(
-            batch_size=262144,
-            max_node_size=int(2e8),
-        ),
-    }
+    )
+    cost_weight: float = Field(0.6, ge=0.0, allow_inf_nan=False)
+    expansion_margin: float = Field(float("inf"), ge=0.0)
+    max_node_size_search: int = Field(2_000_000, gt=0)
+    max_node_size_eval: int = Field(int(2e7), gt=0)
+
+    @model_validator(mode="after")
+    def _validate_bounds(self) -> "SearchDefaults":
+        if self.batch_size > self.max_node_size_search:
+            raise ValueError(
+                f"batch_size ({self.batch_size}) cannot exceed "
+                f"max_node_size_search ({self.max_node_size_search})."
+            )
+        if self.batch_size > self.max_node_size_eval:
+            raise ValueError(
+                f"batch_size ({self.batch_size}) cannot exceed "
+                f"max_node_size_eval ({self.max_node_size_eval})."
+            )
+        return self
 
 
-def _default_search_configs() -> Dict[str, SearchOptions]:
-    return {
-        "default": SearchOptions(),
-        "small_batch": SearchOptions(
-            batch_size=128,
-        ),
-        "large_batch": SearchOptions(
-            batch_size=262144,
-            max_node_size=int(2e8),
-        ),
+class OptionOverrides(BaseModel):
+    """Per-preset overrides for explicit paper or specialized configurations.
+
+    Unlike ``SearchDefaults``, ``batch_size`` here only requires ``> 0`` so legacy paper
+    settings below the 1,024 GPU floor (e.g., DeepCubeA LightsOut ``batch_size=1000``)
+    remain reproducible as named presets.
+    """
+
+    batch_size: Optional[int] = Field(None, gt=0)
+    max_node_size: Optional[int] = Field(None, gt=0)
+    cost_weight: Optional[float] = Field(None, ge=0.0, allow_inf_nan=False)
+    expansion_margin: Optional[float] = Field(None, ge=0.0)
+
+    def to_update_dict(self) -> Dict[str, Any]:
+        return self.model_dump(exclude_none=True)
+
+
+DEFAULT_SEARCH_DEFAULTS = SearchDefaults()
+
+# Named presets shared by SearchOptions and EvalOptions:
+# - GPU presets (`default`, `small_batch`, `large_batch`, `gpu_sweep`) stay >= 1,024.
+# - Paper presets (`deepcubea`, `cayleypy`) reproduce published benchmark configurations.
+# - `smoke` stays explicitly separated for low-memory functional checks (128).
+_SHARED_PRESET_OVERRIDES: dict[str, dict[str, Any]] = {
+    "default": {},
+    "small_batch": {"batch_size": GPU_WORKLOAD_MIN_BATCH_SIZE},
+    "large_batch": {"batch_size": 262144, "max_node_size": int(2e8)},
+    "deepcubea": {
+        "batch_size": 10000,
+        "cost_weight": 0.6,
+        "expansion_margin": float("inf"),
+    },
+    "cayleypy": {
+        "batch_size": 262144,
+        "max_node_size": int(2e7),
+        "cost_weight": 0.9,
+        "expansion_margin": float("inf"),
+    },
+    "smoke": {"batch_size": 128},
+}
+_EVAL_ONLY_PRESET_OVERRIDES: dict[str, dict[str, Any]] = {
+    "gpu_sweep": {"batch_size": list(GPU_WORKLOAD_STANDARD_BATCH_SIZES)},
+}
+
+
+def _merge_preset_overrides(
+    base: dict[str, Any],
+    preset_table: dict[str, dict[str, Any]],
+    puzzle_overrides: Optional[Dict[str, OptionOverrides]],
+) -> dict[str, dict[str, Any]]:
+    resolved: dict[str, dict[str, Any]] = {}
+    extra = puzzle_overrides or {}
+    for name, overrides in preset_table.items():
+        merged = base | overrides
+        if name in extra:
+            merged = merged | extra[name].to_update_dict()
+        resolved[name] = merged
+    for name, custom in extra.items():
+        if name not in resolved:
+            resolved[name] = base | custom.to_update_dict()
+    return resolved
+
+
+def build_search_option_presets(
+    defaults: SearchDefaults = DEFAULT_SEARCH_DEFAULTS,
+    preset_overrides: Optional[Dict[str, OptionOverrides]] = None,
+) -> Dict[str, SearchOptions]:
+    """Build named SearchOptions presets from shared puzzle defaults and paper overrides."""
+    base: dict[str, Any] = {
+        "batch_size": defaults.batch_size,
+        "max_node_size": defaults.max_node_size_search,
+        "cost_weight": defaults.cost_weight,
+        "expansion_margin": defaults.expansion_margin,
     }
+    merged = _merge_preset_overrides(base, _SHARED_PRESET_OVERRIDES, preset_overrides)
+    return {name: SearchOptions(**values) for name, values in merged.items()}
+
+
+def build_eval_option_presets(
+    defaults: SearchDefaults = DEFAULT_SEARCH_DEFAULTS,
+    preset_overrides: Optional[Dict[str, OptionOverrides]] = None,
+) -> Dict[str, EvalOptions]:
+    """Build named EvalOptions presets from shared puzzle defaults and paper overrides."""
+    base: dict[str, Any] = {
+        "batch_size": [defaults.batch_size],
+        "max_node_size": defaults.max_node_size_eval,
+        "cost_weight": defaults.cost_weight,
+        "expansion_margin": defaults.expansion_margin,
+    }
+    presets = {**_SHARED_PRESET_OVERRIDES, **_EVAL_ONLY_PRESET_OVERRIDES}
+    merged = _merge_preset_overrides(base, presets, preset_overrides)
+    return {name: EvalOptions(**values) for name, values in merged.items()}
 
 
 class VisualizeOptions(BaseModel):
@@ -347,12 +455,18 @@ class PuzzleBundle(BaseModel):
     q_function: Callable = EmptyQFunction
     q_function_checkpoints: Dict[str, PretrainedCheckpoint] = Field(default_factory=dict)
     k_max: int = 50
-    eval_options_configs: Dict[str, EvalOptions] = Field(default_factory=_default_eval_configs)
-    search_options_configs: Dict[str, SearchOptions] = Field(
-        default_factory=_default_search_configs
-    )
+    search_defaults: SearchDefaults = Field(default_factory=SearchDefaults)
+    preset_overrides: Dict[str, OptionOverrides] = Field(default_factory=dict)
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    @property
+    def eval_options_configs(self) -> Dict[str, EvalOptions]:
+        return build_eval_option_presets(self.search_defaults, self.preset_overrides)
+
+    @property
+    def search_options_configs(self) -> Dict[str, SearchOptions]:
+        return build_search_option_presets(self.search_defaults, self.preset_overrides)
 
 
 class BenchmarkBundle(BaseModel):
@@ -361,9 +475,5 @@ class BenchmarkBundle(BaseModel):
     benchmark_args: Dict[str, Any] = Field(default_factory=dict)
     default_heuristic_model: str = "default"
     default_q_function_model: str = "default"
-    eval_options_configs: Dict[str, EvalOptions] = Field(default_factory=_default_eval_configs)
-    search_options_configs: Dict[str, SearchOptions] = Field(
-        default_factory=_default_search_configs
-    )
 
     model_config = ConfigDict(arbitrary_types_allowed=True)

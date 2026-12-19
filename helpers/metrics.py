@@ -12,6 +12,10 @@ import numpy as np
 import pandas as pd
 
 EVAL_UNIT_SCHEMA_VERSION: int = 3
+GPU_WORKLOAD_MIN_BATCH_SIZE: int = 1024
+GPU_WORKLOAD_STANDARD_BATCH_SIZES: tuple[int, ...] = (1024, 4096, 16384)
+SMOKE_MAX_BATCH_SIZE: int = 128
+WorkloadScope = Literal["gpu_workload", "below_gpu_floor", "smoke"]
 OVERESTIMATION_EPS: float = 1e-3
 OPTIMAL_COST_TOL: float = 1e-6
 EDGE_DST_NONE: int = -1
@@ -48,6 +52,8 @@ SUMMARY_CSV_BASE_COLUMNS: tuple[str, ...] = (
     "expansion_margin",
     "cost_weight",
     "batch_size",
+    "workload_scope",
+    "gpu_workload_eligible",
     "n_requested",
     "n_attempted",
     "n_solved",
@@ -76,6 +82,27 @@ COMPARE_ACCURACY_COLUMNS: tuple[str, ...] = (
     "accuracy_consistency_violation",
     "accuracy_q_action_regret",
 )
+
+
+def is_gpu_workload_batch_size(batch_size: int) -> bool:
+    """Return whether ``batch_size`` meets the GPU container workload validation floor."""
+    return int(batch_size) >= GPU_WORKLOAD_MIN_BATCH_SIZE
+
+
+def classify_workload_scope(batch_size: int) -> WorkloadScope:
+    """Classify ``batch_size`` into GPU workload, sub-1024 legacy/paper, or small smoke.
+
+    Values ``>= 1,024`` qualify for GPU container workload validation. Values ``<= 128``
+    (at or below ``MIN_EVAL_BATCH_SIZE``) are functional smokes, while ``129..1,023``
+    (such as legacy 1,000-batch paper benchmarks) are labeled ``below_gpu_floor`` so they
+    are excluded from GPU container aggregation without being mislabeled as smoke.
+    """
+    size = int(batch_size)
+    if size >= GPU_WORKLOAD_MIN_BATCH_SIZE:
+        return "gpu_workload"
+    if size <= SMOKE_MAX_BATCH_SIZE:
+        return "smoke"
+    return "below_gpu_floor"
 
 
 def format_config_id(expansion_margin: float, cost_weight: float, batch_size: int) -> str:
@@ -116,6 +143,8 @@ class SearchConfigSummary:
     expansion_margin: float
     cost_weight: float
     batch_size: int
+    workload_scope: WorkloadScope
+    gpu_workload_eligible: bool
     n_requested: int
     n_attempted: int
     n_solved: int
@@ -137,6 +166,8 @@ class SearchConfigSummary:
             "expansion_margin": self.expansion_margin,
             "cost_weight": self.cost_weight,
             "batch_size": self.batch_size,
+            "workload_scope": self.workload_scope,
+            "gpu_workload_eligible": self.gpu_workload_eligible,
             "n_requested": self.n_requested,
             "n_attempted": self.n_attempted,
             "n_solved": self.n_solved,
@@ -391,6 +422,8 @@ def summarize_search_config(
             expansion_margin=float(expansion_margin),
             cost_weight=float(cost_weight),
             batch_size=int(batch_size),
+            workload_scope=classify_workload_scope(batch_size),
+            gpu_workload_eligible=is_gpu_workload_batch_size(batch_size),
             n_requested=int(n_requested),
             n_attempted=0,
             n_solved=0,
@@ -447,6 +480,8 @@ def summarize_search_config(
         expansion_margin=float(expansion_margin),
         cost_weight=float(cost_weight),
         batch_size=int(batch_size),
+        workload_scope=classify_workload_scope(batch_size),
+        gpu_workload_eligible=is_gpu_workload_batch_size(batch_size),
         n_requested=int(n_requested),
         n_attempted=n_attempted,
         n_solved=n_solved,

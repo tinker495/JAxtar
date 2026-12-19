@@ -38,7 +38,8 @@ Serialized as strict RFC-8259 JSON (`allow_nan=False`; `NaN` becomes `null`, `±
 - `mode`: `"single"`, `"sweep"`, or `"compare"`.
 - `run_label`: Search algorithm identifier (e.g., `"qstar"`, `"astar_d"`).
 - `puzzle_options` & `eval_options` & `model`: Puzzle setup, sweep axes (`expansion_margin`, `cost_weight`, `batch_size`, `max_node_size`, `num_eval`, `use_early_stopping`), and model metadata.
-- `representative_config` & `configs`: Resolved representative configuration (`is_representative=True`) and full list of sweep configurations.
+- `representative_config` & `configs`: Resolved representative configuration (`is_representative=True`, selecting the first `gpu_workload_eligible` config when a mixed sweep includes `< 1,024` entries) and full list of sweep configurations (each tagged with `workload_scope` and `gpu_workload_eligible`).
+- `gpu_workload_validation`: Records `min_batch_size` (`1024`), `standard_batch_sizes` (`[1024, 4096, 16384]`), and partitions `eligible_config_ids` (`>= 1,024`), `below_gpu_floor_config_ids` (`129..1,023`, e.g. legacy `1,000`-batch paper runs), and `excluded_smoke_config_ids` (`<= 128`) (or `*_run_ids` in `mode="compare"`).
 - `accuracy`: When Stage 1 runs (`NeuralDistanceBase` models), embeds `model_role`, `estimator_label`, `eval_set_meta` (including `puzzle_key`, `source_tier`, `num_states`, `num_paths`), `metrics`, and pre-binned distance-stratified `bins` (`distance`, `count`, `mae`, `std`, `bias`, `overest_rate`) so `benchmark compare` can render accuracy curves without persisting raw prediction arrays.
 - `runtime_provenance`: JAX version, backend, devices, and Git revision + dirty flags for JAxtar, PuXle, and Xtructure (`N/A` when installed without Git metadata).
 
@@ -46,7 +47,7 @@ Serialized as strict RFC-8259 JSON (`allow_nan=False`; `NaN` becomes `null`, `±
 
 One row per search configuration (`config_id = em_<em>_cw_<cw>_bs_<bs>`), with `is_representative=True` on the first configuration:
 
-- Always present: `config_id`, `is_representative`, `expansion_margin`, `cost_weight`, `batch_size`, `n_requested`, `n_attempted`, `n_solved`, `early_stopped`, `success_rate`, `nodes_median`, `nodes_mean`, `time_s_median`, `time_s_mean`, `path_cost`.
+- Always present: `config_id`, `is_representative`, `expansion_margin`, `cost_weight`, `batch_size`, `workload_scope`, `gpu_workload_eligible`, `n_requested`, `n_attempted`, `n_solved`, `early_stopped`, `success_rate`, `nodes_median`, `nodes_mean`, `time_s_median`, `time_s_mean`, `path_cost`.
 - Benchmark datasets with optimal metadata: `n_optimal`, `optimal_rate`, `cost_gap`.
 - Comparison Reports prepend `run_id` and append `source_tier`, `accuracy_mae`, `accuracy_bias`, `accuracy_overest_rate`, `accuracy_overest_p95`, `accuracy_spearman`, `accuracy_r_squared`, `accuracy_ccc`, `accuracy_consistency_violation`, and `accuracy_q_action_regret`.
 
@@ -55,7 +56,7 @@ One row per search configuration (`config_id = em_<em>_cw_<cw>_bs_<bs>`), with `
 One row per `(config_id, seed)` using a strict primitive-column whitelist (no list/array blobs, no `path_states/`):
 
 - `config_id`, `expansion_margin`, `cost_weight`, `batch_size`, `seed`, `solved`, `search_time_s`, `nodes_generated`, `path_cost` (`null`/empty when unsolved), `path_action_count`, `benchmark_optimal_path_cost`, `matches_optimal_path`, `cost_gap`, `is_optimal`, `benchmark_verification_error`, `path_actions` (space-separated integer action IDs).
-- Optional sorted `xtr_*` columns when `--emit-workload-signature` is enabled.
+- Optional sorted `xtr_*` columns when `--emit-workload-signature` is enabled, including `xtr_configured_batch_size`, `xtr_pq_batch_size`, `xtr_pq_capacity`, `xtr_ht_insert_batch_size`, `xtr_ht_capacity`, `xtr_ht_size_end`, `xtr_pq_active_pop_avg`, `xtr_pq_active_expand_avg`, `xtr_pq_active_insert_avg`, `xtr_ht_active_insert_avg`, `xtr_ht_active_lookup_avg`, `xtr_eval_batch_floor`, `xtr_gpu_workload_min_batch_size`, `xtr_workload_scope`, and `xtr_gpu_workload_eligible`.
 
 ## Diagnostic Figure (`eval_summary.png`)
 

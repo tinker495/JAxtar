@@ -155,7 +155,15 @@ class SearchArgs:
     batch_size: Annotated[
         HumanInt | None,
         tyro.conf.DisallowNone,
-        tyro.conf.arg(aliases=["-b"], help="Batch size for BGPQ"),
+        tyro.conf.arg(
+            aliases=["-b"],
+            help=(
+                "Search batch size. Suffixes are decimal (1K=1000, 10K=10000); use exact "
+                "integers or powers (2^10=1024) for binary sizes. GPU workload validation "
+                "starts at 1024 (sweep: 1024, 4096, 16384); 129-1023 is below_gpu_floor "
+                "(e.g. legacy 1K paper runs) and <=128 is smoke."
+            ),
+        ),
     ] = None
     cost_weight: Annotated[
         HumanFloat | None,
@@ -204,7 +212,15 @@ class SearchArgs:
         tyro.conf.arg(help="Emit Xtructure workload signature (xtr_* metrics)."),
     ] = None
     search_preset: Annotated[
-        str | None, tyro.conf.DisallowNone, tyro.conf.arg(help="Name of the search preset to use.")
+        str | None,
+        tyro.conf.DisallowNone,
+        tyro.conf.arg(
+            help=(
+                "Search preset name ('default', 'small_batch' [1024], 'large_batch' [262144], "
+                "'deepcubea' [paper setting: LightsOut 1000/0.2, others 10000/0.6], "
+                "'cayleypy' [2^18=262144, cw=0.9], or 'smoke' [128, functional check])."
+            )
+        ),
     ] = None
 
 
@@ -215,7 +231,11 @@ class EvalArgs:
         tyro.conf.DisallowNone,
         tyro.conf.arg(
             aliases=["-b"],
-            help="Batch size(s) for search. Supports human ints and comma-separated sweep values (e.g., '10K' or '10K,20K').",
+            help=(
+                "Batch size(s) for search. Decimal suffixes (1K=1000, 10K=10000), powers "
+                "(2^10=1024), and comma-separated sweeps (e.g. '1024,4096,16384' or '10K,20K'). "
+                "GPU workload validation starts at 1024; 129-1023 is below_gpu_floor and <=128 is smoke."
+            ),
         ),
     ] = None
     show_compile_time: Annotated[
@@ -290,7 +310,14 @@ class EvalArgs:
     eval_preset: Annotated[
         str | None,
         tyro.conf.DisallowNone,
-        tyro.conf.arg(help="Name of the evaluation preset to use."),
+        tyro.conf.arg(
+            help=(
+                "Evaluation preset name ('default', 'small_batch' [1024], "
+                "'gpu_sweep' [1024,4096,16384], 'large_batch' [262144], "
+                "'deepcubea' [paper setting: LightsOut 1000/0.2, others 10000/0.6], "
+                "'cayleypy' [2^18=262144, cw=0.9], or 'smoke' [128, functional check])."
+            )
+        ),
     ] = None
 
 
@@ -815,28 +842,41 @@ def resolve_search(kwargs: dict, *, variant: str = "default") -> dict:
     overrides = map_kwargs_to_pydantic(SearchOptions, kwargs)
     puzzle_bundle = kwargs["puzzle_bundle"]
     search_preset = kwargs.pop("search_preset")
-    search_options_configs = getattr(puzzle_bundle, "search_options_configs", None)
+    source_bundle = (
+        _resolve_source_puzzle_bundle(puzzle_bundle)
+        if isinstance(puzzle_bundle, (PuzzleBundle, BenchmarkBundle))
+        else puzzle_bundle
+    )
+    search_options_configs = (
+        source_bundle.search_options_configs if isinstance(source_bundle, PuzzleBundle) else None
+    )
     if search_options_configs:
-        preset_key = search_preset or ("beam" if variant == "beam" else "default")
-        if preset_key in search_options_configs:
-            base_search_options = search_options_configs[preset_key]
-        elif search_preset:
-            puzzle_name = kwargs.get("puzzle_name") or "unknown"
-            raise ValueError(
-                f"Search preset '{search_preset}' not available for '{puzzle_name}'. Available: {list(search_options_configs.keys())}"
-            )
+        if search_preset is not None:
+            if search_preset not in search_options_configs:
+                puzzle_name = kwargs.get("puzzle_name") or "unknown"
+                raise ValueError(
+                    f"Search preset '{search_preset}' not available for '{puzzle_name}'. Available: {list(search_options_configs.keys())}"
+                )
+            base_search_options = search_options_configs[search_preset]
+        elif variant == "beam" and "beam" in search_options_configs:
+            base_search_options = search_options_configs["beam"]
         else:
-            base_search_options = SearchOptions()
+            base_search_options = search_options_configs.get("default", SearchOptions())
+    elif search_preset is not None:
+        puzzle_name = kwargs.get("puzzle_name") or "unknown"
+        raise ValueError(f"Search preset '{search_preset}' not available for '{puzzle_name}'.")
     else:
         base_search_options = SearchOptions()
-    search_opts = base_search_options.model_copy(update=overrides)
+    search_opts = SearchOptions.model_validate(base_search_options.model_dump() | overrides)
     if search_opts.debug:
         print("Disabling JIT")
-        import jax
-
         jax.config.update("jax_disable_jit", True)
         search_opts.max_node_size = 10000
         search_opts.batch_size = 100
+    if search_opts.batch_size > search_opts.max_node_size:
+        raise ValueError(
+            f"batch_size ({search_opts.batch_size}) cannot exceed max_node_size ({search_opts.max_node_size})."
+        )
     kwargs["search_options"] = search_opts
     return kwargs
 
@@ -845,18 +885,29 @@ def resolve_eval(kwargs: dict, *, variant: str = "default") -> dict:
     overrides = map_kwargs_to_pydantic(EvalOptions, kwargs)
     puzzle_bundle = kwargs["puzzle_bundle"]
     eval_preset = kwargs.pop("eval_preset")
-    eval_options_configs = getattr(puzzle_bundle, "eval_options_configs", None)
+    source_bundle = (
+        _resolve_source_puzzle_bundle(puzzle_bundle)
+        if isinstance(puzzle_bundle, (PuzzleBundle, BenchmarkBundle))
+        else puzzle_bundle
+    )
+    eval_options_configs = (
+        source_bundle.eval_options_configs if isinstance(source_bundle, PuzzleBundle) else None
+    )
     if eval_options_configs:
-        preset_key = eval_preset or ("beam" if variant == "beam" else "default")
-        if preset_key in eval_options_configs:
-            base_eval_options = eval_options_configs[preset_key]
-        elif eval_preset:
-            puzzle_name = kwargs.get("puzzle_name") or kwargs.get("benchmark_name") or "unknown"
-            raise ValueError(
-                f"Eval preset '{eval_preset}' not available for '{puzzle_name}'. Available: {list(eval_options_configs.keys())}"
-            )
+        if eval_preset is not None:
+            if eval_preset not in eval_options_configs:
+                puzzle_name = kwargs.get("puzzle_name") or kwargs.get("benchmark_name") or "unknown"
+                raise ValueError(
+                    f"Eval preset '{eval_preset}' not available for '{puzzle_name}'. Available: {list(eval_options_configs.keys())}"
+                )
+            base_eval_options = eval_options_configs[eval_preset]
+        elif variant == "beam" and "beam" in eval_options_configs:
+            base_eval_options = eval_options_configs["beam"]
         else:
-            base_eval_options = EvalOptions()
+            base_eval_options = eval_options_configs.get("default", EvalOptions())
+    elif eval_preset is not None:
+        puzzle_name = kwargs.get("puzzle_name") or kwargs.get("benchmark_name") or "unknown"
+        raise ValueError(f"Eval preset '{eval_preset}' not available for '{puzzle_name}'.")
     else:
         base_eval_options = EvalOptions()
 
@@ -903,9 +954,9 @@ def resolve_eval(kwargs: dict, *, variant: str = "default") -> dict:
         overrides["cost_weight"] = _parse_sweep_tokens(
             overrides["cost_weight"], "--cost-weight", _parse_cost_weight_token
         )
-    eval_opts = base_eval_options.model_copy(update=overrides).resolve_for_eval_setup(
-        has_benchmark=kwargs.get("benchmark") is not None
-    )
+    eval_opts = EvalOptions.model_validate(
+        base_eval_options.model_dump() | overrides
+    ).resolve_for_eval_setup(has_benchmark=kwargs.get("benchmark") is not None)
     batch_sizes = (
         eval_opts.batch_size if isinstance(eval_opts.batch_size, list) else [eval_opts.batch_size]
     )

@@ -22,6 +22,10 @@ def _is_single_level(config: dict) -> bool:
     return not any(isinstance(v, dict) for v in config.values())
 
 
+# Preserve exact integers for batch sizing so 1024/4096/16384 do not round to 1.02K/4.1K/16.4K.
+_EXACT_NUMERIC_KEYS = frozenset({"batch_size", "vmap_size", "max_path_len", "num_eval"})
+
+
 def _format_value(value, apply_human_format=True):
     """Recursively apply human-friendly formatting to numeric values."""
     if isinstance(value, bool):
@@ -30,7 +34,11 @@ def _format_value(value, apply_human_format=True):
         return human_format(value) if apply_human_format else value
     if isinstance(value, dict):
         return {
-            k: _format_value(v, apply_human_format=apply_human_format) for k, v in value.items()
+            k: _format_value(
+                v,
+                apply_human_format=apply_human_format and (k not in _EXACT_NUMERIC_KEYS),
+            )
+            for k, v in value.items()
         }
     if isinstance(value, (list, tuple, set)):
         formatted = [_format_value(v, apply_human_format=False) for v in value]
@@ -80,7 +88,7 @@ def print_config(title: str, config: dict):
 
     def add_node(parent: Tree, key: str, value):
         """Recursively adds config items to the tree."""
-        value = _format_value(value)
+        value = _format_value(value, apply_human_format=key not in _EXACT_NUMERIC_KEYS)
         if isinstance(value, dict):
             # Create a new branch for a dictionary
             style = "bold magenta"

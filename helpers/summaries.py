@@ -86,6 +86,10 @@ def create_search_summary_table(
     has_opt = "optimal_rate" in summary_df.columns and summary_df["optimal_rate"].notna().any()
     has_gap = "cost_gap" in summary_df.columns and summary_df["cost_gap"].notna().any()
     has_acc = is_compare and "accuracy_mae" in summary_df.columns
+    has_non_gpu = (
+        "gpu_workload_eligible" in summary_df.columns
+        and (~summary_df["gpu_workload_eligible"].fillna(True).astype(bool)).any()
+    )
     compact = is_compare or has_gap
 
     table = Table(
@@ -106,6 +110,8 @@ def create_search_summary_table(
         no_wrap=not compact,
         overflow="fold",
     )
+    if has_non_gpu:
+        table.add_column("Scope", justify="center", no_wrap=True)
     table.add_column("Solve", justify="right", no_wrap=not is_compare)
     if has_opt:
         table.add_column("Opt", justify="right", no_wrap=True)
@@ -126,6 +132,19 @@ def create_search_summary_table(
         if bool(row.get("is_representative", False)) and not is_compare:
             cfg_label = f"* {cfg_label}"
         cells.append(cfg_label)
+        if has_non_gpu:
+            scope = str(
+                row.get(
+                    "workload_scope",
+                    "gpu_workload" if bool(row.get("gpu_workload_eligible", True)) else "smoke",
+                )
+            )
+            scope_cell = {
+                "gpu_workload": "gpu",
+                "below_gpu_floor": "[cyan]below_floor[/cyan]",
+                "smoke": "[yellow]smoke[/yellow]",
+            }.get(scope, "[yellow]smoke[/yellow]")
+            cells.append(scope_cell)
         n_solved = int(row["n_solved"]) if pd.notna(row.get("n_solved")) else 0
         n_att = int(row["n_attempted"]) if pd.notna(row.get("n_attempted")) else 0
         cells.append(f"{_fmt_ratio_pct(row.get('success_rate'))} ({n_solved}/{n_att})")
@@ -141,4 +160,18 @@ def create_search_summary_table(
             cells.append(_fmt_float(row.get("accuracy_bias"), "+.3f"))
         table.add_row(*cells)
 
-    return Panel(table, border_style="green", expand=False)
+    subtitle = None
+    if has_non_gpu:
+        scopes_present = (
+            set(summary_df["workload_scope"].astype(str))
+            if "workload_scope" in summary_df.columns
+            else {"smoke"}
+        )
+        parts: list[str] = []
+        if "below_gpu_floor" in scopes_present:
+            parts.append("below_floor: 129-1,023 (legacy/paper)")
+        if "smoke" in scopes_present:
+            parts.append("smoke: <=128")
+        legend = "; ".join(parts) if parts else "batch_size < 1,024"
+        subtitle = f"[dim]{legend} — excluded from GPU workload validation (>=1,024)[/dim]"
+    return Panel(table, border_style="green", subtitle=subtitle, expand=False)

@@ -14,7 +14,8 @@ DEDUPE_MODE = os.environ.get(
 os.environ["XTRUCTURE_HASHTABLE_DEDUPE_MODE"] = DEDUPE_MODE
 # Minimum compiled batch size for `variable_batch_switcher_builder` so distance
 # functions that may run neural networks keep accelerator efficiency; smaller
-# active batches are padded up to this size inside the switcher.
+# active batches are padded up to this size inside the switcher. Kept independent
+# of the 1,024 GPU container workload validation floor.
 MIN_EVAL_BATCH_SIZE = 128
 
 # Parent-pointer trace arena (id_stars). TRACE_INVALID marks a chain root and doubles as
