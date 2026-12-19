@@ -13,10 +13,10 @@ from JAxtar.search_build_spec import (
     _require_no_workload_signature,
 )
 from JAxtar.id_stars.id_frontier import (
+    FrontierNodeBatch,
     IDFrontier,
+    IDNodeBatch,
     build_flat_children,
-    build_frontier_node_batch,
-    build_id_node_batch,
     update_action_history,
     validate_non_backtracking_steps,
 )
@@ -78,12 +78,9 @@ def _id_astar_frontier_builder(
     """
     action_size = puzzle.action_size
     flat_size = action_size * batch_size
-    statecls = puzzle.State
-    empty_trail_flat = statecls.default((flat_size, 0))
+    empty_trail_flat = puzzle.State.default((flat_size, 0))
 
     non_backtracking_steps = validate_non_backtracking_steps(non_backtracking_steps)
-
-    IDNodeBatch = build_frontier_node_batch(statecls, non_backtracking_steps, max_path_len)
 
     variable_heuristic = variable_batch_switcher_builder(
         heuristic.batched_distance,
@@ -216,7 +213,7 @@ def _id_astar_frontier_builder(
             flat_f = (cost_weight * flat_g + flat_h).astype(KEY_DTYPE)
             f_safe = jnp.where(flat_valid, jnp.nan_to_num(flat_f, nan=1e5, posinf=1e5), jnp.inf)
 
-            flat_batch = IDNodeBatch(
+            flat_batch = FrontierNodeBatch(
                 state=flat_states,
                 cost=flat_g,
                 depth=flat_depth,
@@ -262,8 +259,6 @@ def _id_astar_loop_builder(
     non_backtracking_steps = validate_non_backtracking_steps(non_backtracking_steps)
     trail_indices = jnp.arange(non_backtracking_steps, dtype=jnp.int32)
     action_ids = jnp.arange(action_size, dtype=jnp.int32)
-
-    IDNodeBatch = build_id_node_batch(statecls, non_backtracking_steps)
 
     variable_heuristic_batch_switcher = variable_batch_switcher_builder(
         heuristic.batched_distance,

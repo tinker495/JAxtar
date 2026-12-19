@@ -22,7 +22,13 @@ from JAxtar.annotate import (
     TRACE_INVALID,
 )
 from JAxtar.expansion_trace import ExpansionTrace
-from JAxtar.id_stars.id_frontier import ACTION_PAD, IDFrontier, compact_by_valid
+from JAxtar.id_stars.id_frontier import (
+    ACTION_PAD,
+    IDFrontier,
+    IDNodeBatch,
+    compact_scores,
+    take_nodes,
+)
 from JAxtar.solution_trace import (
     SolutionTrace,
     action_pad_int,
@@ -497,7 +503,7 @@ class IDSearchResult:
 
     def expand_and_push(
         self,
-        node_batch: Xtructurable,
+        node_batch: IDNodeBatch,
         fs: jax.Array,
         valid: jax.Array,
         update_next_bound: bool = True,
@@ -525,15 +531,10 @@ class IDSearchResult:
         active_bound = self.bound
         keep_mask = jnp.logical_and(valid, fs <= active_bound + 1e-6)
 
-        # Compact valid nodes
-        packed_batch, packed_valid, _, packed_idx = compact_by_valid(node_batch, keep_mask)
-        packed_fs = jnp.where(packed_valid, fs[packed_idx], jnp.inf)
-
-        # Sort by f-value descending (worst -> best) for LIFO stack order
-        f_key = jnp.where(packed_valid, -packed_fs, jnp.inf)
-        _, ordered = xnp.sort_by_key(f_key, packed_batch, axis=0, stable=True)
-
-        n_push = jnp.sum(packed_valid)
+        # Negative scores put the best children last for LIFO.
+        (f_key, indices), n_push = compact_scores(-fs, keep_mask)
+        _, ordered_idx = xnp.sort_by_key(f_key, indices, axis=0, stable=True)
+        ordered = take_nodes(node_batch, ordered_idx)
 
         # Optionally update next_bound from pruned nodes
         sr = self
