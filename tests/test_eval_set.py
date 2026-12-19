@@ -1,14 +1,15 @@
 """Evaluation-set specifications by tinker495."""
 
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import jax
 import jax.numpy as jnp
 import numpy as np
-from puxle import LightsOut
+from puxle import DotKnot, LightsOut
+from puxle.benchmark import Benchmark, BenchmarkSample
 from puxle.core.trajectory import PuzzleTrajectory
 
-from helpers.eval_set import build_trajectory_eval_set
+from helpers.eval_set import build_benchmark_optimal_eval_set, build_trajectory_eval_set
 from helpers.metrics import EDGE_DST_GOAL
 
 
@@ -44,4 +45,29 @@ def test_colliding_states_keep_distinct_costs_and_edges() -> None:
     np.testing.assert_array_equal(result.distances, [1.0, 2.0])
     np.testing.assert_array_equal(result.states.uint32ed, trajectory.states[:2].uint32ed)
     np.testing.assert_array_equal(result.edge_dst_idx, [EDGE_DST_GOAL, 0])
+    np.testing.assert_array_equal(result.edge_step_cost, [1.0, 1.0])
+
+
+def test_benchmark_path_with_leafless_solve_config() -> None:
+    # Author: tinker495. DotKnot stores both endpoints in the board. Its
+    # SolveConfig has no arrays and contributes no words to a row key. Two
+    # right moves join the endpoints. The first move must point to the
+    # second row and the last move must point to the goal outside the set.
+    puzzle = DotKnot(size=4, color_num=1)
+    start = puzzle.State.from_unpacked(board=jnp.array([1, 0, 2] + [0] * 13, dtype=jnp.uint8))
+    benchmark = Mock(spec=Benchmark)
+    benchmark.sample_ids.return_value = [0]
+    benchmark.get_sample.return_value = BenchmarkSample(
+        state=start,
+        solve_config=puzzle.get_solve_config(),
+        optimal_action_sequence=["1", "1"],
+        optimal_path=None,
+        optimal_path_costs=2.0,
+    )
+    result = build_benchmark_optimal_eval_set(puzzle, benchmark, benchmark_name="dotknot")
+
+    assert result is not None
+    assert isinstance(result.solve_configs, puzzle.SolveConfig)
+    np.testing.assert_array_equal(result.distances, [2.0, 1.0])
+    np.testing.assert_array_equal(result.edge_dst_idx, [1, EDGE_DST_GOAL])
     np.testing.assert_array_equal(result.edge_step_cost, [1.0, 1.0])

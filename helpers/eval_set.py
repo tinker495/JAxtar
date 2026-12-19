@@ -84,7 +84,10 @@ def compute_puzzle_eval_key(
 
 
 def _canonical_row_keys(solve_configs: Xtructurable, states: Xtructurable) -> np.ndarray:
-    row_u32 = np.concatenate((solve_configs.uint32ed, states.uint32ed), axis=-1)
+    # A leafless SolveConfig encodes as (0,) and contributes zero words per state.
+    state_words = np.asarray(states.uint32ed)
+    config_words = np.asarray(solve_configs.uint32ed).reshape(state_words.shape[0], -1)
+    row_u32 = np.concatenate((config_words, state_words), axis=-1)
     num_rows, lanes = row_u32.shape
     if lanes == 0:
         return np.arange(num_rows, dtype=np.int64)
@@ -188,8 +191,10 @@ def _deduplicate_with_edges(
         step_costs = step_costs[cap_idx]
         actions = actions[cap_idx]
 
+    # Only the deduplication key omits a config with no batch axis.
+    config_key = solve_configs if jax.tree.leaves(solve_configs) else ()
     unique_mask = np.asarray(
-        xnp.unique_mask(val=(solve_configs, states), key=jnp.asarray(dist_arr), exact=True),
+        xnp.unique_mask(val=(config_key, states), key=jnp.asarray(dist_arr), exact=True),
         dtype=bool,
     )
     keep_idx = np.flatnonzero(unique_mask)
