@@ -23,6 +23,7 @@ from train_util.trajectory_dataset_adapter import (
     create_hindsight_target_triangular_shuffled_path,
     create_target_shuffled_path,
 )
+from train_util.util import derive_backup_noise_key, masked_backup_shift_ms, noisy_argmin_backup
 
 
 def _state_key(
@@ -88,6 +89,30 @@ def _infer_neighbor_heuristics(
     return result[inverse].reshape((actions, *prediction_spec.shape))
 
 
+def _reduce_td_candidates(
+    heur: jax.Array,
+    cost: jax.Array,
+    neighbors_solved: jax.Array,
+    backup_noise_std: jax.Array | None,
+    noise_key: chex.PRNGKey,
+) -> tuple[jax.Array, jax.Array]:
+    heur = jnp.where(neighbors_solved, jnp.asarray(0.0, dtype=heur.dtype), heur)
+    backup = jnp.where(jnp.isfinite(cost), heur + cost, cost)
+    candidates = jnp.maximum(backup, cost)
+    hard = jnp.min(candidates, axis=0)
+    if backup_noise_std is None:
+        return hard, hard
+    noisy = noisy_argmin_backup(
+        candidates,
+        candidates,
+        noise_std=backup_noise_std,
+        key=noise_key,
+        axis=0,
+    )
+    has_solved_neighbor = jnp.any(neighbors_solved & jnp.isfinite(cost), axis=0)
+    return jnp.where(has_solved_neighbor, hard, noisy), hard
+
+
 def _compute_row_independent_td_targets(
     puzzle: Puzzle,
     preproc_fn: Callable,
@@ -97,7 +122,8 @@ def _compute_row_independent_td_targets(
     solve_configs: Xtructurable,
     states: Xtructurable,
     key: chex.PRNGKey,
-) -> tuple[jax.Array, jax.Array, jax.Array]:
+    backup_noise_std: jax.Array | None = None,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array | None]:
     total = solve_configs.shape[0]
     is_solved = puzzle.batched_is_solved(solve_configs, states, multi_solve_config=True).reshape(
         (-1,)
@@ -140,11 +166,15 @@ def _compute_row_independent_td_targets(
     ).dtype
 
     def condition(carry):
-        chunk_idx, _ = carry
+        chunk_idx = carry[0]
         return chunk_idx * minibatch_size < eval_count
 
     def body(carry):
-        chunk_idx, unique_targets = carry
+        if backup_noise_std is not None:
+            chunk_idx, unique_targets, unique_hard_targets = carry
+        else:
+            chunk_idx, unique_targets = carry
+            unique_hard_targets = None
         offset = chunk_idx * minibatch_size
         chunk_rows = jax.lax.dynamic_slice(active_rows, (offset,), (minibatch_size,))
         slot_valid = chunk_rows < total
@@ -171,18 +201,33 @@ def _compute_row_independent_td_targets(
         neighbors_solved = jax.vmap(
             lambda n: puzzle.batched_is_solved(chunk_sc, n, multi_solve_config=True)
         )(neighbors)
-        heur = jnp.where(neighbors_solved, jnp.asarray(0.0, dtype=heur.dtype), heur)
-        backup = jnp.where(jnp.isfinite(cost), heur + cost, cost)
-        chunk_targets = jnp.min(jnp.maximum(backup, cost), axis=0)
+        # Share one backup-noise draw per deduplicated unique state per batch to keep
+        # deduplication zero-overhead while still resampling freshly every iteration.
+        chunk_targets, chunk_hard = _reduce_td_candidates(
+            heur,
+            cost,
+            neighbors_solved,
+            backup_noise_std,
+            derive_backup_noise_key(key, chunk_idx),
+        )
         chunk_groups = jnp.where(slot_valid, inverse_indices[safe_rows], total)
         unique_targets = unique_targets.at[chunk_groups].set(chunk_targets, mode="drop")
+        if unique_hard_targets is not None:
+            unique_hard_targets = unique_hard_targets.at[chunk_groups].set(chunk_hard, mode="drop")
+            return chunk_idx + 1, unique_targets, unique_hard_targets
         return chunk_idx + 1, unique_targets
 
-    _, unique_targets = jax.lax.while_loop(
-        condition, body, (jnp.int32(0), jnp.zeros((total,), dtype=target_dtype))
-    )
+    zeros = jnp.zeros((total,), dtype=target_dtype)
+    if backup_noise_std is not None:
+        _, unique_targets, unique_hard_targets = jax.lax.while_loop(
+            condition, body, (jnp.int32(0), zeros, zeros)
+        )
+        hard_target_heuristic = jnp.where(is_solved, 0.0, unique_hard_targets[inverse_indices])
+    else:
+        _, unique_targets = jax.lax.while_loop(condition, body, (jnp.int32(0), zeros))
+        hard_target_heuristic = None
     target_heuristic = jnp.where(is_solved, 0.0, unique_targets[inverse_indices])
-    return target_heuristic, is_solved, inverse_indices
+    return target_heuristic, is_solved, inverse_indices, hard_target_heuristic
 
 
 def _compute_scan_td_targets(
@@ -194,7 +239,8 @@ def _compute_scan_td_targets(
     solve_configs: Xtructurable,
     states: Xtructurable,
     key: chex.PRNGKey,
-) -> tuple[jax.Array, jax.Array]:
+    backup_noise_std: jax.Array | None = None,
+) -> tuple[jax.Array, jax.Array, jax.Array | None]:
     minibatched_solve_configs = solve_configs.reshape((-1, minibatch_size))
     minibatched_states = states.reshape((-1, minibatch_size))
 
@@ -225,13 +271,20 @@ def _compute_scan_td_targets(
         neighbors_solved = jax.vmap(
             lambda n: puzzle.batched_is_solved(chunk_sc, n, multi_solve_config=True)
         )(neighbors)
-        heur = jnp.where(neighbors_solved, jnp.asarray(0.0, dtype=heur.dtype), heur)
-        backup = jnp.where(jnp.isfinite(cost), heur + cost, cost)
-        target_heuristic = jnp.min(jnp.maximum(backup, cost), axis=0)
+        target_heuristic, hard_heuristic = _reduce_td_candidates(
+            heur,
+            cost,
+            neighbors_solved,
+            backup_noise_std,
+            derive_backup_noise_key(inference_key),
+        )
         target_heuristic = jnp.where(solved, 0.0, target_heuristic)
+        if backup_noise_std is not None:
+            hard_heuristic = jnp.where(solved, 0.0, hard_heuristic)
+            return None, (target_heuristic, solved, hard_heuristic)
         return None, (target_heuristic, solved)
 
-    _, (target_heuristic, solved) = jax.lax.scan(
+    _, scanned = jax.lax.scan(
         get_minibatched_datasets,
         None,
         (
@@ -240,7 +293,11 @@ def _compute_scan_td_targets(
             jax.random.split(key, minibatched_states.shape[0]),
         ),
     )
-    return target_heuristic.reshape((-1,)), solved.reshape((-1,))
+    if backup_noise_std is not None:
+        target_heuristic, solved, hard_heuristic = scanned
+        return target_heuristic.reshape((-1,)), solved.reshape((-1,)), hard_heuristic.reshape((-1,))
+    target_heuristic, solved = scanned
+    return target_heuristic.reshape((-1,)), solved.reshape((-1,)), None
 
 
 def _get_datasets(
@@ -254,24 +311,28 @@ def _get_datasets(
     key: chex.PRNGKey,
     k_max: int,
     temperature: float = 1.0 / 3.0,
-    diffusion_cap_slack: float = 0.2,
+    diffusion_cap_slack: float = 0.5,
+    backup_noise_std: jax.Array | None = None,
 ):
     solve_configs = shuffled_path["solve_configs"].reshape((-1,))
     states = shuffled_path["states"].reshape((-1,))
 
     if heuristic_model.supports_row_independent_inference:
-        target_heuristic, is_solved, inverse_indices = _compute_row_independent_td_targets(
-            puzzle,
-            preproc_fn,
-            heuristic_model,
-            minibatch_size,
-            target_heuristic_params,
-            solve_configs,
-            states,
-            key,
+        target_heuristic, is_solved, inverse_indices, hard_target_heuristic = (
+            _compute_row_independent_td_targets(
+                puzzle,
+                preproc_fn,
+                heuristic_model,
+                minibatch_size,
+                target_heuristic_params,
+                solve_configs,
+                states,
+                key,
+                backup_noise_std=backup_noise_std,
+            )
         )
     else:
-        target_heuristic, is_solved = _compute_scan_td_targets(
+        target_heuristic, is_solved, hard_target_heuristic = _compute_scan_td_targets(
             puzzle,
             preproc_fn,
             heuristic_model,
@@ -280,6 +341,7 @@ def _get_datasets(
             solve_configs,
             states,
             key,
+            backup_noise_std=backup_noise_std,
         )
         inverse_indices = None
 
@@ -296,13 +358,18 @@ def _get_datasets(
         k_max,
         inverse_indices=inverse_indices,
     )
-    target_heuristic = jnp.minimum(target_heuristic, diffusion_heuristic + diffusion_cap_slack)
+    cap = diffusion_heuristic + diffusion_cap_slack
+    target_heuristic = jnp.minimum(target_heuristic, cap)
 
-    return {
+    result = {
         "solve_config": solve_configs,
         "state": states,
         "distance": target_heuristic,
     }
+    if hard_target_heuristic is not None:
+        capped_hard = jnp.minimum(hard_target_heuristic, cap)
+        result["backup_shift_ms"] = masked_backup_shift_ms(target_heuristic, capped_hard)
+    return result
 
 
 def _compute_diffusion_distance(
@@ -398,7 +465,8 @@ def get_heuristic_dataset_builder(
     label: str = "td",
     diffusion_warmup_steps: int = 0,
     non_backtracking_steps: int = 3,
-    diffusion_cap_slack: float = 0.2,
+    diffusion_cap_slack: float = 0.5,
+    use_noisy_argmin: bool = False,
 ):
     if label not in ("td", "diffusion", "warmup_td"):
         raise ValueError(f"Unknown training label: {label!r}")
@@ -460,4 +528,5 @@ def get_heuristic_dataset_builder(
             diffusion_warmup_steps=diffusion_warmup_steps,
         ),
         n_devices=n_devices,
+        accepts_backup_noise_std=bool(use_noisy_argmin),
     )
