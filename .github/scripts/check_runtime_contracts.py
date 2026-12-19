@@ -239,7 +239,7 @@ def _find_git_repo_root(path: Path) -> Path | None:
     return None
 
 
-def check_editable_git_dep_alignment(root: Path) -> list[str]:
+def check_editable_git_dep_alignment(root: Path, *, check_checkout: bool = True) -> list[str]:
     """Warn when editable git dependencies in the active environment differ from uv.lock."""
     warnings: list[str] = []
     _, locked = _read_locked_git_deps(root)
@@ -254,27 +254,18 @@ def check_editable_git_dep_alignment(root: Path) -> list[str]:
         repo_dir = _find_git_repo_root(origin_path.parent)
         if repo_dir is None:
             continue
+        if check_checkout:
+            warnings.extend(check_checkout_alignment(repo_dir))
         try:
-            head_proc = subprocess.run(
-                ["git", "-C", str(repo_dir), "rev-parse", "HEAD"],
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=10,
-            )
-            branch_proc = subprocess.run(
-                ["git", "-C", str(repo_dir), "rev-parse", "--abbrev-ref", "HEAD"],
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=10,
-            )
-        except (OSError, subprocess.SubprocessError):
+            head_sha = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], cwd=repo_dir, text=True, timeout=10
+            ).strip()
+            branch = subprocess.check_output(
+                ["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=repo_dir, text=True, timeout=10
+            ).strip()
+        except (OSError, subprocess.SubprocessError) as exc:
+            warnings.append(f"Cannot compare editable {pkg_name} to uv.lock: {exc}")
             continue
-        if head_proc.returncode != 0 or not head_proc.stdout.strip():
-            continue
-        head_sha = head_proc.stdout.strip()
-        branch = branch_proc.stdout.strip() if branch_proc.returncode == 0 else "HEAD"
         if head_sha != locked_sha:
             warnings.append(
                 f"Editable `{pkg_name}` ({branch} @ {head_sha[:12]}) differs from "
@@ -524,6 +515,47 @@ def check_runtime_imports_and_cli(root: Path) -> list[str]:
     return errors
 
 
+def check_checkout_alignment(root: Path) -> list[str]:
+    """Compare against the local tracking ref only, without fetching."""
+    if not (root / ".git").exists():
+        return []
+    try:
+        # Source archives and single-branch clones may lack the tracking ref.
+        ref = subprocess.run(
+            ["git", "show-ref", "--verify", "--quiet", "refs/remotes/origin/main"],
+            cwd=root,
+            check=False,
+            timeout=10,
+        )
+        if ref.returncode == 1:
+            return []
+        ref.check_returncode()
+        counts = subprocess.check_output(
+            ["git", "rev-list", "--left-right", "--count", "HEAD...refs/remotes/origin/main"],
+            cwd=root,
+            text=True,
+            timeout=10,
+        )
+        ahead, behind = map(int, counts.split())
+        branch = subprocess.check_output(
+            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+            cwd=root,
+            text=True,
+            timeout=10,
+        ).strip()
+    except (OSError, subprocess.SubprocessError) as exc:
+        return [f"{root.name}: cannot check origin/main alignment: {exc}"]
+    if behind:
+        return [f"{root.name} ({branch}) is {behind} commit(s) behind origin/main; check the base."]
+    if ahead and branch == "main":
+        return [
+            f"{root.name} (main) is {ahead} commit(s) ahead of origin/main; check local commits."
+        ]
+    if not ahead and branch not in {"main", "HEAD"}:
+        return [f"{root.name} ({branch}) is already included in origin/main; check the branch."]
+    return []
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -540,7 +572,7 @@ def main() -> int:
     parser.add_argument(
         "--offline",
         action="store_true",
-        help="Skip network `git ls-remote` check (default; kept for CI compatibility)",
+        help="Skip upstream network checks and local origin/main warnings while keeping editable lock warnings",
     )
     args = parser.parse_args()
     root = args.root.resolve()
@@ -555,7 +587,9 @@ def main() -> int:
         )
     )
     errors.extend(check_runtime_imports_and_cli(root))
-    warnings = check_editable_git_dep_alignment(root)
+    warnings = check_editable_git_dep_alignment(root, check_checkout=not args.offline)
+    if not args.offline:
+        warnings.extend(check_checkout_alignment(root))
 
     if warnings:
         print(f"Runtime contract warnings ({len(warnings)}):", file=sys.stderr)
