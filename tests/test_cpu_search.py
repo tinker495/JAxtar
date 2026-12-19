@@ -1,12 +1,14 @@
 """CPU search specifications requested and approved by tinker495."""
 
 import math
+from unittest.mock import patch
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 from puxle import SlidePuzzle
+from xtructure import HashTable
 
 from heuristic.slidepuzzle_heuristic import SlidePuzzleHeuristic
 from JAxtar.id_stars.id_astar import id_astar_builder
@@ -44,14 +46,24 @@ def test_small_puzzle_solution_on_cpu(algorithm: str) -> None:
         result = search(solve_config, start)
         assert {device.platform for device in result.solved.devices()} == {"cpu"}
         assert bool(result.solved)
-        trace = result.to_solution_trace(puzzle=puzzle)
+        # Author: tinker495. The whole path must use one ordered public slot
+        # read. Replay each action to check both intermediate and final states.
+        with patch.object(
+            HashTable, "read_slots", autospec=True, side_effect=HashTable.read_slots
+        ) as read:
+            trace = result.to_solution_trace(puzzle=puzzle)
+        read.assert_called_once()
         assert trace.solved
         assert trace.actions
+        assert trace.states is not None
+        assert len(trace.states) == len(trace.actions) + 1
         current = start
-        for action in trace.actions:
+        np.testing.assert_array_equal(trace.states[0].board_unpacked, start.board_unpacked)
+        for action, recorded in zip(trace.actions, trace.states[1:], strict=True):
             assert 0 <= action < puzzle.action_size
             current, cost = puzzle.get_actions(solve_config, current, action)
             assert math.isfinite(float(cost)), f"Invalid action {action}"
+            np.testing.assert_array_equal(recorded.board_unpacked, current.board_unpacked)
         assert bool(puzzle.is_solved(solve_config, current))
         np.testing.assert_array_equal(current.board_unpacked, solve_config.GoalSpec.board_unpacked)
 
