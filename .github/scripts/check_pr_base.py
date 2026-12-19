@@ -6,7 +6,7 @@ import subprocess
 
 
 def main() -> int:
-    base = os.environ["GITHUB_BASE_REF"]
+    base = os.environ["BASE_REF"]
     if base == "main":
         return 0
 

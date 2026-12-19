@@ -1,6 +1,7 @@
 name: CI
+# Native stacks set github.base_ref to the trunk. The PR payload names the direct parent.
 run-name: >-
-  ${{ github.event_name == 'pull_request' && format('CI PR {0} into {1}', github.event.pull_request.number, github.base_ref) || 'Manual CI' }}
+  ${{ github.event_name == 'pull_request' && format('CI PR {0} into {1}', github.event.pull_request.number, github.event.pull_request.base.ref) || 'Manual CI' }}
 
 on:
   pull_request:
@@ -27,10 +28,11 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Check stacked PR base
-        if: github.event_name == 'pull_request' && github.base_ref != 'main'
+        if: github.event_name == 'pull_request'
         run: python3 .github/scripts/check_pr_base.py
         env:
           GH_TOKEN: ${{ github.token }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
       - uses: astral-sh/setup-uv@v6
