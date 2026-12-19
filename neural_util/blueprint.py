@@ -73,6 +73,18 @@ class ResMLPSpec(BackboneBase):
         return self
 
 
+class TokenGMLPSpec(BackboneBase):
+    input_kind: ClassVar[InputKind] = "tokens"
+    kind: Literal["token_gmlp"] = "token_gmlp"
+    d_e: int = Field(16, gt=0)
+    mixer_layers: int = Field(1, ge=0)
+    dim: int = Field(1000, gt=0)
+    ff_dim: int = Field(1000, gt=0)
+    num_blocks: int = Field(4, gt=0)
+    # 0 disables chunking; chunking regroups rows only for row-independent inference.
+    eval_chunk_size: int = Field(16384, ge=0)
+
+
 class ConvResSpec(BackboneBase):
     input_kind: ClassVar[InputKind] = "grid"
     quantizable: ClassVar[bool] = False
@@ -99,7 +111,7 @@ class ConvResSpec(BackboneBase):
         return value
 
 
-BackboneSpec = Annotated[ResMLPSpec | ConvResSpec, Field(discriminator="kind")]
+BackboneSpec = Annotated[ResMLPSpec | TokenGMLPSpec | ConvResSpec, Field(discriminator="kind")]
 
 
 class Blueprint(Spec):
@@ -226,6 +238,9 @@ _LEGACY_HEAD_KEYS = {
     "vmax": "vmax",
     "_sigma": "sigma",
 }
+# The token encoder derives the vocabulary from the puzzle; a saved table of another size fails
+# the parameter-shape check when the weights are applied.
+_LEGACY_PUZZLE_DERIVED_KEYS = {"vocab_size"}
 
 
 def blueprint_from_metadata(
@@ -247,6 +262,8 @@ def blueprint_from_metadata(
     if any(key in _LEGACY_HEAD_KEYS for key in nn_args):
         resolved["head"]["kind"] = "hlg"
     for key, value in nn_args.items():
+        if key in _LEGACY_PUZZLE_DERIVED_KEYS:
+            continue
         if key in _LEGACY_HEAD_KEYS:
             resolved["head"][_LEGACY_HEAD_KEYS[key]] = value
         else:

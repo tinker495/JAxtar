@@ -72,7 +72,10 @@ class TSPHeuristic(Heuristic):
                         return v_in, w_in
 
                     visited_inner, w_inner = jax.lax.cond(
-                        jnp.any(mask_cols), _add_edge, lambda c: c, (visited_inner, w_inner)
+                        jnp.any(mask_cols),
+                        _add_edge,
+                        lambda c: c,
+                        (visited_inner, w_inner),
                     )
 
                     return (visited_inner, w_inner), None
