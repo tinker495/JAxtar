@@ -1,4 +1,5 @@
 import math
+from dataclasses import fields
 from functools import partial
 from typing import Any, Callable
 
@@ -24,7 +25,17 @@ from train_util.trajectory_dataset_adapter import (
 )
 
 
+def _state_key(
+    puzzle: Puzzle, solve_configs: Xtructurable, states: Xtructurable
+) -> tuple[Xtructurable, ...]:
+    # A fixed goal can still have instance-specific transition rules.
+    if puzzle.fixed_target and not fields(puzzle.InstanceContext):
+        return (states,)
+    return solve_configs, states
+
+
 def _infer_neighbor_heuristics(
+    puzzle: Puzzle,
     model: DistanceModel,
     preproc_fn: Callable,
     solve_configs: Xtructurable,
@@ -50,7 +61,9 @@ def _infer_neighbor_heuristics(
         ),
         solve_configs,
     )
-    _, indices, inverse, count = deduplicate_key_tree((broadcast_sc, flat_neighbors))
+    _, indices, inverse, count = deduplicate_key_tree(
+        _state_key(puzzle, broadcast_sc, flat_neighbors)
+    )
 
     def eval_chunk(sel_sc: Xtructurable, sel_nb: Xtructurable) -> jax.Array:
         return infer(key, jax.vmap(preproc_fn)(sel_sc, sel_nb))
@@ -89,7 +102,12 @@ def _compute_row_independent_td_targets(
     is_solved = puzzle.batched_is_solved(solve_configs, states, multi_solve_config=True).reshape(
         (-1,)
     )
-    unique_mask, _, inverse_indices, _ = deduplicate_key_tree((solve_configs, states))
+    unique_mask, inverse_indices = xnp.unique_mask(
+        _state_key(puzzle, solve_configs, states),
+        exact=True,
+        return_index=False,
+        return_inverse=True,
+    )
 
     # Compact unsolved unique representatives in original trajectory order rather than
     # hash-sorted unique_indices order so adjacent trajectory states stay in the same
@@ -142,6 +160,7 @@ def _compute_row_independent_td_targets(
             multi_solve_config=True,
         )
         heur = _infer_neighbor_heuristics(
+            puzzle,
             heuristic_model,
             preproc_fn,
             chunk_sc,
@@ -195,6 +214,7 @@ def _compute_scan_td_targets(
             ).squeeze(-1)
 
         heur = _infer_neighbor_heuristics(
+            puzzle,
             heuristic_model,
             preproc_fn,
             chunk_sc,
@@ -266,6 +286,7 @@ def _get_datasets(
     # Cap bootstrap targets with deduplicated trajectory (diffusion) distances plus
     # optional noise slack to suppress overestimation without one-sided truncation bias.
     diffusion_heuristic = _compute_diffusion_distance(
+        puzzle,
         solve_configs,
         states,
         is_solved,
@@ -285,6 +306,7 @@ def _get_datasets(
 
 
 def _compute_diffusion_distance(
+    puzzle: Puzzle,
     solve_configs: Xtructurable,
     states: Xtructurable,
     is_solved: chex.Array,
@@ -299,7 +321,12 @@ def _compute_diffusion_distance(
     num_unique_states = solve_configs.shape[0]
 
     if inverse_indices is None:
-        _, _, inverse_indices, _ = deduplicate_key_tree((solve_configs, states))
+        _, inverse_indices = xnp.unique_mask(
+            _state_key(puzzle, solve_configs, states),
+            exact=True,
+            return_index=False,
+            return_inverse=True,
+        )
 
     return compute_diffusion_targets(
         initial_values=raw_move_costs,
@@ -340,6 +367,7 @@ def _get_datasets_with_diffusion_distance(
     )
 
     target_heuristic = _compute_diffusion_distance(
+        puzzle,
         solve_configs,
         states,
         is_solved,
