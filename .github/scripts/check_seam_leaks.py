@@ -463,7 +463,22 @@ def _hash_table_receivers(tree: ast.AST) -> set[ast.expr]:
     receivers: set[ast.expr] = set()
     table_names = {"hashtable", "hash_table"}
 
+    def binding(expr: ast.expr) -> str | None:
+        if isinstance(expr, ast.Name):
+            return expr.id
+        if isinstance(expr, ast.Attribute) and isinstance(expr.value, ast.Name):
+            return f"{expr.value.id}.{expr.attr}"
+        return None
+
     def is_type(expr: ast.expr | None, types: set[str]) -> bool:
+        if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.BitOr):
+            return is_type(expr.left, types) or is_type(expr.right, types)
+        if (
+            isinstance(expr, ast.Subscript)
+            and isinstance(expr.value, ast.Name)
+            and expr.value.id == "Optional"
+        ):
+            return is_type(expr.slice, types)
         if isinstance(expr, ast.Name):
             return expr.id in types
         if isinstance(expr, ast.Constant):
@@ -490,11 +505,10 @@ def _hash_table_receivers(tree: ast.AST) -> set[ast.expr]:
         for child in ast.iter_child_nodes(node):
             visit(child, names, types)
 
-        if isinstance(node, ast.Name):
-            if node.id in names or node.id in table_names:
+        if isinstance(node, (ast.Name, ast.Attribute)):
+            name = node.id if isinstance(node, ast.Name) else node.attr
+            if name in table_names or binding(node) in names:
                 receivers.add(node)
-        elif isinstance(node, ast.Attribute) and node.attr in table_names:
-            receivers.add(node)
         elif isinstance(node, ast.Call):
             fn = node.func
             if is_type(fn, types) or (
@@ -516,10 +530,10 @@ def _hash_table_receivers(tree: ast.AST) -> set[ast.expr]:
                     # All insert APIs return the updated table as the first element.
                     target = target.elts[0]
                     bound = is_insert(node.value)
-                if isinstance(target, ast.Name):
-                    names.discard(target.id)
+                if (name := binding(target)) is not None:
+                    names.discard(name)
                     if bound:
-                        names.add(target.id)
+                        names.add(name)
 
     visit(tree, set(), {"HashTable"})
     return receivers
