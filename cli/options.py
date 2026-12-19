@@ -211,6 +211,16 @@ class SearchArgs:
         tyro.conf.DisallowNone,
         tyro.conf.arg(help="Emit Xtructure workload signature (xtr_* metrics)."),
     ] = None
+    sparse_branch_cap: Annotated[
+        HumanInt | None,
+        tyro.conf.DisallowNone,
+        tyro.conf.arg(
+            help=(
+                "Opt-in A* sparse ragged expansion cap per parent state (K_cap). "
+                "Packs up to K_cap * batch_size active children when supported by the puzzle."
+            )
+        ),
+    ] = None
     search_preset: Annotated[
         str | None,
         tyro.conf.DisallowNone,
@@ -245,6 +255,16 @@ class EvalArgs:
         bool | None,
         tyro.conf.DisallowNone,
         tyro.conf.arg(help="Emit Xtructure workload signature (xtr_* metrics)."),
+    ] = None
+    sparse_branch_cap: Annotated[
+        HumanInt | None,
+        tyro.conf.DisallowNone,
+        tyro.conf.arg(
+            help=(
+                "Opt-in A* sparse ragged expansion cap per parent state (K_cap). "
+                "Packs up to K_cap * batch_size active children when supported by the puzzle."
+            )
+        ),
     ] = None
     max_node_size: Annotated[
         HumanInt | None,

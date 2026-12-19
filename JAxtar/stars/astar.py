@@ -36,12 +36,18 @@ def _astar_loop_builder(
     expansion_margin: float = jnp.inf,
     cost_weight: float = 1.0 - 1e-6,
     emit_workload_signature: bool = False,
+    sparse_branch_cap: int | None = None,
 ):
     # The loop builder factors out loop init/condition/body so callers
     # can reuse intermediate loop data (e.g., parameters, queue state)
     # without retracing or reassembling the search plumbing each time.
     statecls = puzzle.State
     action_size = puzzle.action_size
+    use_sparse = (
+        sparse_branch_cap is not None
+        and puzzle.supports_sparse_neighbours
+        and sparse_branch_cap < action_size
+    )
 
     variable_heuristic_batch_switcher = variable_batch_switcher_builder(
         heuristic.batched_distance,
@@ -74,41 +80,17 @@ def _astar_loop_builder(
     def loop_condition(loop_state: LoopState):
         return eager_loop_condition(puzzle, loop_state)
 
-    def loop_body(loop_state: LoopState):
-        search_result = loop_state.search_result
-        solve_config = loop_state.solve_config
-        heuristic_parameters = loop_state.params
-        current = loop_state.current
-        filled = loop_state.filled
-        states = search_result.get_state(current.hashidx)
-
-        neighbours, ncost = puzzle.batched_get_neighbours(solve_config, states, filled)
-        action_size = search_result.action_size
+    def _process_candidates(
+        search_result: EagerSearchResult,
+        heuristic_parameters: Any,
+        flatten_neighbours: Puzzle.State,
+        flatten_filleds: jax.Array,
+        flatten_nextcosts: jax.Array,
+        flatten_parents: Parent,
+        num_rows: int,
+    ) -> EagerSearchResult:
         sr_batch_size = search_result.batch_size
-        parent_action = jnp.tile(
-            jnp.arange(action_size, dtype=ACTION_DTYPE)[:, jnp.newaxis],
-            (1, sr_batch_size),
-        )  # [n_neighbours, batch_size]
-        nextcosts = (current.cost[jnp.newaxis, :] + ncost).astype(
-            KEY_DTYPE
-        )  # [n_neighbours, batch_size]
-        filleds = jnp.isfinite(nextcosts)  # [n_neighbours, batch_size]
-        # Use int32 for indexing; ACTION_DTYPE (uint8) overflows when batch_size > 255.
-        parent_index = jnp.tile(
-            jnp.arange(sr_batch_size, dtype=jnp.int32)[jnp.newaxis, :],
-            (action_size, 1),
-        )  # [n_neighbours, batch_size]
-        unflatten_shape = (action_size, sr_batch_size)
-
-        parent = Parent(
-            hashidx=current.hashidx[parent_index],
-            action=parent_action,
-        )
-
-        flatten_neighbours = neighbours.flatten()
-        flatten_filleds = filleds.flatten()
-        flatten_nextcosts = nextcosts.flatten()
-        flatten_parents = parent.flatten()
+        unflatten_shape = (num_rows, sr_batch_size)
 
         (
             search_result.hashtable,
@@ -197,16 +179,132 @@ def _astar_loop_builder(
             new_states_mask,
             search_result.dist,
             sr_batch_size,
-            action_size,
+            num_rows,
         )
         neighbour_keys = (cost_weight * vals.cost + neighbour_heurs).astype(KEY_DTYPE)
-        search_result = insert_priority_queue_batches(
+        return insert_priority_queue_batches(
             search_result,
             neighbour_keys,
             vals,
             final_process_mask,
             prefix_rows=True,
         )
+
+    def loop_body(loop_state: LoopState):
+        search_result = loop_state.search_result
+        solve_config = loop_state.solve_config
+        heuristic_parameters = loop_state.params
+        current = loop_state.current
+        filled = loop_state.filled
+        states = search_result.get_state(current.hashidx)
+        sr_batch_size = search_result.batch_size
+
+        if use_sparse:
+            assert sparse_branch_cap is not None
+            k_cap = int(sparse_branch_cap)
+            max_nnz = k_cap * sr_batch_size
+            ragged, overflow = puzzle.batched_get_neighbours_ragged(
+                solve_config, states, filled, max_nnz=max_nnz
+            )
+
+            def _sparse_branch(sr: EagerSearchResult) -> EagerSearchResult:
+                active = jnp.arange(max_nnz, dtype=jnp.int32) < ragged.total_size
+                safe_parent_idx = jnp.where(active, ragged.values.parent_idx, jnp.int32(0))
+                flatten_nextcosts = jnp.where(
+                    active,
+                    (current.cost[safe_parent_idx] + ragged.values.cost).astype(KEY_DTYPE),
+                    jnp.inf,
+                )
+                flatten_filleds = active & jnp.isfinite(flatten_nextcosts)
+                flatten_parents = Parent(
+                    hashidx=current.hashidx[safe_parent_idx],
+                    action=ragged.values.action.astype(ACTION_DTYPE),
+                )
+                return _process_candidates(
+                    sr,
+                    heuristic_parameters,
+                    ragged.values.state,
+                    flatten_filleds,
+                    flatten_nextcosts,
+                    flatten_parents,
+                    k_cap,
+                )
+
+            def _overflow_fallback_branch(sr: EagerSearchResult) -> EagerSearchResult:
+                # Action-chunked fallback keeps peak candidate memory bounded to
+                # (k_cap, sr_batch_size) while preserving exact A* completeness.
+                num_chunks = (action_size + k_cap - 1) // k_cap
+                parent_index = jnp.tile(
+                    jnp.arange(sr_batch_size, dtype=jnp.int32)[jnp.newaxis, :],
+                    (k_cap, 1),
+                )
+                parent_hashidx = current.hashidx[parent_index]
+
+                def _chunk_body(chunk_idx: jax.Array, cur_sr: EagerSearchResult):
+                    chunk_actions = chunk_idx * k_cap + jnp.arange(k_cap, dtype=jnp.int32)
+                    action_valid = chunk_actions < action_size
+                    safe_actions = jnp.where(action_valid, chunk_actions, jnp.int32(0))
+                    chunk_neighbours, chunk_ncost = jax.vmap(
+                        lambda act: puzzle.batched_get_actions(
+                            solve_config,
+                            states,
+                            jnp.full((sr_batch_size,), act, dtype=jnp.int32),
+                            filled,
+                        )
+                    )(safe_actions)
+                    chunk_ncost = jnp.where(action_valid[:, jnp.newaxis], chunk_ncost, jnp.inf)
+                    nextcosts = (current.cost[jnp.newaxis, :] + chunk_ncost).astype(KEY_DTYPE)
+                    filleds = jnp.isfinite(nextcosts)
+                    parent_action = jnp.tile(
+                        chunk_actions.astype(ACTION_DTYPE)[:, jnp.newaxis],
+                        (1, sr_batch_size),
+                    )
+                    parent = Parent(hashidx=parent_hashidx, action=parent_action)
+                    return _process_candidates(
+                        cur_sr,
+                        heuristic_parameters,
+                        chunk_neighbours.flatten(),
+                        filleds.flatten(),
+                        nextcosts.flatten(),
+                        parent.flatten(),
+                        k_cap,
+                    )
+
+                return jax.lax.fori_loop(0, num_chunks, _chunk_body, sr)
+
+            search_result = jax.lax.cond(
+                overflow, _overflow_fallback_branch, _sparse_branch, search_result
+            )
+        else:
+            neighbours, ncost = puzzle.batched_get_neighbours(solve_config, states, filled)
+            parent_action = jnp.tile(
+                jnp.arange(action_size, dtype=ACTION_DTYPE)[:, jnp.newaxis],
+                (1, sr_batch_size),
+            )  # [n_neighbours, batch_size]
+            nextcosts = (current.cost[jnp.newaxis, :] + ncost).astype(
+                KEY_DTYPE
+            )  # [n_neighbours, batch_size]
+            filleds = jnp.isfinite(nextcosts)  # [n_neighbours, batch_size]
+            # Use int32 for indexing; ACTION_DTYPE (uint8) overflows when batch_size > 255.
+            parent_index = jnp.tile(
+                jnp.arange(sr_batch_size, dtype=jnp.int32)[jnp.newaxis, :],
+                (action_size, 1),
+            )  # [n_neighbours, batch_size]
+
+            parent = Parent(
+                hashidx=current.hashidx[parent_index],
+                action=parent_action,
+            )
+            search_result = _process_candidates(
+                search_result,
+                heuristic_parameters,
+                neighbours.flatten(),
+                filleds.flatten(),
+                nextcosts.flatten(),
+                parent.flatten(),
+                action_size,
+            )
+
         search_result, current, filled = search_result.pop_full()
         return LoopState(
             search_result=search_result,
@@ -248,6 +346,7 @@ def astar_builder(
         spec.expansion_margin,
         spec.cost_weight,
         spec.emit_workload_signature,
+        spec.sparse_branch_cap,
     )
 
     def astar(
