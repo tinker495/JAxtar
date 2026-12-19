@@ -105,7 +105,7 @@ _TD_ERROR_RMS_TAG = "Metrics/td_error/rms"
 @jax.jit
 def _distance_scalars(
     log_info_leaves: list[TrainLogInfo], target: jax.Array
-) -> tuple[dict[str, jax.Array], tuple[jax.Array, ...], jax.Array]:
+) -> tuple[dict[str, jax.Array], tuple[jax.Array, ...]]:
     finite_mask = jnp.isfinite(target)
     finite_f = finite_mask.astype(jnp.float32)
     valid_count = jnp.sum(finite_f)
@@ -126,16 +126,22 @@ def _distance_scalars(
         "Metrics/target/p95": target_p95,
     }
     td_error = next((info for info in log_info_leaves if info.name == LOSS_DIFF_LOG_NAME), None)
-    td_error_var = jnp.asarray(float("nan"), dtype=jnp.float32)
     if td_error is not None:
         scalars[_TD_ERROR_RMS_TAG] = td_error.rms
         scalars["Metrics/td_error/p95"] = jnp.percentile(jnp.abs(td_error.data), 95)
-        td_error_var = jnp.asarray(td_error.variance, dtype=jnp.float32)
     prediction = next((info for info in log_info_leaves if info.name == PRED_LOG_NAME), None)
     if prediction is not None:
         scalars["Metrics/pred/std"] = prediction.std
         scalars["Metrics/pred/p95"] = jnp.percentile(prediction.data, 95)
-    return scalars, tuple(info.mean for info in log_info_leaves if info.log_mean), td_error_var
+    return scalars, tuple(info.mean for info in log_info_leaves if info.log_mean)
+
+
+@jax.jit
+def _td_error_variance(log_info_leaves: list[TrainLogInfo]) -> jax.Array:
+    td_error = next((info for info in log_info_leaves if info.name == LOSS_DIFF_LOG_NAME), None)
+    if td_error is None:
+        return jnp.asarray(float("nan"), dtype=jnp.float32)
+    return jnp.asarray(td_error.variance, dtype=jnp.float32)
 
 
 @jax.jit
@@ -412,6 +418,7 @@ def _run_distance_training(
                 get_learning_rate(state.opt_state),
                 diagnostics["scalars"],
                 *_distance_scalars(log_info_leaves, target),
+                _td_error_variance(log_info_leaves),
                 shift_ms_scalar,
             )
         )
