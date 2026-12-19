@@ -8,7 +8,7 @@ from puxle import Puzzle
 
 from JAxtar.utils.jax_compile import compile_search_builder
 from heuristic.heuristic_base import Heuristic
-from JAxtar.annotate import ACTION_DTYPE, KEY_DTYPE, MIN_EVAL_BATCH_SIZE
+from JAxtar.annotate import ACTION_DTYPE, KEY_DTYPE
 from JAxtar.search_build_spec import DEFAULT_SEARCH_BUILD_SPEC, SearchBuildSpec
 from JAxtar.stars.common import (
     Current,
@@ -20,12 +20,11 @@ from JAxtar.stars.common import (
 from JAxtar.stars.search_base_eager import (
     EagerSearchResult,
     LoopState,
+    build_eager_heuristic_evaluator,
     eager_loop_condition,
     init_eager_loop_state,
-    row_heuristics,
 )
 from JAxtar.utils.array_ops import stable_partition_three
-from JAxtar.utils.batch_switcher import variable_batch_switcher_builder
 
 
 def _astar_loop_builder(
@@ -43,13 +42,13 @@ def _astar_loop_builder(
     statecls = puzzle.State
     action_size = puzzle.action_size
 
-    variable_heuristic_batch_switcher = variable_batch_switcher_builder(
-        heuristic.batched_distance,
-        max_batch_size=batch_size,
-        min_batch_size=MIN_EVAL_BATCH_SIZE,
-        pad_value=jnp.inf,
-    )
     min_expand_states = resolve_min_expand_states(batch_size, action_size, puzzle.is_reversible)
+    eager_heuristic_eval = build_eager_heuristic_evaluator(
+        heuristic,
+        action_size=action_size,
+        batch_size=batch_size,
+        is_reversible=puzzle.is_reversible,
+    )
 
     def init_loop_state(solve_config: Puzzle.SolveConfig, start: Puzzle.State, **kwargs):
         search_result = EagerSearchResult.build(
@@ -184,20 +183,14 @@ def _astar_loop_builder(
 
         hash_idx = hash_idx[invperm]
         vals = Current(hashidx=hash_idx, cost=flatten_nextcosts).reshape(unflatten_shape)
-        neighbours = flatten_neighbours.reshape(unflatten_shape)
-        new_states_mask = flatten_new_states_mask.reshape(unflatten_shape)
         final_process_mask = flatten_final_process_mask.reshape(unflatten_shape)
 
-        search_result.dist, neighbour_heurs = row_heuristics(
-            heuristic.batched_distance,
-            variable_heuristic_batch_switcher,
+        search_result.dist, neighbour_heurs = eager_heuristic_eval(
             heuristic_parameters,
-            neighbours,
-            vals,
-            new_states_mask,
+            flatten_neighbours,
+            hash_idx,
+            flatten_new_states_mask,
             search_result.dist,
-            sr_batch_size,
-            action_size,
         )
         neighbour_keys = (cost_weight * vals.cost + neighbour_heurs).astype(KEY_DTYPE)
         search_result = insert_priority_queue_batches(

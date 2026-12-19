@@ -18,7 +18,7 @@ from JAxtar.stars.search_base_deferred import (
     init_deferred_loop_state,
 )
 from JAxtar.utils.batch_switcher import variable_batch_switcher_builder
-from JAxtar.utils.chunked_eval import chunked_masked_eval
+from JAxtar.utils.chunked_eval import build_masked_evaluator
 
 
 def _astar_d_loop_builder(
@@ -34,13 +34,32 @@ def _astar_d_loop_builder(
     statecls = puzzle.State
     action_size = puzzle.action_size
 
-    variable_heuristic_batch_switcher = variable_batch_switcher_builder(
-        heuristic.batched_distance,
-        max_batch_size=batch_size,
-        min_batch_size=MIN_EVAL_BATCH_SIZE,
-        pad_value=jnp.inf,
-    )
     min_expand_states = resolve_min_expand_states(batch_size, action_size, puzzle.is_reversible)
+    preferred_cap = heuristic.preferred_eval_batch_size
+    if look_ahead_pruning:
+        effective_max = (
+            (action_size - 1) * batch_size
+            if puzzle.is_reversible and action_size >= 2
+            else action_size * batch_size
+        )
+        masked_heuristic_eval = build_masked_evaluator(
+            heuristic.batched_distance,
+            flat_size=action_size * batch_size,
+            preferred_batch_size=preferred_cap,
+            effective_max_size=effective_max,
+            clamp_negative=True,
+        )
+        variable_heuristic_batch_switcher = None
+    else:
+        masked_heuristic_eval = None
+        variable_heuristic_batch_switcher = variable_batch_switcher_builder(
+            heuristic.batched_distance,
+            max_batch_size=batch_size,
+            min_batch_size=MIN_EVAL_BATCH_SIZE,
+            pad_value=jnp.inf,
+            preferred_batch_size=preferred_cap,
+            direct_eval=preferred_cap is None,
+        )
 
     def init_loop_state(solve_config: Puzzle.SolveConfig, start: Puzzle.State, **kwargs):
         search_result = DeferredSearchResult.build(
@@ -119,12 +138,9 @@ def _astar_d_loop_builder(
             flat_states = neighbour_look_a_head.flatten()
             flat_need_compute = need_compute.flatten()
 
-            computed_heuristic_vals = chunked_masked_eval(
-                lambda s, m: variable_heuristic_batch_switcher(params, s, m),
-                flat_states,
-                flat_need_compute,
-                action_size,
-                sr_batch_size,
+            assert masked_heuristic_eval is not None
+            computed_heuristic_vals = masked_heuristic_eval(
+                params, flat_states, flat_need_compute
             ).reshape(action_size, sr_batch_size)
 
             heuristic_vals = jnp.where(
@@ -136,6 +152,7 @@ def _astar_d_loop_builder(
 
             neighbour_keys = (cost_weight * look_a_head_costs + heuristic_vals).astype(KEY_DTYPE)
         else:
+            assert variable_heuristic_batch_switcher is not None
             heuristic_vals = variable_heuristic_batch_switcher(params, states, filled)
             heuristic_vals = jnp.where(filled, heuristic_vals, jnp.inf)
             heuristic_vals = jnp.tile(heuristic_vals[jnp.newaxis, :], (action_size, 1)).astype(

@@ -17,6 +17,15 @@ class Heuristic(ABC):
     def __init__(self, puzzle: Puzzle):
         self.puzzle = puzzle
 
+    @property
+    def preferred_eval_batch_size(self) -> int | None:
+        """Preferred per-call batch ceiling for accelerator throughput and L2 residency.
+
+        Returns ``None`` for lightweight analytic evaluators that execute fastest in
+        a single unchunked call; neural evaluators return an aligned L2-resident cap.
+        """
+        return None
+
     def prepare_heuristic_parameters(
         self, solve_config: Puzzle.SolveConfig, **kwargs: Any
     ) -> Union[Puzzle.SolveConfig, Any]:

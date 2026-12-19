@@ -21,8 +21,8 @@ from JAxtar.beamsearch.search_base import (
     non_backtracking_mask,
     select_beam,
 )
-from JAxtar.utils.batch_switcher import variable_batch_switcher_builder
-from JAxtar.utils.chunked_eval import chunked_masked_eval
+from JAxtar.utils.batch_switcher import build_eval_radices
+from JAxtar.utils.chunked_eval import build_masked_evaluator
 
 
 def _heuristic_beam_loop_builder(
@@ -42,11 +42,29 @@ def _heuristic_beam_loop_builder(
     denom = max(1, action_size // 2)
     min_keep = 1 if expansion_margin == 0.0 else max(1, beam_width // denom)
     max_depth = max(1, (max_nodes + beam_width - 1) // beam_width)
-    variable_heuristic_batch_switcher = variable_batch_switcher_builder(
+    preferred_cap = heuristic.preferred_eval_batch_size
+    flat_eval_size = action_size * beam_width
+    effective_max = (
+        (action_size - 1) * beam_width
+        if puzzle.is_reversible and non_backtracking_steps > 0 and action_size >= 2
+        else flat_eval_size
+    )
+    masked_heuristic_eval = build_masked_evaluator(
         heuristic.batched_distance,
-        max_batch_size=beam_width,
-        min_batch_size=MIN_EVAL_BATCH_SIZE,
-        pad_value=jnp.inf,
+        flat_size=flat_eval_size,
+        preferred_batch_size=preferred_cap,
+        effective_max_size=effective_max,
+        clamp_negative=False,
+    )
+    init_eval_batch = (
+        1
+        if preferred_cap is None
+        else build_eval_radices(
+            flat_eval_size,
+            preferred_batch_size=preferred_cap,
+            min_batch_size=min(MIN_EVAL_BATCH_SIZE, flat_eval_size),
+            effective_max_size=effective_max,
+        )[0][-1]
     )
 
     if non_backtracking_steps < 0:
@@ -63,10 +81,16 @@ def _heuristic_beam_loop_builder(
         heuristic_parameters = heuristic.prepare_heuristic_parameters(solve_config, **kwargs)
 
         result.beam = result.beam.at[0].set(start)
-        init_filled = jnp.zeros(beam_width, dtype=jnp.bool_).at[0].set(True)
-        start_dist = variable_heuristic_batch_switcher(
-            heuristic_parameters, result.beam, init_filled
-        ).astype(KEY_DTYPE)[0]
+        # Reuse the smallest compiled radix for neural models so startup never traces
+        # an extra batch-1 copy of the network.
+        init_states = (
+            result.beam[:init_eval_batch]
+            if beam_width >= init_eval_batch
+            else xnp.pad(result.beam[:1], (0, init_eval_batch - 1))
+        )
+        start_dist = heuristic.batched_distance(heuristic_parameters, init_states).astype(
+            KEY_DTYPE
+        )[0]
         result = result.seed_start(start, start_dist)
         return BeamSearchLoopState(
             search_result=result,
@@ -125,15 +149,10 @@ def _heuristic_beam_loop_builder(
             jnp.arange(sr_beam_width, dtype=jnp.int32), (sr_action_size, sr_beam_width)
         )
 
-        dists = chunked_masked_eval(
-            lambda states, mask: variable_heuristic_batch_switcher(
-                heuristic_parameters, states, mask
-            ),
+        dists = masked_heuristic_eval(
+            heuristic_parameters,
             flat_states,
             child_valid.reshape(flat_count),
-            sr_action_size,
-            sr_beam_width,
-            clamp_negative=False,
         ).reshape(child_shape)
 
         scores = (cost_weight * child_costs + dists).astype(KEY_DTYPE)
