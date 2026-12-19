@@ -2741,7 +2741,7 @@ wheels = [
 [[package]]
 name = "xtructure"
 version = "0.1.5"
-source = { git = "https://github.com/tinker495/xtructure.git?rev=main#b2315f67e5b3fc6e6075fa047652a0b874c684f8" }
+source = { git = "https://github.com/tinker495/xtructure.git?rev=main#ae25610cbc87ab5baabcf0f321410c88c517c23e" }
 dependencies = [
     { name = "absl-py" },
     { name = "chex" },

@@ -413,14 +413,13 @@ class SearchResult:
         )
         priority_queue = BGPQ.build(max_nodes, batch_size, queue_value, KEY_DTYPE)
 
-        # Initialize arrays for tracking costs and state relationships
-        # +1 for -1 index as a dummy node
-        cost = jnp.full(hashtable.table.shape, jnp.inf, dtype=KEY_DTYPE)
-        dist = jnp.full(hashtable.table.shape, jnp.inf, dtype=KEY_DTYPE)
-        parent = Parent.default(hashtable.table.shape)
+        slot_shape = hashtable.shape
+        cost = jnp.full(slot_shape, jnp.inf, dtype=KEY_DTYPE)
+        dist = jnp.full(slot_shape, jnp.inf, dtype=KEY_DTYPE)
+        parent = Parent.default(slot_shape)
         solved = jnp.array(False)
         solved_idx = Current.default((1,))
-        pop_generation = jnp.full(hashtable.table.shape, -1, dtype=jnp.int32)
+        pop_generation = jnp.full(slot_shape, -1, dtype=jnp.int32)
         pop_count = jnp.array(0, dtype=jnp.int32)
         xtr_enabled = jnp.array(emit_workload_signature, dtype=jnp.bool_)
         xtr_zero = jnp.array(0, dtype=jnp.int32)
@@ -619,10 +618,7 @@ class SearchResult:
         search_result, slots: Sequence[int] | np.ndarray
     ) -> tuple[Puzzle.State, ...]:
         """Resolve the host parent walk without changing device state types."""
-        read_slots = getattr(search_result.hashtable, "read_slots", None)
-        if read_slots is not None:
-            return read_slots(slots)
-        return tuple(search_result.get_state(HashIdx(index=jnp.uint32(i))) for i in slots)
+        return search_result.hashtable.read_slots(slots)
 
     def get_state(search_result, idx: HashIdx) -> Puzzle.State:
         """
