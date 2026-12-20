@@ -1,11 +1,13 @@
 name: CI
 # Native stacks set github.base_ref to the trunk. The PR payload names the direct parent.
 run-name: >-
-  ${{ github.event_name == 'pull_request' && format('CI PR {0} into {1}', github.event.pull_request.number, github.event.pull_request.base.ref) || 'Manual CI' }}
+  ${{ github.event_name == 'pull_request' && format('CI PR {0} into {1}', github.event.pull_request.number, github.event.pull_request.base.ref) || (github.event_name == 'push' && format('CI push {0}', github.ref_name) || 'Manual CI') }}
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, edited, ready_for_review]
+    types: [opened, synchronize, reopened]
+  push:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -13,7 +15,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   lint:
@@ -56,10 +58,10 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           python-version: '3.12'
-      - run: uv sync --locked --group dev
+      - run: uv sync --locked --no-install-project --group dev
       - run: uv run --no-sync python .github/scripts/check_types.py --base "$BASE_REF"
         env:
-          BASE_REF: ${{ github.event.pull_request.base.sha || 'origin/main' }}
+          BASE_REF: ${{ github.event.pull_request.base.sha || (github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000' && github.event.before) || 'origin/main' }}
 
   tests:
     name: CPU tests
@@ -75,4 +77,12 @@ jobs:
         with:
           python-version: '3.12'
       - run: uv sync --locked --group dev
-      - run: uv run --no-sync pytest tests -ra
+      - name: CPU unit and contract tests
+        run: uv run --no-sync pytest tests -ra -m "not slow and not gpu and not multi_device" --durations=15 --timeout=120 --timeout-method=signal
+      - name: CPU multi-device tests
+        env:
+          XLA_FLAGS: --xla_force_host_platform_device_count=4
+        run: |
+          rc=0
+          uv run --no-sync pytest tests -ra -m multi_device --durations=15 --timeout=120 --timeout-method=signal || rc=$?
+          [ "$rc" -eq 0 ] || [ "$rc" -eq 5 ]

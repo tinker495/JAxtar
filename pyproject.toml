@@ -68,6 +68,7 @@ tpu = [
 dev = [
     "pre-commit",
     "pytest",
+    "pytest-timeout",
     "ruff",
     "ty==1.2.0",
 ]
@@ -79,3 +80,9 @@ include = ["JAxtar*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+addopts = "-ra --tb=short --strict-markers"
+markers = [
+    "slow: exhaustive or long-running tests (run post-merge/nightly or explicitly)",
+    "gpu: tests requiring a physical CUDA GPU (run serially outside CPU PR CI)",
+    "multi_device: CPU multi-device tests requiring XLA_FLAGS=--xla_force_host_platform_device_count=4",
+]

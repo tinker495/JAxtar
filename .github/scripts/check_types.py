@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import sysconfig
 import tarfile
 import tomllib
 from collections import Counter
@@ -97,9 +98,85 @@ def check(root: Path, interpreter: Path) -> list[Diagnostic]:
     return diagnostics
 
 
-def target_interpreter(target: Path) -> Path:
+def _has_editable_or_project_site_packages() -> bool:
+    """Return True if site-packages contains editable `.pth` hooks or an installed JAxtar copy."""
+    seen_dirs: set[Path] = set()
+    for key in ("purelib", "platlib"):
+        raw = sysconfig.get_paths().get(key)
+        if not raw:
+            continue
+        site_dir = Path(raw).resolve()
+        if site_dir in seen_dirs or not site_dir.is_dir():
+            continue
+        seen_dirs.add(site_dir)
+        if (site_dir / "JAxtar").exists():
+            return True
+        for pth in site_dir.glob("*.pth"):
+            if pth.name.startswith("__editable__"):
+                return True
+            try:
+                text = pth.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            for line in text.splitlines():
+                stripped = line.strip()
+                if not stripped or stripped.startswith("#"):
+                    continue
+                if stripped.startswith(("import ", "import\t")):
+                    if "editable" in stripped:
+                        return True
+                    continue
+                candidate = Path(stripped)
+                resolved = (
+                    candidate.resolve()
+                    if candidate.is_absolute()
+                    else (site_dir / candidate).resolve()
+                )
+                if resolved != site_dir and not resolved.is_relative_to(site_dir):
+                    return True
+    return False
+
+
+def _can_reuse_current_interpreter(root: Path, target: Path) -> bool:
+    if _has_editable_or_project_site_packages():
+        return False
+    if _editable_search_paths(Path(sys.executable)):
+        return False
+    root_pyproject = root / "pyproject.toml"
+    target_pyproject = target / "pyproject.toml"
+    root_lock = root / "uv.lock"
+    target_lock = target / "uv.lock"
+    if not (
+        root_pyproject.is_file()
+        and target_pyproject.is_file()
+        and root_lock.is_file()
+        and target_lock.is_file()
+    ):
+        return False
+    return (
+        root_pyproject.read_bytes() == target_pyproject.read_bytes()
+        and root_lock.read_bytes() == target_lock.read_bytes()
+    )
+
+
+def target_interpreter(root: Path, target: Path) -> Path:
+    if _can_reuse_current_interpreter(root, target):
+        print(
+            "Target dependencies: reusing current interpreter (unchanged pyproject.toml and uv.lock)",
+            flush=True,
+        )
+        return Path(sys.executable)
     manifest = tomllib.loads((target / "pyproject.toml").read_text())
-    command = ["uv", "sync", "--quiet", "--project", str(target), "--python", sys.executable]
+    command = [
+        "uv",
+        "sync",
+        "--quiet",
+        "--no-install-project",
+        "--project",
+        str(target),
+        "--python",
+        sys.executable,
+    ]
     if (target / "uv.lock").is_file():
         command.append("--locked")
         print("Target dependencies: using the target revision's uv.lock", flush=True)
@@ -141,7 +218,7 @@ def main() -> int:
             source.extractall(target, filter="data")
         # Keep the checker/config fixed while loading each revision's dependencies.
         (target / "ty.toml").write_bytes((root / "ty.toml").read_bytes())
-        previous = check(target, target_interpreter(target))
+        previous = check(target, target_interpreter(root, target))
         current = check(root, Path(sys.executable))
     renamed = subprocess.check_output(
         ["git", "diff", "--name-status", "-z", "--find-renames", "--diff-filter=R", base, head],

@@ -100,6 +100,17 @@ def check_pyproject_contracts(root: Path) -> list[str]:
                 f"(`{pkg} @ {expected_url}`)."
             )
 
+    # JAxtar officially uses a checkout/editable-only packaging layout: only `JAxtar*`
+    # is packaged by setuptools while `JAxtar/entrypoints.py` guards checkout-local CLI use.
+    find_cfg = manifest.get("tool", {}).get("setuptools", {}).get("packages", {}).get("find", {})
+    if find_cfg.get("include") != ["JAxtar*"]:
+        errors.append(
+            "pyproject.toml [tool.setuptools.packages.find].include must remain `['JAxtar*']` "
+            "under JAxtar's checkout-only contract (see JAxtar/entrypoints.py)."
+        )
+    if not (root / "JAxtar" / "entrypoints.py").is_file():
+        errors.append("JAxtar/entrypoints.py is missing (required for checkout-only CLI contract).")
+
     return errors
 
 
@@ -515,6 +526,69 @@ def check_runtime_imports_and_cli(root: Path) -> list[str]:
     return errors
 
 
+def check_registry_contracts(root: Path) -> list[str]:
+    """Validate blueprint YAML presets and puzzle/benchmark/algorithm registry integrity offline."""
+    errors: list[str] = []
+    os.environ.setdefault("JAX_PLATFORMS", "cpu")
+    root_str = str(root.resolve())
+    inserted = False
+    if not sys.path or sys.path[0] != root_str:
+        sys.path.insert(0, root_str)
+        inserted = True
+
+    try:
+        from config.algorithm_registry import SEARCH_ALGORITHM_CATALOG
+        from config.benchmark_registry import benchmark_bundles
+        from config.puzzle_registry import puzzle_bundles
+        from neural_util.blueprint import load_blueprint
+
+        blueprints_dir = root / "neural_util" / "blueprints"
+        yaml_paths = sorted(blueprints_dir.rglob("*.yaml")) if blueprints_dir.is_dir() else []
+        if not yaml_paths:
+            errors.append("No YAML blueprint presets found under `neural_util/blueprints/`.")
+        for yaml_path in yaml_paths:
+            try:
+                load_blueprint(str(yaml_path))
+            except Exception as exc:
+                rel = yaml_path.relative_to(root).as_posix()
+                errors.append(f"Invalid blueprint preset `{rel}`: {type(exc).__name__}: {exc}")
+
+        for bench_name, bench_bundle in sorted(benchmark_bundles.items()):
+            if bench_bundle.puzzle_name not in puzzle_bundles:
+                errors.append(
+                    f"Benchmark `{bench_name}` references unknown puzzle_name "
+                    f"`{bench_bundle.puzzle_name}`."
+                )
+
+        for puzzle_name, puzzle_bundle in sorted(puzzle_bundles.items()):
+            eval_bench = puzzle_bundle.eval_benchmark
+            if eval_bench is not None and eval_bench not in benchmark_bundles:
+                errors.append(
+                    f"Puzzle `{puzzle_name}` references unknown eval_benchmark `{eval_bench}`."
+                )
+
+        if not SEARCH_ALGORITHM_CATALOG:
+            errors.append("SEARCH_ALGORITHM_CATALOG must not be empty.")
+        seen_python_ids: set[str] = set()
+        seen_cli_subcommands: set[str] = set()
+        for entry in SEARCH_ALGORITHM_CATALOG:
+            if entry.python_id in seen_python_ids:
+                errors.append(f"Duplicate SEARCH_ALGORITHM_CATALOG python_id `{entry.python_id}`.")
+            seen_python_ids.add(entry.python_id)
+            if entry.cli_subcommand in seen_cli_subcommands:
+                errors.append(
+                    f"Duplicate SEARCH_ALGORITHM_CATALOG cli_subcommand `{entry.cli_subcommand}`."
+                )
+            seen_cli_subcommands.add(entry.cli_subcommand)
+    except Exception as exc:
+        errors.append(f"Failed loading registry modules: {type(exc).__name__}: {exc}")
+    finally:
+        if inserted and root_str in sys.path:
+            sys.path.remove(root_str)
+
+    return errors
+
+
 def check_checkout_alignment(root: Path, *, branch: str | None = None) -> list[str]:
     """Compare against the local tracking ref only, without fetching."""
     if not (root / ".git").exists():
@@ -588,6 +662,7 @@ def main() -> int:
         )
     )
     errors.extend(check_runtime_imports_and_cli(root))
+    errors.extend(check_registry_contracts(root))
     warnings = check_editable_git_dep_alignment(root, check_checkout=not args.offline)
     if not args.offline:
         warnings.extend(check_checkout_alignment(root))
