@@ -21,7 +21,8 @@ from helpers.config_printer import print_config
 from helpers.eval_accuracy import ModelAccuracyEvaluator
 from helpers.eval_reporter import EvalReporter
 from helpers.metrics import AccuracyReport
-from neural_util.param_manager import CheckpointTrainingMetadata
+from neural_util.dtypes import INFERENCE_PARAM_DTYPE
+from neural_util.param_manager import CheckpointTrainingMetadata, align_params_dtype
 from train_util.optimizer import setup_optimizer
 from train_util.train_state import TrainStateExtended
 
@@ -177,23 +178,6 @@ def run_training_eval(
 
     with ctx.pbar.pause():
         with tee_console(output_dir / "console.log"):
-            evaluator = SearchSweepEvaluator(
-                puzzle=ctx.eval_puzzle,
-                puzzle_name=ctx.eval_puzzle_name,
-                search_model=ctx.search_model,
-                search_model_name=ctx.search_model_name,
-                search_builder_fn=search_builder_fn,
-                eval_options=eval_options,
-                puzzle_opts=ctx.eval_puzzle_opts,
-                node_metric_label=eval_builder_kwargs.get("node_metric_label"),
-                run_label=run_label,
-                uses_expansion_margin=bool(eval_builder_kwargs.get("uses_expansion_margin", True)),
-                benchmark=ctx.eval_kwargs.get("benchmark"),
-                benchmark_name=ctx.eval_kwargs.get("benchmark_name"),
-                benchmark_cli_options=ctx.eval_kwargs.get("benchmark_cli_options"),
-                console=console,
-            )
-
             config_title = f"{run_label.replace('_', ' ').title()} Evaluation Configuration"
             preview_payload = build_eval_config_payload(
                 puzzle_opts=ctx.eval_puzzle_opts,
@@ -206,11 +190,45 @@ def run_training_eval(
             )
             print_config(config_title, enrich_config(preview_payload))
 
+            # Evaluate Stage 1 accuracy on fp32 master weights before allocating bf16
+            # eval_params so _predict reuses the JIT compiled during periodic evals and
+            # avoids VRAM overlap.
             accuracy_report = precomputed_accuracy
             if accuracy_report is None and ctx.accuracy_evaluator is not None:
                 accuracy_report = ctx.accuracy_evaluator.evaluate(ctx.search_model.params)
 
-            search_report = evaluator.run()
+            orig_params = ctx.search_model.params
+            eval_params: Any = None
+            try:
+                if INFERENCE_PARAM_DTYPE is not None and orig_params is not None:
+                    # Align search-eval weights to INFERENCE_PARAM_DTYPE (bf16) to match
+                    # checkpoint serving while keeping saved checkpoints and training
+                    # master weights in fp32.
+                    eval_params = align_params_dtype(orig_params, INFERENCE_PARAM_DTYPE)
+                    ctx.search_model.params = eval_params
+
+                evaluator = SearchSweepEvaluator(
+                    puzzle=ctx.eval_puzzle,
+                    puzzle_name=ctx.eval_puzzle_name,
+                    search_model=ctx.search_model,
+                    search_model_name=ctx.search_model_name,
+                    search_builder_fn=search_builder_fn,
+                    eval_options=eval_options,
+                    puzzle_opts=ctx.eval_puzzle_opts,
+                    node_metric_label=eval_builder_kwargs.get("node_metric_label"),
+                    run_label=run_label,
+                    uses_expansion_margin=bool(
+                        eval_builder_kwargs.get("uses_expansion_margin", True)
+                    ),
+                    benchmark=ctx.eval_kwargs.get("benchmark"),
+                    benchmark_name=ctx.eval_kwargs.get("benchmark_name"),
+                    benchmark_cli_options=ctx.eval_kwargs.get("benchmark_cli_options"),
+                    console=console,
+                )
+                search_report = evaluator.run()
+            finally:
+                ctx.search_model.params = orig_params
+                del eval_params
 
             config_payload = build_eval_config_payload(
                 puzzle_opts=ctx.eval_puzzle_opts,
