@@ -23,6 +23,7 @@ from neural_util.blueprint import (
 from neural_util.conv_models import ConvResModel
 from neural_util.dtypes import INFERENCE_PARAM_DTYPE, PARAM_DTYPE
 from neural_util.param_manager import (
+    CheckpointTrainingMetadata,
     align_params_dtype,
     load_params_with_metadata,
     merge_params,
@@ -70,6 +71,9 @@ class NeuralDistanceBase:
         self.is_fixed = blueprint.encoder.is_fixed
         self.path: str | None = path
         self.metadata: dict[str, Any] = dict(metadata or {})
+        self.training_metadata: CheckpointTrainingMetadata | None = (
+            CheckpointTrainingMetadata.from_metadata(self.metadata)
+        )
         self.runtime_metadata: dict[str, Any] = {}
         self.checkpoint_format: Literal["blueprint", "legacy_nn_args"] | None = checkpoint_format
         self.aqt_cfg: str | None = None
@@ -280,10 +284,18 @@ class NeuralDistanceBase:
             self._sample_input(),
         )
 
-    def save_model(self, path: str, metadata: dict[str, Any] | None = None) -> None:
+    def save_model(
+        self,
+        path: str,
+        metadata: dict[str, Any] | None = None,
+        *,
+        training_metadata: CheckpointTrainingMetadata | None = None,
+    ) -> None:
         if not path:
             raise ValueError("Checkpoint save path must be non-empty.")
         persisted_metadata: dict[str, Any] = dict(metadata) if metadata is not None else {}
+        if training_metadata is not None:
+            persisted_metadata.update(training_metadata.to_metadata_dict())
         persisted_metadata.update(
             {
                 "blueprint": self.blueprint.model_dump(mode="json"),

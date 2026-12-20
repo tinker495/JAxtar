@@ -17,6 +17,16 @@ _shared_diffusion_presets = {
         update_interval=16,
         label="diffusion",
     ),
+    "diffusion_warmup": DistTrainOptions(
+        dataset_batch_size=8192 * 8 * 256,
+        dataset_minibatch_size=8192 * 32,
+        steps=500,
+        update_interval=16,
+        label="diffusion",
+        eval_count=2,
+        accuracy_eval_count=10,
+        experiment_stage="diffusion_warmup",
+    ),
 }
 
 train_presets = {
