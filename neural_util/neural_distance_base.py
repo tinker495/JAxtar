@@ -22,6 +22,7 @@ from neural_util.blueprint import (
 )
 from neural_util.conv_models import ConvResModel
 from neural_util.dtypes import DTYPE, INFERENCE_PARAM_DTYPE, PARAM_DTYPE
+from neural_util.hardware_specs import get_active_device, query_active_gpu_hardware_specs
 from neural_util.param_manager import (
     CheckpointTrainingMetadata,
     align_params_dtype,
@@ -34,11 +35,18 @@ _MODEL_CLASSES = {
     ResMLPSpec: ResMLPModel,
     ConvResSpec: ConvResModel,
 }
-# Target GPU L2 activation working-set budget (~62 MiB fits 64 MiB Ada L2 and stays
-# tight on 50 MiB Hopper / 96 MiB Blackwell without spilling activations to DRAM).
+# Fallback GPU L2 working-set budget used when runtime GPU geometry is unavailable
+# (e.g. CPU default_device scopes, Metal, or inaccessible driver attributes).
 _GPU_L2_TARGET_BYTES = 62 * 1024 * 1024
 _TPU_PREFERRED_EVAL_BATCH_SIZE = 16384
-_PREFERRED_EVAL_CAPS = (1024, 2048, 4096, 8192, 16384)
+# Half-step {2^k, 3*2^k} ladder: every rung is 128-lane Tensor Core aligned and preserves
+# exact mutual divisibility (r0 % r1 == 0, r1 % r2 == 0) in SL-MR3 eval radices.
+_PREFERRED_EVAL_CAPS = (1024, 2048, 3072, 4096, 6144, 8192, 12288, 16384)
+_GEMM_TILE_SIZE = 128
+_L2_USABLE_FRACTION = 0.90
+_L2_PARAM_CONFLICT_FRACTION = 0.25
+_L2_SNAP_MARGIN = 1.05
+_SM_FLOOR_WAVES = 1.5
 
 
 def _strip_fixed_target(puzzle_dict: dict[str, Any]) -> dict[str, Any]:
@@ -89,18 +97,20 @@ class NeuralDistanceBase:
 
     @property
     def preferred_eval_batch_size(self) -> int | None:
-        """L2-resident inference batch ceiling derived analytically from the blueprint."""
-        if jax.default_backend() == "tpu":
+        """Hardware-aware inference batch ceiling derived analytically from the blueprint."""
+        active_device = get_active_device()
+        if active_device is not None:
+            if active_device.platform == "tpu":
+                return _TPU_PREFERRED_EVAL_BATCH_SIZE
+        elif jax.default_backend() == "tpu":
             return _TPU_PREFERRED_EVAL_BATCH_SIZE
 
         backbone = self.blueprint.backbone
         if isinstance(backbone, ResMLPSpec):
             # Peak live bf16 activation footprint per sample across the initial projection
             # and residual block skip/norm buffers (~2.6x initial_dim vs ~10x hidden_dim).
-            bytes_per_sample = max(
-                2.6 * backbone.initial_dim,
-                10.0 * backbone.hidden_dim * backbone.hidden_node_multiplier,
-            )
+            hidden_dim = backbone.hidden_dim * backbone.hidden_node_multiplier
+            bytes_per_sample = max(2.6 * backbone.initial_dim, 10.0 * hidden_dim)
         elif isinstance(backbone, ConvResSpec):
             enc_spec = jax.eval_shape(
                 self.pre_process,
@@ -111,6 +121,7 @@ class NeuralDistanceBase:
             # cuDNN kConvolution thunks break XLA command-buffer capture, so each extra
             # loop trip pays a host sync; allow ~2x larger chunk ceiling before splitting.
             bytes_per_sample = max(3.0 * spatial_elems, 10.0 * backbone.dense_dim)
+            hidden_dim = max(backbone.dense_dim, backbone.channels)
         else:
             raise TypeError(f"Unsupported backbone spec for batch sizing: {type(backbone)!r}")
 
@@ -130,12 +141,42 @@ class NeuralDistanceBase:
                 for leaf in jax.tree_util.tree_leaves(self.params)
                 if isinstance(leaf, (jax.Array, np.ndarray))
             )
-        # Layers stream sequentially so only a fraction (~25%) of weights compete with
-        # live activation buffers in L2 at any instant.
-        available_bytes = max(16 * 1024 * 1024, _GPU_L2_TARGET_BYTES - int(0.25 * param_bytes))
-        raw_cap = available_bytes / bytes_per_sample
-        eligible = [cap for cap in _PREFERRED_EVAL_CAPS if cap <= raw_cap]
-        return eligible[-1] if eligible else _PREFERRED_EVAL_CAPS[0]
+
+        gpu_specs = query_active_gpu_hardware_specs()
+        if gpu_specs is None:
+            # Layers stream sequentially so only a fraction (~25%) of weights compete with
+            # live activation buffers in L2 at any instant.
+            available_bytes = max(
+                16 * 1024 * 1024,
+                _GPU_L2_TARGET_BYTES - int(_L2_PARAM_CONFLICT_FRACTION * param_bytes),
+            )
+            raw_cap = available_bytes / bytes_per_sample
+            eligible = [cap for cap in _PREFERRED_EVAL_CAPS if cap <= raw_cap]
+            return eligible[-1] if eligible else _PREFERRED_EVAL_CAPS[0]
+
+        n_tiles_n = max(1, math.ceil(hidden_dim / _GEMM_TILE_SIZE))
+        m_one_wave = math.ceil(gpu_specs.sm_count / n_tiles_n) * _GEMM_TILE_SIZE
+        m_floor = math.ceil(_SM_FLOOR_WAVES * gpu_specs.sm_count / n_tiles_n) * _GEMM_TILE_SIZE
+        m_l2 = (
+            max(
+                0.0,
+                _L2_USABLE_FRACTION * gpu_specs.l2_cache_bytes
+                - _L2_PARAM_CONFLICT_FRACTION * param_bytes,
+            )
+            / bytes_per_sample
+        )
+        if m_l2 < m_one_wave:
+            # DRAM streaming regime: even a single SM wave exceeds L2 capacity, so
+            # amortize weight reads and launches with the largest eval cap.
+            return _PREFERRED_EVAL_CAPS[-1]
+
+        c_floor = next(
+            (cap for cap in _PREFERRED_EVAL_CAPS if cap >= m_floor),
+            _PREFERRED_EVAL_CAPS[-1],
+        )
+        l2_eligible = [cap for cap in _PREFERRED_EVAL_CAPS if cap <= _L2_SNAP_MARGIN * m_l2]
+        c_l2 = l2_eligible[-1] if l2_eligible else _PREFERRED_EVAL_CAPS[0]
+        return max(c_floor, c_l2)
 
     @staticmethod
     def _validate_goal_compatibility(puzzle: Puzzle, blueprint: Blueprint) -> None:

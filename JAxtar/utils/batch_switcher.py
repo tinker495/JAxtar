@@ -56,8 +56,17 @@ def _output_spec(
     return (out_batch_size, *sample_spec.shape[1:]), sample_spec.dtype
 
 
-def _largest_pow2_leq(value: int) -> int:
-    return 1 << (value.bit_length() - 1)
+def _largest_halfstep_leq(value: int, alignment: int = DEFAULT_BUCKET_ALIGNMENT) -> int:
+    """Return the largest ``2^k`` or ``3 * 2^k`` value ``<= value`` honoring alignment."""
+    pow2 = 1 << (value.bit_length() - 1)
+    half_step = pow2 + (pow2 >> 1)
+    if (
+        pow2 >= 2
+        and half_step <= value
+        and (alignment <= 1 or value < alignment or half_step % alignment == 0)
+    ):
+        return half_step
+    return pow2
 
 
 def build_eval_radices(
@@ -72,7 +81,7 @@ def build_eval_radices(
 
     Decouples neural inference batch sizing from search ``batch_size`` by capping the
     largest radix at ``preferred_batch_size`` (L2-resident ceiling) and at the largest
-    power-of-two tile reachable under ``effective_max_size`` (e.g. ``(A - 1) * B`` on
+    half-step tile reachable under ``effective_max_size`` (e.g. ``(A - 1) * B`` on
     reversible puzzles), covering ``0..max_eval_size`` with O(1) compiled model shapes.
     """
     max_eval_size = int(max_eval_size)
@@ -88,7 +97,7 @@ def build_eval_radices(
     if effective_max_size is not None:
         eff_cap = max(1, int(effective_max_size))
         if eff_cap < r0:
-            r0 = max(min(eff_cap, alignment), _largest_pow2_leq(eff_cap))
+            r0 = max(min(eff_cap, alignment), _largest_halfstep_leq(eff_cap, alignment))
     floor_b = min(r0, max(1, int(min_batch_size)))
 
     if r0 <= floor_b:
