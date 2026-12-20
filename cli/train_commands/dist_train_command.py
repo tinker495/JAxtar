@@ -10,6 +10,7 @@ from puxle import Puzzle
 from puxle.benchmark import Benchmark
 
 from cli.evaluation_runner import build_stage0_eval_set
+from cli.options import validate_output_checkpoint_path
 from config.pydantic_models import DistTrainOptions, PuzzleOptions
 from helpers.config_printer import print_config
 from helpers.eval_accuracy import ModelAccuracyEvaluator
@@ -18,10 +19,12 @@ from helpers.jax_compile import compile_with_example
 from helpers.logger import create_logger
 from helpers.metrics import AccuracyReport
 from helpers.rich_progress import trange
+from helpers.util import runtime_provenance
 from heuristic.neuralheuristic.neuralheuristic_base import NeuralHeuristic
 from heuristic.neuralheuristic.target_dataset_builder import (
     get_heuristic_dataset_builder,
 )
+from neural_util.param_manager import CheckpointTrainingMetadata
 from qfunction.neuralq.neuralq_base import NeuralQFunction
 from qfunction.neuralq.target_dataset_builder import get_qfunction_dataset_builder
 from train_util.distance_train_builder import distance_train_builder
@@ -93,6 +96,39 @@ def _should_sync_warmup_transition(
         label == "warmup_td"
         and diffusion_warmup_steps > 0
         and iteration == diffusion_warmup_steps - 1
+    )
+
+
+def _build_checkpoint_training_metadata(
+    *,
+    training_stage: str,
+    completed_steps: int,
+    state: Any,
+    train_options: DistTrainOptions,
+    k_max: int,
+    resolved_seed: int,
+    lr_at_end: float | None = None,
+) -> CheckpointTrainingMetadata:
+    resolved_lr = (
+        float(jax.device_get(get_learning_rate(state.opt_state)))
+        if lr_at_end is None
+        else float(lr_at_end)
+    )
+    return CheckpointTrainingMetadata(
+        training_stage=training_stage,
+        completed_steps=int(completed_steps),
+        completed_grad_updates=int(jax.device_get(state.step)),
+        lr_at_end=resolved_lr,
+        dataset_batch_size=train_options.dataset_batch_size,
+        train_minibatch_size=train_options.train_minibatch_size,
+        replay_ratio=train_options.replay_ratio,
+        k_max=k_max,
+        using_hindsight_target=train_options.using_hindsight_target,
+        sampling_non_backtracking_steps=train_options.sampling_non_backtracking_steps,
+        diffusion_cap_slack=train_options.diffusion_cap_slack,
+        temperature=train_options.temperature,
+        git_commit=str(runtime_provenance()["git"]["jaxtar"]["revision"]),
+        resolved_seed=resolved_seed,
     )
 
 
@@ -190,6 +226,9 @@ def _run_distance_training(
     **kwargs,
 ):
     del kwargs
+    output_checkpoint_path = validate_output_checkpoint_path(
+        train_options.output_checkpoint, overwrite=train_options.overwrite_checkpoint
+    )
     eval_options = train_options.eval_options
     eval_puzzle, eval_puzzle_name, eval_puzzle_opts, eval_kwargs = resolve_eval_context(
         puzzle, puzzle_name, puzzle_opts, puzzle_bundle
@@ -235,6 +274,9 @@ def _run_distance_training(
             using_hindsight_target=train_options.using_hindsight_target,
         )
 
+    key, resolved_seed = init_train_key(train_options)
+    key, _ = jax.random.split(key)
+
     derived_parameters: dict[str, Any] = {
         "training_loop_iterations": steps,
         "total_gradient_updates": total_gradient_updates,
@@ -244,7 +286,11 @@ def _run_distance_training(
         "force_update_interval_outer_iterations": force_update_interval,
         "soft_update_tau": soft_update_tau,
         "n_devices": n_devices,
+        "resolved_seed": resolved_seed,
+        "experiment_stage": train_options.experiment_stage,
     }
+    if output_checkpoint_path is not None:
+        derived_parameters["output_checkpoint"] = str(output_checkpoint_path)
     if eval_set is not None:
         derived_parameters["eval_set"] = eval_set.summary_metadata()
 
@@ -266,8 +312,6 @@ def _run_distance_training(
         run_name=train_options.run_name,
     )
     reporter = EvalReporter(logger)
-    key = init_train_key(train_options)
-    key, _ = jax.random.split(key)
 
     if n_devices > 1:
         print(f"Training with {n_devices} devices")
@@ -352,6 +396,7 @@ def _run_distance_training(
         accuracy_evaluator=accuracy_evaluator,
         pbar=pbar,
     )
+    persist_stage_metadata = train_options.experiment_stage == "diffusion_warmup"
     last_update_iteration = 0
     latest_eval_mae: float | None = None
 
@@ -414,6 +459,26 @@ def _run_distance_training(
             state = hard_update_target(state, donate=n_devices == 1)
             last_update_iteration = i
             target_updated = True
+            if train_options.save_warmup_checkpoint:
+                search_model.params = jax.tree.map(jnp.copy, state.get_full_eval_params())
+                warmup_boundary_path = os.path.join(
+                    logger.log_dir, f"{save_prefix}_warmup_boundary.pkl"
+                )
+                warmup_metadata = _build_checkpoint_training_metadata(
+                    training_stage="diffusion_warmup",
+                    completed_steps=i + 1,
+                    state=state,
+                    train_options=train_options,
+                    k_max=k_max,
+                    resolved_seed=resolved_seed,
+                    lr_at_end=float(lr),
+                )
+                search_model.save_model(
+                    path=warmup_boundary_path,
+                    training_metadata=warmup_metadata,
+                )
+                print(f"Saved pure diffusion warmup boundary checkpoint to: {warmup_boundary_path}")
+                logger.log_artifact(warmup_boundary_path, f"{save_prefix}_warmup_boundary", "model")
         elif train_options.use_soft_update:
             state = soft_update_target(state, soft_update_tau, donate=n_devices == 1)
             target_updated = True
@@ -461,7 +526,20 @@ def _run_distance_training(
         if will_run_mid_eval:
             search_model.params = jax.tree.map(jnp.copy, state.get_full_eval_params())
             backup_path = os.path.join(logger.log_dir, f"{save_prefix}_{i}.pkl")
-            search_model.save_model(path=backup_path)
+            mid_metadata = (
+                _build_checkpoint_training_metadata(
+                    training_stage="diffusion_warmup",
+                    completed_steps=i + 1,
+                    state=state,
+                    train_options=train_options,
+                    k_max=k_max,
+                    resolved_seed=resolved_seed,
+                    lr_at_end=float(lr),
+                )
+                if persist_stage_metadata
+                else None
+            )
+            search_model.save_model(path=backup_path, training_metadata=mid_metadata)
             if will_run_mid_search:
                 run_training_eval(
                     ctx=eval_ctx,
@@ -471,6 +549,18 @@ def _run_distance_training(
                     precomputed_accuracy=step_accuracy,
                 )
 
+    final_metadata = (
+        _build_checkpoint_training_metadata(
+            training_stage="diffusion_warmup",
+            completed_steps=steps,
+            state=state,
+            train_options=train_options,
+            k_max=k_max,
+            resolved_seed=resolved_seed,
+        )
+        if persist_stage_metadata
+        else None
+    )
     finalize_training(
         ctx=eval_ctx,
         state=state,
@@ -478,6 +568,8 @@ def _run_distance_training(
         steps=steps,
         eval_options=eval_options,
         logger=logger,
+        training_metadata=final_metadata,
+        output_checkpoint=output_checkpoint_path,
     )
 
 

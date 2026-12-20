@@ -21,6 +21,7 @@ from helpers.config_printer import print_config
 from helpers.eval_accuracy import ModelAccuracyEvaluator
 from helpers.eval_reporter import EvalReporter
 from helpers.metrics import AccuracyReport
+from neural_util.param_manager import CheckpointTrainingMetadata
 from train_util.optimizer import setup_optimizer
 from train_util.train_state import TrainStateExtended
 
@@ -88,10 +89,11 @@ def resolve_eval_search_entry(
     return resolution
 
 
-def init_train_key(train_options: DistTrainOptions) -> jax.Array:
-    return jax.random.PRNGKey(
-        np.random.randint(0, 1000000) if train_options.key == 0 else train_options.key
+def init_train_key(train_options: DistTrainOptions) -> tuple[jax.Array, int]:
+    resolved_seed = (
+        int(np.random.randint(0, 1000000)) if train_options.key == 0 else int(train_options.key)
     )
+    return jax.random.PRNGKey(resolved_seed), resolved_seed
 
 
 def setup_train_state(
@@ -228,12 +230,19 @@ def finalize_training(
     steps: int,
     eval_options: EvalOptions,
     logger: Any,
+    training_metadata: CheckpointTrainingMetadata | None = None,
+    output_checkpoint: Path | None = None,
 ) -> None:
     """Save final checkpoint, run closing eval in ``evaluation/final/``, and close logger."""
     ctx.search_model.params = state.get_full_eval_params()
     backup_path = os.path.join(logger.log_dir, f"{save_prefix}_final.pkl")
-    ctx.search_model.save_model(path=backup_path)
+    ctx.search_model.save_model(path=backup_path, training_metadata=training_metadata)
     print(f"Saved final checkpoint to: {backup_path}")
+    if output_checkpoint is not None and output_checkpoint.resolve() != Path(backup_path).resolve():
+        ctx.search_model.save_model(
+            path=str(output_checkpoint), training_metadata=training_metadata
+        )
+        print(f"Saved final checkpoint to output path: {output_checkpoint}")
     logger.log_artifact(backup_path, f"{save_prefix}_final", "model")
 
     ran_final_search_eval = ctx.train_options.eval_count > 0 and eval_options.num_eval != 0

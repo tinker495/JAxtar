@@ -403,6 +403,38 @@ class DistTrainOptions(BaseModel):
             "'beam', 'qstar', 'qbeam'). If not provided, a sensible default is chosen per command."
         ),
     )
+    experiment_stage: Literal["integrated", "diffusion_warmup"] = Field(
+        "integrated",
+        description="Training stage tag used for lineage tracking and preset stage behavior.",
+    )
+    output_checkpoint: Optional[str] = Field(
+        None,
+        description=(
+            "Optional deterministic output path (.pkl) to atomically save the final checkpoint "
+            "(fails before training if the path already exists unless overwrite_checkpoint=True)."
+        ),
+    )
+    overwrite_checkpoint: bool = Field(
+        False,
+        description="Allow overwriting an existing file at output_checkpoint.",
+    )
+    save_warmup_checkpoint: bool = Field(
+        False,
+        description=(
+            "When label='warmup_td', atomically save a pure diffusion checkpoint right after "
+            "the final warmup target sync before TD step 0."
+        ),
+    )
+
+    @field_validator("output_checkpoint")
+    @classmethod
+    def _validate_output_checkpoint(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("output_checkpoint must be a non-empty path.")
+        return stripped
 
     @field_validator("logger_project", "run_name")
     @classmethod
@@ -428,6 +460,10 @@ class DistTrainOptions(BaseModel):
     def _validate_schedule_options(self) -> "DistTrainOptions":
         if self.lr_schedule == "constant" and self.min_lr_ratio is not None:
             raise ValueError("min_lr_ratio is only supported with lr_schedule='exponential'.")
+        if self.save_warmup_checkpoint and self.label != "warmup_td":
+            raise ValueError("save_warmup_checkpoint is only supported with label='warmup_td'.")
+        if self.experiment_stage == "diffusion_warmup" and self.label != "diffusion":
+            raise ValueError("experiment_stage='diffusion_warmup' requires label='diffusion'.")
         return self
 
 

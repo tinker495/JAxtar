@@ -533,6 +533,31 @@ class TrainArgs:
             help="Optional display name for the training run (W&B/Aim run name and local runs/ folder label).",
         ),
     ] = None
+    output_checkpoint: Annotated[
+        str | None,
+        tyro.conf.DisallowNone,
+        tyro.conf.arg(
+            help=(
+                "Deterministic output path (.pkl) to atomically save the final checkpoint "
+                "(fails before training if the file already exists unless --overwrite-checkpoint is set)."
+            )
+        ),
+    ] = None
+    overwrite_checkpoint: Annotated[
+        bool | None,
+        tyro.conf.DisallowNone,
+        tyro.conf.arg(help="Allow overwriting an existing file at --output-checkpoint."),
+    ] = None
+    save_warmup_checkpoint: Annotated[
+        bool | None,
+        tyro.conf.DisallowNone,
+        tyro.conf.arg(
+            help=(
+                "For --label warmup_td, save a pure diffusion checkpoint right after the final "
+                "warmup target sync before TD step 0."
+            )
+        ),
+    ] = None
     preset: Annotated[
         str,
         tyro.conf.arg(aliases=["-pre"], help="Training configuration preset."),
@@ -1037,6 +1062,24 @@ def resolve_visualize(kwargs: dict) -> dict:
     return kwargs
 
 
+def validate_output_checkpoint_path(
+    output_checkpoint: str | None, *, overwrite: bool
+) -> Path | None:
+    """Validate deterministic output checkpoint path and enforce no-clobber before training."""
+    if output_checkpoint is None:
+        return None
+    target = Path(output_checkpoint).expanduser()
+    if target.exists():
+        if target.is_dir():
+            raise IsADirectoryError(f"Output checkpoint path is a directory: '{target}'")
+        if not overwrite:
+            raise FileExistsError(
+                f"Output checkpoint already exists: '{target}'. "
+                "Pass --overwrite-checkpoint to replace it."
+            )
+    return target
+
+
 def resolve_train(kwargs: dict, *, preset_category: str) -> dict:
     preset_map = _train_presets()[preset_category]
     puzzle_bundle = kwargs["puzzle_bundle"]
@@ -1060,6 +1103,9 @@ def resolve_train(kwargs: dict, *, preset_category: str) -> dict:
     if "optimizer_args" in overrides and isinstance(overrides["optimizer_args"], str):
         overrides["optimizer_args"] = _json_object(overrides["optimizer_args"], "--optimizer-args")
     train_opts = DistTrainOptions.model_validate(preset.model_dump() | overrides)
+    validate_output_checkpoint_path(
+        train_opts.output_checkpoint, overwrite=train_opts.overwrite_checkpoint
+    )
     if train_opts.debug:
         print("Disabling JIT")
         jax.config.update("jax_disable_jit", True)
