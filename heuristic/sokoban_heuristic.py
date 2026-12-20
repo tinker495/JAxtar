@@ -24,8 +24,7 @@ class SokobanHeuristic(Heuristic):
         current_board = current.board_unpacked
         matching_boxes = jnp.sum(
             jnp.logical_and(
-                current_board == Sokoban.Object.BOX.value,
-                target_board == Sokoban.Object.BOX.value,
+                current_board == Sokoban.Object.BOX.value, target_board == Sokoban.Object.BOX.value
             )
         )
 

@@ -114,6 +114,26 @@ class NeuralDistanceBase:
             # and residual block skip/norm buffers (~2.6x initial_dim vs ~10x hidden_dim).
             hidden_dim = backbone.hidden_dim * backbone.hidden_node_multiplier
             bytes_per_sample = max(2.6 * backbone.initial_dim, 10.0 * hidden_dim)
+        elif isinstance(backbone, TokenGMLPSpec):
+            if not isinstance(self.model, TokenGMLPSwiGLUModel):
+                raise TypeError(
+                    f"Expected TokenGMLPSwiGLUModel for TokenGMLPSpec, got {type(self.model)!r}"
+                )
+            enc_spec = jax.eval_shape(
+                self.pre_process,
+                self.puzzle.SolveConfig.default(),
+                self.puzzle.State.default(),
+            )
+            num_tokens = int(enc_spec.shape[0])
+            # Peak live bf16 activation footprint per sample across embedding
+            # one-hot contraction, optional token mixer (skip + u/v/gate/out),
+            # and SwiGLU residual blocks (skip + norm + gate_up + silu*up).
+            bytes_per_sample = max(
+                2.0 * num_tokens * (self.model.vocab_size + backbone.d_e),
+                10.0 * num_tokens * backbone.d_e if backbone.mixer_layers > 0 else 0.0,
+                4.0 * backbone.dim + 6.0 * backbone.ff_dim,
+            )
+            hidden_dim = backbone.dim
         elif isinstance(backbone, ConvResSpec):
             enc_spec = jax.eval_shape(
                 self.pre_process,

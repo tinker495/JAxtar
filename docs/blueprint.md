@@ -15,11 +15,11 @@ Blueprints are validated by Pydantic in `neural_util/blueprint.py`. Unknown fiel
 Built-in presets live in `neural_util/blueprints/<family>/<name>.yaml`:
 
 ```yaml
-# neural_util/blueprints/rubikscube/token-gmlp.yaml
+# neural_util/blueprints/rubikscube/resmlp.yaml
 encoder:
-  kind: rubikscube_tokens
+  kind: rubikscube_onehot
 backbone:
-  kind: token_gmlp
+  kind: resmlp
 head:
   kind: scalar
 ```
