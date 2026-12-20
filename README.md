@@ -68,9 +68,16 @@ cd JAxtar
 uv sync
 ```
 
-Linux installations include `jax[cuda]`, evaluation tools, and all training/logging backends
-(`aim`, `tensorboardX`, `wandb`) by default; add `--extra tpu` when running on TPU. PuXle and
-Xtructure Git dependencies track `@main`, and `uv.lock` records the resolved commits.
+Local `uv sync` installs the `dev` group and Linux `jax[cuda]` by default via
+`[tool.uv].default-groups = ["dev", "cuda"]`, alongside evaluation tools and all training/logging
+backends (`aim`, `tensorboardX`, `wandb`). Accelerator plugins are separated from base package
+dependencies so CPU-only and TPU environments never pull `jax-cuda*` or `nvidia-*` wheels:
+
+- **CPU-only dev/CI:** `uv sync --no-default-groups --group dev` (pass `--no-sync` to `uv run` so
+  default groups are not re-synced).
+- **TPU:** `uv sync --no-group cuda --extra tpu` (never combine `cuda` and `tpu`).
+
+PuXle and Xtructure Git dependencies track `@main`, and `uv.lock` records the resolved commits.
 
 From the synced checkout:
 
