@@ -8,9 +8,7 @@ on:
     - cron: '15 19 * * *'
   workflow_dispatch:
 
-permissions:
-  contents: write
-  pull-requests: write
+permissions: {}
 
 concurrency:
   group: sync-upstream-lock
@@ -20,45 +18,281 @@ jobs:
   sync-lock:
     name: Refresh uv.lock from upstream main
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - name: Check GitHub App credentials
+        id: check-app-creds
+        env:
+          APP_ID: ${{ secrets.SYNC_APP_ID }}
+          APP_PRIVATE_KEY: ${{ secrets.SYNC_APP_PRIVATE_KEY }}
+        run: |
+          if [ -n "$APP_ID" ] && [ -n "$APP_PRIVATE_KEY" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "SYNC_APP_ID or SYNC_APP_PRIVATE_KEY is not configured; skipping lock sync."
+          fi
+
+      - name: Create GitHub App token
+        id: app-token
+        if: steps.check-app-creds.outputs.configured == 'true'
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ secrets.SYNC_APP_ID }}
+          private-key: ${{ secrets.SYNC_APP_PRIVATE_KEY }}
+
+      - name: Checkout main
+        if: steps.check-app-creds.outputs.configured == 'true'
+        uses: actions/checkout@v7
         with:
           ref: main
-          token: ${{ secrets.CROSS_REPO_DISPATCH_TOKEN || secrets.GITHUB_TOKEN }}
+          token: ${{ steps.app-token.outputs.token }}
 
-      - uses: astral-sh/setup-uv@v6
+      - name: Set up uv
+        if: steps.check-app-creds.outputs.configured == 'true'
+        uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: '3.12'
 
       - name: Upgrade puxle and xtructure pins in uv.lock
+        if: steps.check-app-creds.outputs.configured == 'true'
         run: uv lock --upgrade-package puxle --upgrade-package xtructure
 
       - name: Open or update lock-sync PR
+        id: sync-pr
+        if: steps.check-app-creds.outputs.configured == 'true'
         env:
-          GH_TOKEN: ${{ secrets.CROSS_REPO_DISPATCH_TOKEN || secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
         run: |
           if git diff --quiet uv.lock; then
             echo "uv.lock is already up to date with upstream main."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
           BRANCH="chore/sync-upstream-lock"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          BOT_LOGIN="${APP_SLUG}[bot]"
+          BOT_ID=$(gh api "/users/${APP_SLUG}%5Bbot%5D" --jq .id)
+          git config user.name "$BOT_LOGIN"
+          git config user.email "${BOT_ID}+${BOT_LOGIN}@users.noreply.github.com"
           git checkout -B "$BRANCH"
           git add uv.lock
           git commit -m "chore(deps): sync uv.lock with upstream main"
+          HEAD_SHA=$(git rev-parse HEAD)
           git push --force origin "$BRANCH"
 
-          PR_NUM=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
+          PR_NUM=$(gh api "repos/${GITHUB_REPOSITORY}/pulls" \
+            --method GET \
+            -f state=open \
+            -f base=main \
+            -f head="${GITHUB_REPOSITORY_OWNER}:${BRANCH}" \
+            --jq '.[0].number // empty')
           if [ -z "$PR_NUM" ]; then
             PR_URL=$(gh pr create \
+              --repo "$GITHUB_REPOSITORY" \
               --base main \
               --head "$BRANCH" \
               --title "chore(deps): sync uv.lock with upstream main" \
               --body "Automated \`uv.lock\` refresh tracking latest \`puxle@main\` and \`xtructure@main\`.")
             PR_NUM="${PR_URL##*/}"
           fi
-          echo "Lock-sync PR #${PR_NUM} ready."
-          gh pr merge "$PR_NUM" --auto --squash || echo "Auto-merge skipped (enable Allow auto-merge in repository settings for hands-free merge)."
+          echo "Lock-sync PR #${PR_NUM} ready at ${HEAD_SHA}."
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          echo "pr-number=${PR_NUM}" >> "$GITHUB_OUTPUT"
+          echo "head-sha=${HEAD_SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Wait for required checks and squash-merge
+        if: steps.check-app-creds.outputs.configured == 'true' && steps.sync-pr.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          PR_NUM: ${{ steps.sync-pr.outputs.pr-number }}
+          HEAD_SHA: ${{ steps.sync-pr.outputs.head-sha }}
+        shell: python
+        run: |
+          import json
+          import os
+          import subprocess
+          import time
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          pr_num = os.environ["PR_NUM"]
+          head_sha = os.environ["HEAD_SHA"]
+
+          REQUIRED_CHECKS = (
+              "Lint and format",
+              "CPU tests",
+              "ty new diagnostics",
+          )
+          GITHUB_ACTIONS_APP_ID = 15368
+          POLL_INTERVAL_SECONDS = 15
+          APPEAR_TIMEOUT_SECONDS = 180
+          TOTAL_TIMEOUT_SECONDS = 35 * 60
+          MAX_CONSECUTIVE_API_ERRORS = 3
+
+          def gh_json(path, **fields):
+              args = ["gh", "api", f"repos/{repo}/{path}", "--method", "GET"]
+              for key, value in fields.items():
+                  args.extend(["-f", f"{key}={value}"])
+              return json.loads(subprocess.check_output(args, text=True))
+
+          def gh_pages(path, **fields):
+              args = [
+                  "gh",
+                  "api",
+                  f"repos/{repo}/{path}",
+                  "--method",
+                  "GET",
+                  "--paginate",
+                  "--slurp",
+              ]
+              for key, value in fields.items():
+                  args.extend(["-f", f"{key}={value}"])
+              return json.loads(subprocess.check_output(args, text=True))
+
+          start = time.monotonic()
+          seen_head_sha = False
+          consecutive_api_errors = 0
+
+          while True:
+              elapsed = int(time.monotonic() - start)
+              try:
+                  pr = gh_json(f"pulls/{pr_num}")
+                  pages = gh_pages(
+                      f"commits/{head_sha}/check-runs",
+                      filter="latest",
+                      per_page="100",
+                  )
+                  consecutive_api_errors = 0
+              except subprocess.CalledProcessError as exc:
+                  consecutive_api_errors += 1
+                  print(
+                      f"[{elapsed}s] Transient GitHub API error "
+                      f"({consecutive_api_errors}/{MAX_CONSECUTIVE_API_ERRORS}): {exc}",
+                      flush=True,
+                  )
+                  if consecutive_api_errors >= MAX_CONSECUTIVE_API_ERRORS:
+                      raise
+                  time.sleep(POLL_INTERVAL_SECONDS)
+                  continue
+
+              if pr["state"] != "open":
+                  if pr["merged"]:
+                      print(f"PR #{pr_num} was already merged.", flush=True)
+                      raise SystemExit(0)
+                  print(f"::error::PR #{pr_num} closed without merging; aborting.")
+                  raise SystemExit(1)
+
+              current_sha = pr["head"]["sha"]
+              if current_sha != head_sha:
+                  if seen_head_sha:
+                      print(
+                          f"::error::PR #{pr_num} head SHA changed "
+                          f"({current_sha} != {head_sha}); aborting merge."
+                      )
+                      raise SystemExit(1)
+                  if elapsed >= APPEAR_TIMEOUT_SECONDS:
+                      print(
+                          f"::error::Timed out waiting for PR #{pr_num} to reflect pushed head "
+                          f"{head_sha} (still {current_sha})."
+                      )
+                      raise SystemExit(1)
+                  print(
+                      f"[{elapsed}s] Waiting for PR #{pr_num} head to update to "
+                      f"{head_sha[:12]} (currently {current_sha[:12]})...",
+                      flush=True,
+                  )
+                  time.sleep(POLL_INTERVAL_SECONDS)
+                  continue
+              seen_head_sha = True
+
+              if pr["draft"]:
+                  print(f"::error::PR #{pr_num} is a draft; aborting merge.")
+                  raise SystemExit(1)
+              if pr["mergeable"] is False and pr["mergeable_state"] == "dirty":
+                  print(f"::error::PR #{pr_num} has merge conflicts; aborting merge.")
+                  raise SystemExit(1)
+
+              latest = {}
+              for page in pages:
+                  for run in page["check_runs"]:
+                      app = run["app"]
+                      if app is None or app["id"] != GITHUB_ACTIONS_APP_ID:
+                          continue
+                      name = run["name"]
+                      if name not in REQUIRED_CHECKS:
+                          continue
+                      if name not in latest or run["id"] > latest[name]["id"]:
+                          latest[name] = run
+
+              missing = []
+              pending = []
+              passed = []
+              failed = []
+              for name in REQUIRED_CHECKS:
+                  if name not in latest:
+                      missing.append(name)
+                      continue
+                  run = latest[name]
+                  if run["status"] != "completed":
+                      pending.append(f"{name}={run['status']}")
+                  elif run["conclusion"] == "success":
+                      passed.append(name)
+                  else:
+                      failed.append(f"{name}={run['conclusion']}")
+
+              print(
+                  f"[{elapsed}s] PR #{pr_num} ({head_sha[:12]}): "
+                  f"passed={len(passed)}/{len(REQUIRED_CHECKS)} "
+                  f"pending={pending} missing={missing} failed={failed}",
+                  flush=True,
+              )
+
+              if failed:
+                  print(
+                      f"::error::Required checks did not succeed for PR #{pr_num} ({head_sha}): "
+                      f"{', '.join(failed)}. Skipping merge."
+                  )
+                  raise SystemExit(1)
+
+              if len(passed) == len(REQUIRED_CHECKS):
+                  break
+
+              if missing and elapsed >= APPEAR_TIMEOUT_SECONDS:
+                  print(
+                      f"::error::Timed out waiting for required checks to register on {head_sha}: "
+                      f"{', '.join(missing)}. Skipping merge."
+                  )
+                  raise SystemExit(1)
+
+              if elapsed >= TOTAL_TIMEOUT_SECONDS:
+                  print(
+                      f"::error::Timed out waiting for required checks on {head_sha}: "
+                      f"missing={missing}, pending={pending}. Skipping merge."
+                  )
+                  raise SystemExit(1)
+
+              time.sleep(POLL_INTERVAL_SECONDS)
+
+          print(
+              f"All required checks succeeded on {head_sha}; squash-merging PR #{pr_num}.",
+              flush=True,
+          )
+          # Pass --admin only to skip gh CLI's client-side BLOCKED pre-flight check when
+          # required_approving_review_count > 0; GitHub enforces the App's ruleset bypass
+          # server-side only after all required checks above have succeeded.
+          subprocess.check_call(
+              [
+                  "gh",
+                  "pr",
+                  "merge",
+                  pr_num,
+                  "--repo",
+                  repo,
+                  "--admin",
+                  "--squash",
+                  "--delete-branch",
+                  "--match-head-commit",
+                  head_sha,
+              ]
+          )
