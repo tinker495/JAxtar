@@ -10,7 +10,11 @@ from puxle import Puzzle
 from puxle.benchmark import Benchmark
 
 from cli.evaluation_runner import build_stage0_eval_set
-from cli.options import validate_output_checkpoint_path
+from cli.options import (
+    StageContinuationPlan,
+    resolve_stage_continuation,
+    validate_output_checkpoint_path,
+)
 from config.pydantic_models import DistTrainOptions, PuzzleOptions
 from helpers.config_printer import print_config
 from helpers.eval_accuracy import ModelAccuracyEvaluator
@@ -108,6 +112,7 @@ def _build_checkpoint_training_metadata(
     k_max: int,
     resolved_seed: int,
     lr_at_end: float | None = None,
+    grad_update_offset: int = 0,
 ) -> CheckpointTrainingMetadata:
     resolved_lr = (
         float(jax.device_get(get_learning_rate(state.opt_state)))
@@ -117,7 +122,7 @@ def _build_checkpoint_training_metadata(
     return CheckpointTrainingMetadata(
         training_stage=training_stage,
         completed_steps=int(completed_steps),
-        completed_grad_updates=int(jax.device_get(state.step)),
+        completed_grad_updates=int(grad_update_offset) + int(jax.device_get(state.step)),
         lr_at_end=resolved_lr,
         dataset_batch_size=train_options.dataset_batch_size,
         train_minibatch_size=train_options.train_minibatch_size,
@@ -223,12 +228,28 @@ def _run_distance_training(
     save_prefix: str,
     include_loss_in_progress: bool = False,
     dataset_extra_kwargs: dict[str, Any] | None = None,
+    continuation_plan: StageContinuationPlan | None = None,
     **kwargs,
 ):
     del kwargs
     output_checkpoint_path = validate_output_checkpoint_path(
         train_options.output_checkpoint, overwrite=train_options.overwrite_checkpoint
     )
+    runtime_meta = search_model.runtime_metadata
+    loaded_checkpoint_path = runtime_meta.get("checkpoint_path") or search_model.path
+    continuation = (
+        continuation_plan
+        if continuation_plan is not None
+        else resolve_stage_continuation(
+            train_options=train_options,
+            k_max=k_max,
+            checkpoint_path=loaded_checkpoint_path,
+            checkpoint_sha256=runtime_meta.get("checkpoint_sha256"),
+            checkpoint_metadata=search_model.training_metadata,
+        )
+    )
+    log_step_offset = continuation.log_step_offset
+    lr_step_offset = continuation.lr_step_offset
     eval_options = train_options.eval_options
     eval_puzzle, eval_puzzle_name, eval_puzzle_opts, eval_kwargs = resolve_eval_context(
         puzzle, puzzle_name, puzzle_opts, puzzle_bundle
@@ -247,12 +268,22 @@ def _run_distance_training(
     total_gradient_updates = steps * one_iter_size * train_options.replay_ratio
     soft_update_tau = 1.0 / update_interval if train_options.use_soft_update else 0.0
 
-    runtime_meta = search_model.runtime_metadata
-    if runtime_meta.get("checkpoint_path"):
-        print(
-            f"Warm-starting weights from checkpoint: {runtime_meta['checkpoint_path']} "
-            "(optimizer/LR fresh; source file read-only)"
-        )
+    for warning_msg in continuation.compatibility_warnings:
+        print(f"Warning: {warning_msg}")
+
+    if continuation.checkpoint_path:
+        if train_options.experiment_stage == "td_from_warmup":
+            print(
+                f"Warm-starting Stage-2 TD from Stage-1 checkpoint: {continuation.checkpoint_path} "
+                f"(sha256={continuation.checkpoint_sha256}, log_step_offset={log_step_offset}, "
+                f"lr_step_offset={lr_step_offset}; params/batch_stats synced to target_*, "
+                "optimizer opt_state freshly initialized)"
+            )
+        else:
+            print(
+                f"Warm-starting weights from checkpoint: {continuation.checkpoint_path} "
+                "(optimizer/LR fresh unless --lr-step-offset is set; source file read-only)"
+            )
     else:
         blueprint_label = runtime_meta.get("blueprint_source") or "blueprint"
         print(f"Fresh training from blueprint: {blueprint_label}")
@@ -274,7 +305,7 @@ def _run_distance_training(
             using_hindsight_target=train_options.using_hindsight_target,
         )
 
-    key, resolved_seed = init_train_key(train_options)
+    key, resolved_seed = init_train_key(train_options, log_step_offset=log_step_offset)
     key, _ = jax.random.split(key)
 
     derived_parameters: dict[str, Any] = {
@@ -288,7 +319,37 @@ def _run_distance_training(
         "n_devices": n_devices,
         "resolved_seed": resolved_seed,
         "experiment_stage": train_options.experiment_stage,
+        "log_step_offset": log_step_offset,
+        "lr_step_offset": lr_step_offset,
     }
+    record_stage1_lineage = continuation.checkpoint_path is not None and (
+        train_options.experiment_stage == "td_from_warmup"
+        or (
+            continuation.stage1_metadata is not None
+            and continuation.stage1_metadata.training_stage == "diffusion_warmup"
+        )
+        or log_step_offset > 0
+        or lr_step_offset > 0
+    )
+    if record_stage1_lineage:
+        derived_parameters["stage1_checkpoint_path"] = continuation.checkpoint_path
+        derived_parameters["stage1_checkpoint_sha256"] = continuation.checkpoint_sha256
+        if continuation.stage1_metadata is not None:
+            derived_parameters["stage1_training_stage"] = (
+                continuation.stage1_metadata.training_stage
+            )
+            derived_parameters["stage1_git_commit"] = continuation.stage1_metadata.git_commit
+            derived_parameters["stage1_completed_steps"] = (
+                continuation.stage1_metadata.completed_steps
+            )
+            derived_parameters["stage1_completed_grad_updates"] = (
+                continuation.stage1_metadata.completed_grad_updates
+            )
+            derived_parameters["stage1_resolved_seed"] = continuation.stage1_metadata.resolved_seed
+    if continuation.compatibility_warnings:
+        derived_parameters["stage1_compatibility_warnings"] = list(
+            continuation.compatibility_warnings
+        )
     if output_checkpoint_path is not None:
         derived_parameters["output_checkpoint"] = str(output_checkpoint_path)
     if eval_set is not None:
@@ -321,6 +382,7 @@ def _run_distance_training(
         train_options,
         steps=steps,
         one_iter_size=one_iter_size,
+        lr_step_offset=lr_step_offset,
     )
 
     train_fn = distance_train_builder(
@@ -396,11 +458,16 @@ def _run_distance_training(
         accuracy_evaluator=accuracy_evaluator,
         pbar=pbar,
     )
-    persist_stage_metadata = train_options.experiment_stage == "diffusion_warmup"
-    last_update_iteration = 0
+    persist_stage_metadata = train_options.experiment_stage in (
+        "diffusion_warmup",
+        "td_from_warmup",
+    )
+    # Align Stage-2 hard-target update cadence with the post-warmup sync at log_step_offset - 1.
+    last_update_iteration = log_step_offset - 1 if log_step_offset > 0 else 0
     latest_eval_mae: float | None = None
 
     for i in pbar:
+        global_step = log_step_offset + i
         key, subkey = jax.random.split(key)
         dataset = get_datasets(state, subkey, i)
         target = dataset["distance"]
@@ -442,22 +509,22 @@ def _run_distance_training(
             discription_logs["eval_mae"] = latest_eval_mae
         pbar.set_description(desc=progress_title, desc_dict=discription_logs)
 
-        if i % 100 == 0:
+        if global_step % 100 == 0:
             for v in log_info_leaves:
                 if v.log_histogram:
-                    logger.log_histogram(v.histogram_name, v.data, i)
+                    logger.log_histogram(v.histogram_name, v.data, global_step)
             for name, values in diagnostics["histograms"].items():
-                logger.log_histogram(name, values, i)
+                logger.log_histogram(name, values, global_step)
             target_np = np.asarray(target)
             finite_target = target_np[np.isfinite(target_np)]
             if finite_target.size > 0:
-                logger.log_histogram("Metrics/target/dist", finite_target, i)
+                logger.log_histogram("Metrics/target/dist", finite_target, global_step)
 
         target_updated = False
         if _should_sync_warmup_transition(train_options.label, i, diffusion_warmup_steps):
             # Sync target weights to the final diffusion weights before TD bootstrapping begins.
             state = hard_update_target(state, donate=n_devices == 1)
-            last_update_iteration = i
+            last_update_iteration = global_step
             target_updated = True
             if train_options.save_warmup_checkpoint:
                 search_model.params = jax.tree.map(jnp.copy, state.get_full_eval_params())
@@ -466,12 +533,13 @@ def _run_distance_training(
                 )
                 warmup_metadata = _build_checkpoint_training_metadata(
                     training_stage="diffusion_warmup",
-                    completed_steps=i + 1,
+                    completed_steps=global_step + 1,
                     state=state,
                     train_options=train_options,
                     k_max=k_max,
                     resolved_seed=resolved_seed,
                     lr_at_end=float(lr),
+                    grad_update_offset=lr_step_offset,
                 )
                 search_model.save_model(
                     path=warmup_boundary_path,
@@ -483,7 +551,7 @@ def _run_distance_training(
             state = soft_update_target(state, soft_update_tau, donate=n_devices == 1)
             target_updated = True
         elif _should_update_hard_target(
-            iteration=i,
+            iteration=global_step,
             last_update_iteration=last_update_iteration,
             update_interval=update_interval,
             force_update_interval=force_update_interval,
@@ -493,7 +561,7 @@ def _run_distance_training(
             state = hard_update_target(state, donate=n_devices == 1)
             if train_options.opt_state_reset:
                 state = state.replace(opt_state=init_optimizer_state(optimizer, state.params))
-            last_update_iteration = i
+            last_update_iteration = global_step
             target_updated = True
 
         # Emit all per-step training scalars in one batched call after the target-update block.
@@ -502,7 +570,7 @@ def _run_distance_training(
             if target_updated or i == 0
             else diagnostic_scalars[TARGET_GAP_BEFORE_TAG]
         )
-        logger.log_scalars(step_scalars, i)
+        logger.log_scalars(step_scalars, global_step)
 
         will_run_mid_eval = train_options.eval_count > 0 and i > 0 and i % eval_interval == 0
         will_run_mid_search = will_run_mid_eval and eval_options.num_eval != 0
@@ -521,20 +589,21 @@ def _run_distance_training(
                 discription_logs["eval_mae"] = latest_eval_mae
                 pbar.set_description(desc=progress_title, desc_dict=discription_logs)
             if not will_run_mid_search:
-                reporter.log_accuracy_only(step_accuracy, step=i)
+                reporter.log_accuracy_only(step_accuracy, step=global_step)
 
         if will_run_mid_eval:
             search_model.params = jax.tree.map(jnp.copy, state.get_full_eval_params())
-            backup_path = os.path.join(logger.log_dir, f"{save_prefix}_{i}.pkl")
+            backup_path = os.path.join(logger.log_dir, f"{save_prefix}_{global_step}.pkl")
             mid_metadata = (
                 _build_checkpoint_training_metadata(
-                    training_stage="diffusion_warmup",
-                    completed_steps=i + 1,
+                    training_stage=train_options.experiment_stage,
+                    completed_steps=global_step + 1,
                     state=state,
                     train_options=train_options,
                     k_max=k_max,
                     resolved_seed=resolved_seed,
                     lr_at_end=float(lr),
+                    grad_update_offset=lr_step_offset,
                 )
                 if persist_stage_metadata
                 else None
@@ -543,20 +612,22 @@ def _run_distance_training(
             if will_run_mid_search:
                 run_training_eval(
                     ctx=eval_ctx,
-                    step=i,
+                    step=global_step,
                     eval_options=eval_options.light_eval_options,
-                    output_dir=Path(logger.log_dir) / "evaluation" / f"step_{i}",
+                    output_dir=Path(logger.log_dir) / "evaluation" / f"step_{global_step}",
                     precomputed_accuracy=step_accuracy,
                 )
 
+    final_global_step = log_step_offset + steps
     final_metadata = (
         _build_checkpoint_training_metadata(
-            training_stage="diffusion_warmup",
-            completed_steps=steps,
+            training_stage=train_options.experiment_stage,
+            completed_steps=final_global_step,
             state=state,
             train_options=train_options,
             k_max=k_max,
             resolved_seed=resolved_seed,
+            grad_update_offset=lr_step_offset,
         )
         if persist_stage_metadata
         else None
@@ -568,6 +639,7 @@ def _run_distance_training(
         steps=steps,
         eval_options=eval_options,
         logger=logger,
+        final_step=final_global_step,
         training_metadata=final_metadata,
         output_checkpoint=output_checkpoint_path,
     )

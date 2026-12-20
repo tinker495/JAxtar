@@ -29,6 +29,17 @@ _shared_diffusion_presets = {
     ),
 }
 
+_TD_FROM_WARMUP_PRESET = DistTrainOptions(
+    dataset_batch_size=8192 * 8 * 256,
+    dataset_minibatch_size=8192 * 32,
+    steps=750,
+    update_interval=16,
+    label="td",
+    eval_count=3,
+    accuracy_eval_count=15,
+    experiment_stage="td_from_warmup",
+)
+
 train_presets = {
     "heuristic_train": {
         "davi": DistTrainOptions(),
@@ -41,6 +52,7 @@ train_presets = {
             label="warmup_td",
             warmup_ratio=0.4,
         ),
+        "td_from_warmup_davi": _TD_FROM_WARMUP_PRESET.model_copy(),
     },
     "qfunction_train": {
         "qlearning": DistTrainOptions(),
@@ -53,5 +65,6 @@ train_presets = {
             label="warmup_td",
             warmup_ratio=0.4,
         ),
+        "td_from_warmup_qlearning": _TD_FROM_WARMUP_PRESET.model_copy(),
     },
 }

@@ -21,9 +21,10 @@ from config.pydantic_models import (
 )
 from helpers.formatting import human_format_to_float, parse_human_int
 from helpers.param_stats import attach_runtime_metadata
-from helpers.util import map_kwargs_to_pydantic
+from helpers.util import compute_file_sha256, map_kwargs_to_pydantic
 from heuristic.neuralheuristic import NeuralHeuristic
 from neural_util.blueprint import Blueprint, resolve_blueprint_for_puzzle
+from neural_util.param_manager import CheckpointTrainingMetadata
 from neural_util.util import download_model, is_model_downloaded, resolve_model_path
 from qfunction.neuralq import NeuralQFunction
 from train_util.optimizer import LRScheduleName, OPTIMIZERS
@@ -555,6 +556,26 @@ class TrainArgs:
             help=(
                 "For --label warmup_td, save a pure diffusion checkpoint right after the final "
                 "warmup target sync before TD step 0."
+            )
+        ),
+    ] = None
+    log_step_offset: Annotated[
+        HumanInt | None,
+        tyro.conf.DisallowNone,
+        tyro.conf.arg(
+            help=(
+                "Outer-loop step offset applied to all loggers, evaluations, and checkpoints "
+                "(auto-inherits Stage-1 completed_steps on Stage-2 presets; pass 0 to disable)."
+            )
+        ),
+    ] = None
+    lr_step_offset: Annotated[
+        HumanInt | None,
+        tyro.conf.DisallowNone,
+        tyro.conf.arg(
+            help=(
+                "Cumulative gradient-update offset for continuous LR scheduling "
+                "(auto-inherits Stage-1 completed_grad_updates on Stage-2 presets; pass 0 to disable)."
             )
         ),
     ] = None
@@ -1113,6 +1134,148 @@ def resolve_train(kwargs: dict, *, preset_category: str) -> dict:
     return kwargs
 
 
+@dataclass(frozen=True)
+class StageContinuationPlan:
+    """Validated Stage-1 -> Stage-2 continuation offsets, lineage, and compatibility warnings."""
+
+    log_step_offset: int
+    lr_step_offset: int
+    checkpoint_path: str | None
+    checkpoint_sha256: str | None
+    stage1_metadata: CheckpointTrainingMetadata | None
+    compatibility_warnings: tuple[str, ...] = ()
+
+
+def resolve_stage_continuation(
+    *,
+    train_options: DistTrainOptions,
+    k_max: int,
+    checkpoint_path: str | None,
+    checkpoint_sha256: str | None,
+    checkpoint_metadata: CheckpointTrainingMetadata | None,
+) -> StageContinuationPlan:
+    """Validate Stage-1 -> Stage-2 invariants and resolve effective step/LR offsets."""
+    is_stage2 = train_options.experiment_stage == "td_from_warmup"
+    if is_stage2 and not checkpoint_path:
+        raise ValueError(
+            "Stage-2 preset (experiment_stage='td_from_warmup') requires "
+            "--checkpoint <stage1_warmup.pkl>."
+        )
+
+    warnings: list[str] = []
+    if is_stage2 and checkpoint_metadata is not None:
+        if checkpoint_metadata.k_max is not None and checkpoint_metadata.k_max != k_max:
+            raise ValueError(
+                f"Stage-1 checkpoint k_max ({checkpoint_metadata.k_max}) does not match "
+                f"Stage-2 k_max ({k_max})."
+            )
+        if (
+            checkpoint_metadata.using_hindsight_target is not None
+            and checkpoint_metadata.using_hindsight_target != train_options.using_hindsight_target
+        ):
+            raise ValueError(
+                "Stage-1 checkpoint using_hindsight_target "
+                f"({checkpoint_metadata.using_hindsight_target}) does not match Stage-2 "
+                f"using_hindsight_target ({train_options.using_hindsight_target})."
+            )
+        if (
+            is_stage2
+            and checkpoint_metadata.training_stage is not None
+            and checkpoint_metadata.training_stage != "diffusion_warmup"
+        ):
+            warnings.append(
+                f"Stage-2 checkpoint has training_stage={checkpoint_metadata.training_stage!r} "
+                "(expected 'diffusion_warmup')."
+            )
+        if (
+            checkpoint_metadata.dataset_batch_size is not None
+            and checkpoint_metadata.dataset_batch_size != train_options.dataset_batch_size
+        ):
+            warnings.append(
+                f"dataset_batch_size changed from Stage-1 ({checkpoint_metadata.dataset_batch_size}) "
+                f"to Stage-2 ({train_options.dataset_batch_size})."
+            )
+        if (
+            checkpoint_metadata.train_minibatch_size is not None
+            and checkpoint_metadata.train_minibatch_size != train_options.train_minibatch_size
+        ):
+            warnings.append(
+                f"train_minibatch_size changed from Stage-1 "
+                f"({checkpoint_metadata.train_minibatch_size}) to Stage-2 "
+                f"({train_options.train_minibatch_size})."
+            )
+        if (
+            checkpoint_metadata.replay_ratio is not None
+            and checkpoint_metadata.replay_ratio != train_options.replay_ratio
+        ):
+            warnings.append(
+                f"replay_ratio changed from Stage-1 ({checkpoint_metadata.replay_ratio}) "
+                f"to Stage-2 ({train_options.replay_ratio})."
+            )
+        if (
+            checkpoint_metadata.sampling_non_backtracking_steps is not None
+            and checkpoint_metadata.sampling_non_backtracking_steps
+            != train_options.sampling_non_backtracking_steps
+        ):
+            warnings.append(
+                "sampling_non_backtracking_steps changed from Stage-1 "
+                f"({checkpoint_metadata.sampling_non_backtracking_steps}) to Stage-2 "
+                f"({train_options.sampling_non_backtracking_steps})."
+            )
+
+    if train_options.log_step_offset is not None:
+        log_step_offset = int(train_options.log_step_offset)
+    elif (
+        is_stage2
+        and checkpoint_metadata is not None
+        and checkpoint_metadata.completed_steps is not None
+    ):
+        log_step_offset = int(checkpoint_metadata.completed_steps)
+    else:
+        log_step_offset = 0
+        if is_stage2:
+            warnings.append(
+                "Stage-2 checkpoint lacks Stage-1 completed_steps metadata; defaulting "
+                "log_step_offset=0."
+            )
+
+    if train_options.lr_step_offset is not None:
+        lr_step_offset = int(train_options.lr_step_offset)
+    elif (
+        is_stage2
+        and checkpoint_metadata is not None
+        and checkpoint_metadata.completed_grad_updates is not None
+    ):
+        lr_step_offset = int(checkpoint_metadata.completed_grad_updates)
+    else:
+        lr_step_offset = 0
+        if is_stage2:
+            warnings.append(
+                "Stage-2 checkpoint lacks Stage-1 completed_grad_updates metadata; defaulting "
+                "lr_step_offset=0."
+            )
+
+    if log_step_offset < 0:
+        raise ValueError(f"log_step_offset must be non-negative, got {log_step_offset}.")
+    if lr_step_offset < 0:
+        raise ValueError(f"lr_step_offset must be non-negative, got {lr_step_offset}.")
+
+    resolved_sha256 = checkpoint_sha256
+    if checkpoint_path is not None and resolved_sha256 is None:
+        ckpt_file = Path(checkpoint_path).expanduser()
+        if ckpt_file.is_file():
+            resolved_sha256 = compute_file_sha256(ckpt_file)
+
+    return StageContinuationPlan(
+        log_step_offset=log_step_offset,
+        lr_step_offset=lr_step_offset,
+        checkpoint_path=checkpoint_path,
+        checkpoint_sha256=resolved_sha256,
+        stage1_metadata=checkpoint_metadata,
+        compatibility_warnings=tuple(warnings),
+    )
+
+
 def resolve_train_model(kwargs: dict, role: ModelRole) -> dict:
     """Build a fresh float32 blueprint model or warm-start from a local checkpoint."""
     blueprint = kwargs.pop("blueprint")
@@ -1128,6 +1291,7 @@ def resolve_train_model(kwargs: dict, role: ModelRole) -> dict:
     puzzle = kwargs["puzzle"]
     puzzle_name = kwargs["puzzle_name"]
     train_options: DistTrainOptions = kwargs["train_options"]
+    k_max = kwargs["k_max"] if "k_max" in kwargs else puzzle_bundle.k_max
 
     if train_options.using_hindsight_target and puzzle.fixed_target:
         raise ValueError(
@@ -1145,12 +1309,28 @@ def resolve_train_model(kwargs: dict, role: ModelRole) -> dict:
         component = component_cls.from_checkpoint(
             puzzle, local_path, fallback_blueprint=fallback_bp
         )
+        checkpoint_sha256 = compute_file_sha256(local_path)
+        continuation_plan = resolve_stage_continuation(
+            train_options=train_options,
+            k_max=k_max,
+            checkpoint_path=str(local_path),
+            checkpoint_sha256=checkpoint_sha256,
+            checkpoint_metadata=component.training_metadata,
+        )
         attach_runtime_metadata(
             component,
             model_source=f"checkpoint:{local_path.stem}",
             checkpoint_path=str(local_path),
+            checkpoint_sha256=checkpoint_sha256,
         )
     else:
+        continuation_plan = resolve_stage_continuation(
+            train_options=train_options,
+            k_max=k_max,
+            checkpoint_path=None,
+            checkpoint_sha256=None,
+            checkpoint_metadata=None,
+        )
         source = blueprint or puzzle_bundle.default_blueprint
         if source is None:
             raise ValueError(
@@ -1167,4 +1347,5 @@ def resolve_train_model(kwargs: dict, role: ModelRole) -> dict:
 
     kwargs[role] = component
     kwargs[_NEURAL_CONFIG_KEYS[role]] = component.blueprint.model_dump(mode="json")
+    kwargs["continuation_plan"] = continuation_plan
     return kwargs

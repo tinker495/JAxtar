@@ -133,6 +133,7 @@ def attach_runtime_metadata(
     *,
     model_source: str,
     checkpoint_path: str | None = None,
+    checkpoint_sha256: str | None = None,
     blueprint_source: str | None = None,
     blueprint_overrides: tuple[str, ...] = (),
     aqt_cfg: str | None = None,
@@ -144,6 +145,7 @@ def attach_runtime_metadata(
     runtime: dict[str, Any] = {
         "model_source": model_source,
         "checkpoint_path": checkpoint_path,
+        "checkpoint_sha256": checkpoint_sha256,
         "blueprint_source": blueprint_source,
         "blueprint_overrides": list(blueprint_overrides),
         "checkpoint_format": component.checkpoint_format,
