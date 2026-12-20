@@ -1,4 +1,5 @@
 from dataclasses import replace
+from typing import Any, Callable
 
 import jax
 import jax.numpy as jnp
@@ -19,112 +20,38 @@ from JAxtar.id_stars.id_frontier import (
     validate_non_backtracking_steps,
 )
 from JAxtar.id_stars.search_base import (
+    FrontierExpansion,
+    FrontierSelector,
     IDLoopState,
-    IDSearchResult,
     apply_standard_deduplication,
-    build_frontier_cond,
+    build_id_initializer,
     build_inner_cond,
     build_outer_loop,
-    expand_frontier,
     finalize_builder,
 )
 from JAxtar.utils.batch_switcher import build_eval_radices, variable_batch_switcher_builder
 from JAxtar.utils.chunked_eval import build_masked_evaluator
 
 
-def _effective_eval_size(
-    action_size: int, batch_size: int, *, is_reversible: bool, non_backtracking_steps: int
-) -> int:
-    if is_reversible and non_backtracking_steps > 0 and action_size >= 2:
-        return (action_size - 1) * batch_size
-    return action_size * batch_size
-
-
-def _build_chunked_heuristic_eval(
-    heuristic: Heuristic,
-    action_size: int,
-    batch_size: int,
-    *,
-    effective_max_size: int | None = None,
-):
-    """Build the masked heuristic evaluator shared by ID-A* frontier and DFS."""
-    return build_masked_evaluator(
-        heuristic.batched_distance,
-        flat_size=action_size * batch_size,
-        preferred_batch_size=heuristic.preferred_eval_batch_size,
-        effective_max_size=effective_max_size,
-        clamp_negative=True,
-    )
-
-
 def _id_astar_frontier_builder(
-    puzzle: Puzzle,
-    heuristic: Heuristic,
-    batch_size: int = 1024,
-    cost_weight: float = 1.0,
-    non_backtracking_steps: int = 3,
-    max_path_len: int = 256,
-):
-    """
-    Returns a function that generates an initial frontier starting from a single state.
-    Evaluate the heuristic only on eligible children.
-    """
-    action_size = puzzle.action_size
-    flat_size = action_size * batch_size
-    empty_trail_flat = puzzle.State.default((flat_size, 0))
+    heuristic: Heuristic, evaluate: Callable[[Any, Any, jax.Array], jax.Array], cost_weight: float
+) -> Callable[..., tuple[Any, FrontierSelector]]:
+    def generate_frontier(*, h_params: Any, **kwargs) -> tuple[Any, FrontierSelector]:
+        def select(expansion: FrontierExpansion) -> IDFrontier:
+            valid = expansion.eligible_mask()
+            flat_h = evaluate(h_params, expansion.children.state, valid)
+            flat_f = (cost_weight * expansion.children.cost + flat_h).astype(KEY_DTYPE)
+            return expansion.select(flat_f, valid)
 
-    non_backtracking_steps = validate_non_backtracking_steps(non_backtracking_steps)
+        return h_params, select
 
-    trail_indices = jnp.arange(non_backtracking_steps, dtype=jnp.int32)
-    effective_max = _effective_eval_size(
-        action_size,
-        batch_size,
-        is_reversible=puzzle.is_reversible,
-        non_backtracking_steps=non_backtracking_steps,
-    )
-    _chunked_heuristic_eval = _build_chunked_heuristic_eval(
-        heuristic, action_size, batch_size, effective_max_size=effective_max
-    )
-
-    def generate_frontier(
-        solve_config: Puzzle.SolveConfig, start: Puzzle.State, **kwargs
-    ) -> IDFrontier:
-        if "h_params" in kwargs:
-            h_params = kwargs["h_params"]
-        else:
-            h_params = heuristic.prepare_heuristic_parameters(solve_config, **kwargs)
-
-        init_val = IDFrontier.initialize_from_start(
-            puzzle,
-            solve_config,
-            start,
-            batch_size,
-            non_backtracking_steps,
-            max_path_len,
+    def prepare_frontier(solve_config: Puzzle.SolveConfig, **kwargs):
+        # Bind h_params here so duplicate keywords still fail before the first expansion.
+        return generate_frontier(
+            h_params=heuristic.prepare_heuristic_parameters(solve_config, **kwargs), **kwargs
         )
 
-        action_ids = jnp.arange(action_size, dtype=jnp.int32)
-        cond_bounded = build_frontier_cond(batch_size)
-
-        def body_bounded(val: tuple[IDFrontier, jax.Array]):
-            frontier, i = val
-
-            expansion = expand_frontier(
-                puzzle, solve_config, frontier, action_ids, trail_indices, empty_trail_flat
-            )
-            valid = expansion.eligible_mask()
-            # build_masked_evaluator already clamps values to >= 0.
-            flat_h = _chunked_heuristic_eval(h_params, expansion.children.state, valid)
-            flat_f = (cost_weight * expansion.children.cost + flat_h).astype(KEY_DTYPE)
-            return expansion.select(flat_f, valid), i + 1
-
-        init_loop = (init_val, jnp.array(0, dtype=jnp.int32))
-        final_val = jax.lax.while_loop(cond_bounded, body_bounded, init_loop)
-        final_frontier, _ = final_val
-
-        return final_frontier
-
-    return generate_frontier
+    return prepare_frontier
 
 
 def _id_astar_loop_builder(
@@ -137,20 +64,16 @@ def _id_astar_loop_builder(
     max_path_len: int = 256,
     bound_step: float = 0.0,
 ):
-    statecls = puzzle.State
     action_size = puzzle.action_size
     flat_size = action_size * batch_size
-    empty_trail_flat = statecls.default((flat_size, 0))
+    empty_trail_flat = puzzle.State.default((flat_size, 0))
     non_backtracking_steps = validate_non_backtracking_steps(non_backtracking_steps)
     trail_indices = jnp.arange(non_backtracking_steps, dtype=jnp.int32)
     action_ids = jnp.arange(action_size, dtype=jnp.int32)
 
-    effective_max = _effective_eval_size(
-        action_size,
-        batch_size,
-        is_reversible=puzzle.is_reversible,
-        non_backtracking_steps=non_backtracking_steps,
-    )
+    effective_max = flat_size
+    if puzzle.is_reversible and non_backtracking_steps > 0 and action_size >= 2:
+        effective_max = (action_size - 1) * batch_size
     preferred_cap = heuristic.preferred_eval_batch_size
     if preferred_cap is None:
         init_switcher = variable_batch_switcher_builder(
@@ -185,49 +108,26 @@ def _id_astar_loop_builder(
                 vals = jnp.asarray(heuristic.batched_distance(params, padded_states))[:batch_size]
                 return jnp.where(filled[:batch_size], vals, jnp.inf)
 
-    generate_frontier = _id_astar_frontier_builder(
+    _chunked_heuristic_eval = build_masked_evaluator(
+        heuristic.batched_distance,
+        flat_size=flat_size,
+        preferred_batch_size=preferred_cap,
+        effective_max_size=effective_max,
+        clamp_negative=True,
+    )
+    init_loop_state = build_id_initializer(
         puzzle,
-        heuristic,
-        batch_size,
+        batch_size=batch_size,
+        max_nodes=max_nodes,
+        max_path_len=max_path_len,
         cost_weight=cost_weight,
         non_backtracking_steps=non_backtracking_steps,
-        max_path_len=max_path_len,
+        prepare_frontier=_id_astar_frontier_builder(
+            heuristic, _chunked_heuristic_eval, cost_weight
+        ),
+        eval_fn=init_switcher,
     )
 
-    _chunked_heuristic_eval = _build_chunked_heuristic_eval(
-        heuristic, action_size, batch_size, effective_max_size=effective_max
-    )
-
-    def init_loop_state(solve_config: Puzzle.SolveConfig, start: Puzzle.State, **kwargs):
-        search_result: IDSearchResult = IDSearchResult.build(
-            statecls,
-            max_nodes,
-            action_size,
-            non_backtracking_steps,
-            max_path_len,
-            batch_size,
-        )
-        heuristic_parameters = heuristic.prepare_heuristic_parameters(solve_config, **kwargs)
-
-        frontier = generate_frontier(solve_config, start, h_params=heuristic_parameters, **kwargs)
-
-        search_result, frontier = search_result.initialize_from_frontier(
-            frontier,
-            cost_weight,
-            init_switcher,
-            heuristic_parameters,
-        )
-
-        return IDLoopState(
-            search_result=search_result,
-            solve_config=solve_config,
-            params=heuristic_parameters,
-            frontier=frontier,
-        )
-
-    # -----------------------------------------------------------------------
-    # INNER LOOP: Standard Batched DFS with Pruning by Bound
-    # -----------------------------------------------------------------------
     inner_cond = build_inner_cond()
 
     def inner_body(loop_state: IDLoopState):

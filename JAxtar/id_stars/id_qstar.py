@@ -3,8 +3,8 @@ Iterative Deepening Q* (ID-Q*) Search Implementation
 """
 
 from dataclasses import replace
+from typing import Any
 
-import jax
 import jax.numpy as jnp
 from puxle import Puzzle
 
@@ -21,90 +21,17 @@ from JAxtar.id_stars.id_frontier import (
     validate_non_backtracking_steps,
 )
 from JAxtar.id_stars.search_base import (
+    FrontierExpansion,
+    FrontierSelector,
     IDLoopState,
-    IDSearchResult,
     apply_standard_deduplication,
-    build_frontier_cond,
+    build_id_initializer,
     build_inner_cond,
     build_outer_loop,
-    expand_frontier,
     finalize_builder,
 )
 from JAxtar.utils.batch_switcher import variable_batch_switcher_builder
 from qfunction.q_base import QFunction
-
-
-def _id_qstar_frontier_builder(
-    puzzle: Puzzle,
-    q_fn: QFunction,
-    batch_size: int = 1024,
-    cost_weight: float = 1.0,
-    non_backtracking_steps: int = 3,
-    max_path_len: int = 256,
-):
-    """
-    Q-optimized frontier builder for ID-Q*.
-    Evaluates Q on parent states and uses the action scores to rank children.
-    """
-    action_size = puzzle.action_size
-    flat_size = action_size * batch_size
-    empty_trail_flat = puzzle.State.default((flat_size, 0))
-
-    non_backtracking_steps = validate_non_backtracking_steps(non_backtracking_steps)
-    trail_indices = jnp.arange(non_backtracking_steps, dtype=jnp.int32)
-
-    preferred_cap = q_fn.preferred_eval_batch_size
-    variable_q_parent_switcher = variable_batch_switcher_builder(
-        q_fn.batched_q_value,
-        max_batch_size=batch_size,
-        min_batch_size=MIN_EVAL_BATCH_SIZE,
-        pad_value=jnp.inf,
-        preferred_batch_size=preferred_cap,
-        direct_eval=preferred_cap is None,
-    )
-
-    def generate_frontier(
-        solve_config: Puzzle.SolveConfig, start: Puzzle.State, **kwargs
-    ) -> IDFrontier:
-        if "h_params" in kwargs:
-            q_params = kwargs["h_params"]
-        else:
-            q_params = q_fn.prepare_q_parameters(solve_config, **kwargs)
-
-        init_val = IDFrontier.initialize_from_start(
-            puzzle,
-            solve_config,
-            start,
-            batch_size,
-            non_backtracking_steps,
-            max_path_len,
-        )
-
-        action_ids = jnp.arange(action_size, dtype=jnp.int32)
-        cond_bounded = build_frontier_cond(batch_size)
-
-        def body_bounded(val: tuple[IDFrontier, jax.Array]):
-            frontier, i = val
-
-            expansion = expand_frontier(
-                puzzle, solve_config, frontier, action_ids, trail_indices, empty_trail_flat
-            )
-            q_vals = variable_q_parent_switcher(
-                q_params, frontier.states, frontier.valid_mask
-            ).astype(KEY_DTYPE)
-            q_vals = jnp.where(frontier.valid_mask[:, None], q_vals, jnp.inf)
-            q_vals = jnp.maximum(0.0, q_vals).transpose()
-            f_vals = (cost_weight * frontier.costs[jnp.newaxis, :] + q_vals).astype(KEY_DTYPE)
-            flat_f = f_vals.reshape((flat_size,))
-            return expansion.select(flat_f, expansion.eligible_mask()), i + 1
-
-        init_loop = (init_val, jnp.array(0, dtype=jnp.int32))
-        final_val = jax.lax.while_loop(cond_bounded, body_bounded, init_loop)
-        final_frontier, _ = final_val
-
-        return final_frontier
-
-    return generate_frontier
 
 
 def _id_qstar_loop_builder(
@@ -117,23 +44,27 @@ def _id_qstar_loop_builder(
     max_path_len: int = 256,
     bound_step: float = 0.0,
 ):
-    statecls = puzzle.State
     action_size = puzzle.action_size
     flat_size = action_size * batch_size
-    empty_trail_flat = statecls.default((flat_size, 0))
+    empty_trail_flat = puzzle.State.default((flat_size, 0))
     non_backtracking_steps = validate_non_backtracking_steps(non_backtracking_steps)
     trail_indices = jnp.arange(non_backtracking_steps, dtype=jnp.int32)
     action_ids = jnp.arange(action_size, dtype=jnp.int32)
 
-    preferred_cap = q_fn.preferred_eval_batch_size
-    variable_q_parent_switcher = variable_batch_switcher_builder(
-        q_fn.batched_q_value,
-        max_batch_size=batch_size,
-        min_batch_size=MIN_EVAL_BATCH_SIZE,
-        pad_value=jnp.inf,
-        preferred_batch_size=preferred_cap,
-        direct_eval=preferred_cap is None,
-    )
+    def build_parent_switcher():
+        preferred_cap = q_fn.preferred_eval_batch_size
+        return variable_batch_switcher_builder(
+            q_fn.batched_q_value,
+            max_batch_size=batch_size,
+            min_batch_size=MIN_EVAL_BATCH_SIZE,
+            pad_value=jnp.inf,
+            preferred_batch_size=preferred_cap,
+            direct_eval=preferred_cap is None,
+        )
+
+    # Keep the batch-size ladder local to each loop's captured constants.
+    variable_q_parent_switcher = build_parent_switcher()
+    frontier_q = build_parent_switcher()
 
     def _min_q(q_params, states, valid_mask):
         q_vals = variable_q_parent_switcher(q_params, states, valid_mask).astype(KEY_DTYPE)
@@ -141,42 +72,31 @@ def _id_qstar_loop_builder(
         q_vals = jnp.maximum(0.0, q_vals)  # Ensure non-negative Q-values
         return jnp.min(q_vals, axis=-1)
 
-    generate_frontier = _id_qstar_frontier_builder(
+    def prepare_frontier(
+        solve_config: Puzzle.SolveConfig, **kwargs
+    ) -> tuple[Any, FrontierSelector]:
+        params = q_fn.prepare_q_parameters(solve_config, **kwargs)
+
+        def select(expansion: FrontierExpansion) -> IDFrontier:
+            frontier = expansion.parents
+            q_vals = frontier_q(params, frontier.states, frontier.valid_mask).astype(KEY_DTYPE)
+            q_vals = jnp.where(frontier.valid_mask[:, None], q_vals, jnp.inf)
+            q_vals = jnp.maximum(0.0, q_vals).transpose()
+            f_vals = (cost_weight * frontier.costs[jnp.newaxis, :] + q_vals).astype(KEY_DTYPE)
+            return expansion.select(f_vals.reshape((flat_size,)), expansion.eligible_mask())
+
+        return params, select
+
+    init_loop_state = build_id_initializer(
         puzzle,
-        q_fn,
         batch_size=batch_size,
+        max_nodes=max_nodes,
+        max_path_len=max_path_len,
         cost_weight=cost_weight,
         non_backtracking_steps=non_backtracking_steps,
-        max_path_len=max_path_len,
+        prepare_frontier=prepare_frontier,
+        eval_fn=_min_q,
     )
-
-    def init_loop_state(solve_config: Puzzle.SolveConfig, start: Puzzle.State, **kwargs):
-        search_result = IDSearchResult.build(
-            statecls,
-            capacity=max_nodes,
-            action_size=action_size,
-            non_backtracking_steps=non_backtracking_steps,
-            max_path_len=max_path_len,
-            frontier_size=batch_size,
-        )
-
-        q_parameters = q_fn.prepare_q_parameters(solve_config, **kwargs)
-
-        frontier = generate_frontier(solve_config, start, h_params=q_parameters)
-
-        search_result, frontier = search_result.initialize_from_frontier(
-            frontier,
-            cost_weight,
-            _min_q,
-            q_parameters,
-        )
-
-        return IDLoopState(
-            search_result=search_result,
-            solve_config=solve_config,
-            params=q_parameters,
-            frontier=frontier,
-        )
 
     inner_cond = build_inner_cond()
 
