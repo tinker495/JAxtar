@@ -127,6 +127,7 @@ jobs:
           GITHUB_ACTIONS_APP_ID = 15368
           POLL_INTERVAL_SECONDS = 15
           APPEAR_TIMEOUT_SECONDS = 180
+          CANCEL_GRACE_SECONDS = 120
           TOTAL_TIMEOUT_SECONDS = 35 * 60
           MAX_CONSECUTIVE_API_ERRORS = 3
 
@@ -152,10 +153,12 @@ jobs:
 
           start = time.monotonic()
           seen_head_sha = False
+          cancelled_since = None
           consecutive_api_errors = 0
 
           while True:
-              elapsed = int(time.monotonic() - start)
+              now = time.monotonic()
+              elapsed = int(now - start)
               try:
                   pr = gh_json(f"pulls/{pr_num}")
                   pages = gh_pages(
@@ -228,6 +231,7 @@ jobs:
               missing = []
               pending = []
               passed = []
+              cancelled = []
               failed = []
               for name in REQUIRED_CHECKS:
                   if name not in latest:
@@ -238,13 +242,15 @@ jobs:
                       pending.append(f"{name}={run['status']}")
                   elif run["conclusion"] == "success":
                       passed.append(name)
+                  elif run["conclusion"] == "cancelled":
+                      cancelled.append(name)
                   else:
                       failed.append(f"{name}={run['conclusion']}")
 
               print(
                   f"[{elapsed}s] PR #{pr_num} ({head_sha[:12]}): "
                   f"passed={len(passed)}/{len(REQUIRED_CHECKS)} "
-                  f"pending={pending} missing={missing} failed={failed}",
+                  f"pending={pending} missing={missing} cancelled={cancelled} failed={failed}",
                   flush=True,
               )
 
@@ -257,6 +263,21 @@ jobs:
 
               if len(passed) == len(REQUIRED_CHECKS):
                   break
+
+              if cancelled:
+                  # PR body edits (e.g. review bots) trigger ci.yml cancel-in-progress
+                  # and launch a replacement run on the same head SHA shortly after.
+                  if cancelled_since is None:
+                      cancelled_since = now
+                  elif now - cancelled_since >= CANCEL_GRACE_SECONDS:
+                      print(
+                          f"::error::Required checks remained cancelled for "
+                          f"{CANCEL_GRACE_SECONDS}s on {head_sha}: "
+                          f"{', '.join(cancelled)}. Skipping merge."
+                      )
+                      raise SystemExit(1)
+              else:
+                  cancelled_since = None
 
               if missing and elapsed >= APPEAR_TIMEOUT_SECONDS:
                   print(
