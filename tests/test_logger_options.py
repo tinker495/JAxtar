@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import dataclasses
-import importlib
 import types
 from pathlib import Path
-from typing import Any
 
 import pytest
 from pydantic import ValidationError
@@ -14,6 +12,7 @@ from pydantic import ValidationError
 from cli.options import HeuristicTrainArgs, resolve_train
 from config.pydantic_models import DistTrainOptions
 from helpers.logger import create_logger
+from tests.conftest import FakeLoggerBackend
 
 
 # Author: tinker495.
@@ -53,65 +52,8 @@ def test_logger_identifier_validation_strips_valid_and_rejects_unsafe_values() -
 # between wandb, aim, tensorboard, and none keeps local runs/ prefixes and remote
 # experiment/run labels aligned without reading legacy untyped config dict hooks.
 def test_create_logger_propagates_project_and_run_name_across_backends(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    fake_logger_backends: FakeLoggerBackend,
 ) -> None:
-    monkeypatch.chdir(tmp_path)
-    orig_import = importlib.import_module
-    wandb_calls: list[dict[str, Any]] = []
-    aim_runs: list[Any] = []
-    tb_dirs: list[str] = []
-
-    class _DummyWandbRun:
-        url = "https://wandb.local/run"
-
-    class _DummyAimRepo:
-        path = str(tmp_path / ".aim")
-
-    class _DummyAimRun:
-        def __init__(self, experiment: str) -> None:
-            self.experiment = experiment
-            self.name: str | None = None
-            self.repo = _DummyAimRepo()
-            self.hash = "deadbeef"
-            self.meta: dict[str, Any] = {}
-
-        def __setitem__(self, key: str, value: Any) -> None:
-            self.meta[key] = value
-
-        def close(self) -> None:
-            pass
-
-    class _DummySummaryWriter:
-        def __init__(self, log_dir: str) -> None:
-            tb_dirs.append(log_dir)
-
-        def add_text(self, *_args: Any, **_kwargs: Any) -> None:
-            pass
-
-        def close(self) -> None:
-            pass
-
-    stub_wandb = types.SimpleNamespace(
-        init=lambda **kw: (wandb_calls.append(kw), _DummyWandbRun())[1],
-        config=types.SimpleNamespace(update=lambda *_args, **_kwargs: None),
-        finish=lambda: None,
-    )
-    stub_aim = types.SimpleNamespace(
-        Run=lambda experiment: (aim_runs.append(_DummyAimRun(experiment)), aim_runs[-1])[1],
-    )
-    stub_tb = types.SimpleNamespace(SummaryWriter=_DummySummaryWriter)
-
-    def _fake_import(name: str, *args: Any, **kwargs: Any) -> Any:
-        if name == "wandb":
-            return stub_wandb
-        if name == "aim":
-            return stub_aim
-        if name == "tensorboardX":
-            return stub_tb
-        return orig_import(name, *args, **kwargs)
-
-    monkeypatch.setattr(importlib, "import_module", _fake_import)
-
     legacy_config = {
         "run_name": "stale-config-name",
         "wandb_group": "stale-group",
@@ -119,31 +61,31 @@ def test_create_logger_propagates_project_and_run_name_across_backends(
     }
 
     wl_named = create_logger("wandb", "bundle-proj", legacy_config, run_name="arm-1")
-    assert wandb_calls[-1]["project"] == "bundle-proj"
-    assert wandb_calls[-1]["name"] == "arm-1"
-    assert "group" not in wandb_calls[-1]
-    assert "job_type" not in wandb_calls[-1]
+    assert fake_logger_backends.wandb_inits[-1]["project"] == "bundle-proj"
+    assert fake_logger_backends.wandb_inits[-1]["name"] == "arm-1"
+    assert "group" not in fake_logger_backends.wandb_inits[-1]
+    assert "job_type" not in fake_logger_backends.wandb_inits[-1]
     assert Path(wl_named.log_dir).name.startswith("bundle-proj_arm-1_")
 
     wl_unnamed = create_logger("wandb", "bundle-proj", legacy_config)
-    assert wandb_calls[-1]["project"] == "bundle-proj"
-    assert "name" not in wandb_calls[-1]
+    assert fake_logger_backends.wandb_inits[-1]["project"] == "bundle-proj"
+    assert "name" not in fake_logger_backends.wandb_inits[-1]
     assert Path(wl_unnamed.log_dir).name.startswith("bundle-proj_")
     assert not Path(wl_unnamed.log_dir).name.startswith("bundle-proj_stale")
 
     al_named = create_logger("aim", "aim-proj", {}, run_name="arm-2")
-    assert aim_runs[-1].experiment == "aim-proj"
-    assert aim_runs[-1].name == "arm-2"
+    assert fake_logger_backends.aim_runs[-1].experiment == "aim-proj"
+    assert fake_logger_backends.aim_runs[-1].name == "arm-2"
     assert Path(al_named.log_dir).name.startswith("aim-proj_arm-2_")
 
     al_unnamed = create_logger("aim", "aim-proj", {})
-    assert aim_runs[-1].experiment == "aim-proj"
-    assert aim_runs[-1].name is None
+    assert fake_logger_backends.aim_runs[-1].experiment == "aim-proj"
+    assert fake_logger_backends.aim_runs[-1].name is None
     assert Path(al_unnamed.log_dir).name.startswith("aim-proj_")
 
     tb_logger = create_logger("tensorboard", "tb-proj", {}, run_name="arm-3")
     assert Path(tb_logger.log_dir).name.startswith("tb-proj_arm-3_")
-    assert tb_dirs[-1] == tb_logger.log_dir
+    assert fake_logger_backends.tb_dirs[-1] == tb_logger.log_dir
 
     noop_logger = create_logger("none", "noop-proj", {}, run_name="arm-4")
     assert Path(noop_logger.log_dir).name.startswith("noop-proj_arm-4_")
