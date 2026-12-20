@@ -89,11 +89,21 @@ def resolve_eval_search_entry(
     return resolution
 
 
-def init_train_key(train_options: DistTrainOptions) -> tuple[jax.Array, int]:
+def init_train_key(
+    train_options: DistTrainOptions,
+    *,
+    log_step_offset: int = 0,
+) -> tuple[jax.Array, int]:
     resolved_seed = (
         int(np.random.randint(0, 1000000)) if train_options.key == 0 else int(train_options.key)
     )
-    return jax.random.PRNGKey(resolved_seed), resolved_seed
+    key = jax.random.PRNGKey(resolved_seed)
+    if train_options.experiment_stage == "td_from_warmup":
+        # Separate Stage-2 trajectory sampling from Stage-1 even when --key is reused.
+        key = jax.random.fold_in(key, 2)
+    if log_step_offset > 0:
+        key = jax.random.fold_in(key, int(log_step_offset))
+    return key, resolved_seed
 
 
 def setup_train_state(
@@ -102,6 +112,7 @@ def setup_train_state(
     *,
     steps: int,
     one_iter_size: int,
+    lr_step_offset: int = 0,
 ):
     """Split model params, build the optimizer and the initial TrainStateExtended."""
     model = search_model.model
@@ -121,6 +132,7 @@ def setup_train_state(
         min_lr_ratio=train_options.min_lr_ratio,
         agc_clip=train_options.agc_clip,
         optimizer_args=train_options.optimizer_args,
+        lr_step_offset=lr_step_offset,
     )
     state = TrainStateExtended.create(
         apply_fn=model.apply,
@@ -230,10 +242,12 @@ def finalize_training(
     steps: int,
     eval_options: EvalOptions,
     logger: Any,
+    final_step: int | None = None,
     training_metadata: CheckpointTrainingMetadata | None = None,
     output_checkpoint: Path | None = None,
 ) -> None:
     """Save final checkpoint, run closing eval in ``evaluation/final/``, and close logger."""
+    resolved_final_step = steps if final_step is None else final_step
     ctx.search_model.params = state.get_full_eval_params()
     backup_path = os.path.join(logger.log_dir, f"{save_prefix}_final.pkl")
     ctx.search_model.save_model(path=backup_path, training_metadata=training_metadata)
@@ -249,12 +263,12 @@ def finalize_training(
     if ran_final_search_eval:
         run_training_eval(
             ctx=ctx,
-            step=steps,
+            step=resolved_final_step,
             eval_options=eval_options,
             output_dir=Path(logger.log_dir) / "evaluation" / "final",
         )
     elif ctx.accuracy_evaluator is not None and ctx.train_options.accuracy_eval_count > 0:
         final_accuracy = ctx.accuracy_evaluator.evaluate(ctx.search_model.params)
-        ctx.reporter.log_accuracy_only(final_accuracy, step=steps)
+        ctx.reporter.log_accuracy_only(final_accuracy, step=resolved_final_step)
 
     logger.close()

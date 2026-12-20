@@ -383,6 +383,7 @@ class WandbLogger(BaseLogger):
         # Coalesce multiple log calls targeting the same step into one wandb.log commit.
         self._pending_step: int | None = None
         self._pending_payload: dict[str, Any] = {}
+        self._last_committed_step: int | None = None
         try:
             self._wandb = importlib.import_module("wandb")
             init_kwargs: dict[str, Any] = {
@@ -407,12 +408,23 @@ class WandbLogger(BaseLogger):
     def _flush_pending(self) -> None:
         if self.wandb_run and self._pending_payload and self._pending_step is not None:
             self._wandb.log(self._pending_payload, step=self._pending_step)
+            self._last_committed_step = self._pending_step
         self._pending_payload = {}
         self._pending_step = None
 
     def _enqueue(self, payload: Mapping[str, Any], step: int) -> None:
         if not self.wandb_run or not payload:
             return
+        if self._pending_step is not None and step < self._pending_step:
+            raise ValueError(
+                f"WandbLogger received non-monotonic step {step} after pending step "
+                f"{self._pending_step}."
+            )
+        if self._last_committed_step is not None and step <= self._last_committed_step:
+            raise ValueError(
+                f"WandbLogger received non-monotonic step {step} after committed step "
+                f"{self._last_committed_step}."
+            )
         if self._pending_step is not None and self._pending_step != step:
             self._flush_pending()
         self._pending_step = step
@@ -448,12 +460,14 @@ class WandbLogger(BaseLogger):
     def log_histogram(self, tag: str, values: np.ndarray, step: int):
         if self.wandb_run:
             try:
-                self._enqueue({tag: self._wandb.Histogram(values)}, step)
+                histogram = self._wandb.Histogram(values)
             except ValueError as e:
                 print(
                     f"Warning: Could not log histogram '{tag}' to Wandb at step {step}. "
                     f"This is likely due to all values in the histogram being the same. Error: {e}"
                 )
+                return
+            self._enqueue({tag: histogram}, step)
 
     def log_image(self, tag: str, image, step: int, dataformats="HWC"):
         image = np.asarray(image)

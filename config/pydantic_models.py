@@ -403,9 +403,25 @@ class DistTrainOptions(BaseModel):
             "'beam', 'qstar', 'qbeam'). If not provided, a sensible default is chosen per command."
         ),
     )
-    experiment_stage: Literal["integrated", "diffusion_warmup"] = Field(
+    experiment_stage: Literal["integrated", "diffusion_warmup", "td_from_warmup"] = Field(
         "integrated",
         description="Training stage tag used for lineage tracking and preset stage behavior.",
+    )
+    log_step_offset: Optional[int] = Field(
+        None,
+        ge=0,
+        description=(
+            "Optional non-negative outer-loop step offset applied to all loggers, evaluations, "
+            "and checkpoints (None auto-inherits Stage-1 completed_steps in td_from_warmup; 0 disables)."
+        ),
+    )
+    lr_step_offset: Optional[int] = Field(
+        None,
+        ge=0,
+        description=(
+            "Optional non-negative gradient-update offset applied to the optimizer LR schedule "
+            "(None auto-inherits Stage-1 completed_grad_updates in td_from_warmup; 0 disables)."
+        ),
     )
     output_checkpoint: Optional[str] = Field(
         None,
@@ -464,6 +480,8 @@ class DistTrainOptions(BaseModel):
             raise ValueError("save_warmup_checkpoint is only supported with label='warmup_td'.")
         if self.experiment_stage == "diffusion_warmup" and self.label != "diffusion":
             raise ValueError("experiment_stage='diffusion_warmup' requires label='diffusion'.")
+        if self.experiment_stage == "td_from_warmup" and self.label != "td":
+            raise ValueError("experiment_stage='td_from_warmup' requires label='td'.")
         return self
 
 

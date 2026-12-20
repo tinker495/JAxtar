@@ -755,11 +755,12 @@ def _build_lr_schedule(
     warmup_steps: int,
     schedule_name: LRScheduleName,
     min_lr_ratio: float | None,
+    lr_step_offset: int = 0,
 ) -> optax.Schedule:
     init_value = min(1e-6, peak_lr * 1e-3)
 
     if schedule_name == "constant":
-        if warmup_steps <= 0:
+        if lr_step_offset > 0 or warmup_steps <= 0:
             return optax.constant_schedule(peak_lr)
         return optax.schedules.warmup_constant_schedule(
             init_value=init_value,
@@ -769,6 +770,23 @@ def _build_lr_schedule(
 
     if schedule_name == "exponential":
         exp_end_value = None if min_lr_ratio is None else peak_lr * min_lr_ratio
+        if lr_step_offset > 0:
+            # Skip linear warmup and continue exponential decay from the integrated schedule point.
+            decay_offset = max(0, lr_step_offset - warmup_steps)
+            base_decay = optax.schedules.exponential_decay(
+                init_value=peak_lr,
+                transition_steps=5000,
+                decay_rate=0.995,
+                end_value=exp_end_value,
+            )
+            if decay_offset == 0:
+                return base_decay
+
+            def _shifted_exponential(count: jax.typing.ArrayLike) -> jax.Array:
+                step = jnp.asarray(count)
+                return jnp.asarray(base_decay(step + jnp.asarray(decay_offset, dtype=step.dtype)))
+
+            return _shifted_exponential
         if warmup_steps <= 0:
             return optax.schedules.exponential_decay(
                 init_value=peak_lr,
@@ -801,6 +819,7 @@ def setup_optimizer(
     min_lr_ratio: float | None = None,
     agc_clip: float | None = None,
     optimizer_args: Mapping[str, Any] | None = None,
+    lr_step_offset: int = 0,
 ) -> tuple[optax.GradientTransformation, optax.OptState]:
     if optimizer_name not in _OPTIMIZER_SPECS:
         raise ValueError(f"Unknown optimizer: {optimizer_name}")
@@ -809,6 +828,12 @@ def setup_optimizer(
             f"steps ({steps}), one_iter_size ({one_iter_size}), and replay_ratio ({replay_ratio}) "
             "must all be positive."
         )
+    if (
+        isinstance(lr_step_offset, bool)
+        or not isinstance(lr_step_offset, int)
+        or lr_step_offset < 0
+    ):
+        raise ValueError(f"lr_step_offset must be a non-negative integer, got {lr_step_offset!r}")
     if lr_init <= 0.0:
         raise ValueError(f"lr_init must be positive, got {lr_init}")
     weight_decay = 0.0 if weight_decay_size is None else float(weight_decay_size)
@@ -821,7 +846,7 @@ def setup_optimizer(
 
     spec = _OPTIMIZER_SPECS[optimizer_name]
     peak_lr = 1.0 if spec.unit_base_lr else lr_init
-    total_grad_steps = max(1, steps * one_iter_size * replay_ratio)
+    total_grad_steps = max(1, lr_step_offset + steps * one_iter_size * replay_ratio)
     warmup_steps = (
         0
         if total_grad_steps <= 1
@@ -838,6 +863,7 @@ def setup_optimizer(
         warmup_steps=warmup_steps,
         schedule_name=effective_schedule,
         min_lr_ratio=min_lr_ratio,
+        lr_step_offset=lr_step_offset,
     )
 
     extra_args = dict(optimizer_args or {})

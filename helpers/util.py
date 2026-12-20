@@ -1,3 +1,4 @@
+import hashlib
 import json
 import math
 import subprocess
@@ -88,6 +89,15 @@ def convert_to_serializable_dict(obj: Any) -> Any:
         return obj
     except (TypeError, ValueError):
         return str(obj)
+
+
+def compute_file_sha256(path: str | Path) -> str:
+    """Compute the lowercase hexadecimal SHA-256 digest of a file."""
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        while chunk := handle.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def map_kwargs_to_pydantic(

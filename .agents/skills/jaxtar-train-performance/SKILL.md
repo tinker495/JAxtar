@@ -108,13 +108,16 @@ discarded locally, and combined Track A stacking is verified.
    branch (`--body-file` under `$HOME` for snap `gh`, zero `/home/` or `runs/`
    paths). Stack dependent Track B PRs cleanly onto their Track A parent.
    - **Mandatory opt-in PR experiment CLI block:** Every Track B (opt-in) PR
-     body must itself include a self-contained, copy-pasteable preset-first
-     experiment shell list (`uv run distance_train ...` fenced `bash` block
-     with `--logger wandb --logger-project <project> --run-name <arm>`,
-     baseline + surviving pre-screened opt-in arms, and an arm-purpose table,
-     following
+     body must itself include a self-contained, copy-pasteable experiment shell
+     list (`uv run distance_train ...` fenced `bash` block with `--logger wandb
+     --logger-project <project> --run-name <arm>`, baseline + surviving
+     pre-screened opt-in arms, and an arm-purpose table, omitting falsified
+     modes) following
      [`../jaxtar-train-pr-bundle/references/matrix-and-template.md`](../jaxtar-train-pr-bundle/references/matrix-and-template.md)
-     §3 and omitting falsified modes), verified by 1-step CPU CLI smoke before
+     §3 (defaulting TD-only sweeps to the Stage-1 `diffusion_warmup` / Stage-2
+     `td_from_warmup_*` split with global logger/LR step sync, and falling back
+     to warmup-equivalence splits or integrated `diffusion_distance_warmup_*`
+     when warmup itself changes), verified by 1-step CPU CLI smoke before
      publishing — regardless of whether a multi-PR bundle Draft PR is created.
 2. For multiple surviving Track B opt-in PRs whose convergence quality should
    be compared jointly on one checkout, optionally build a compact W&B
