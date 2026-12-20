@@ -114,10 +114,10 @@ discarded locally, and combined Track A stacking is verified.
      pre-screened opt-in arms, and an arm-purpose table, omitting falsified
      modes) following
      [`../jaxtar-train-pr-bundle/references/matrix-and-template.md`](../jaxtar-train-pr-bundle/references/matrix-and-template.md)
-     §3 (defaulting TD-only sweeps to the Stage-1 `diffusion_warmup` / Stage-2
-     `td_from_warmup_*` split with global logger/LR step sync, and falling back
-     to warmup-equivalence splits or integrated `diffusion_distance_warmup_*`
-     when warmup itself changes), verified by 1-step CPU CLI smoke before
+     §3 (pure `diffusion_distance` for model-capacity/architecture/head sweeps,
+     2-stage shared `diffusion_warmup` → `td_from_warmup_*` checkpoint reuse for
+     TD sweeps, and minimum-compute causal-stage sweeps for all other training
+     research), verified by 1-step CPU CLI smoke before
      publishing — regardless of whether a multi-PR bundle Draft PR is created.
 2. For multiple surviving Track B opt-in PRs whose convergence quality should
    be compared jointly on one checkout, optionally build a compact W&B

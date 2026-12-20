@@ -29,15 +29,21 @@ When an open PR targets another feature branch rather than `main` (stacked PR), 
 
 Always inspect the merged worktree's `config/train_presets.py` and `neural_util/blueprints/` rather than relying on memory.
 
-### Preset (`-pre`) Selection and Two-Stage Split Policy
-1. **Default for TD-only sweeps (shared warmup — minimizes total GPU time):** split every shared-warmup sweep into two stages so the 500-step Diffusion Distance warmup runs once instead of repeating on every arm:
-   - **Stage-1 (run once per track):** `-pre diffusion_warmup` with a deterministic `--output-checkpoint <path>` (protected by the pre-training no-clobber guard; omit `--overwrite-checkpoint` in routine re-runs so shared Stage-1 weights cannot be clobbered).
-   - **Stage-2 (branch per arm):** `-pre td_from_warmup_davi` (heuristic) or `-pre td_from_warmup_qlearning` (qfunction) with `--checkpoint <stage1_path>`. Omit `-bp` on Stage-2 because the architecture restores from the checkpoint. Stage-2 automatically inherits `log_step_offset=500`, `lr_step_offset=1024000`, synced `target_*`, non-overlapping PRNG folding, and `stage1_checkpoint_sha256` lineage across W&B, Aim, TensorBoard, and NoOp loggers (`opt_state` starts fresh).
-2. **Exception / fallback for warmup-modifying experiments:** when an experiment changes the warmup phase itself (new backbone/encoder/head architecture, warmup optimizer/LR/weight-decay/batch changes, `--warmup-ratio` ablations, or diffusion target changes):
-   - **Warmup equivalence classes:** emit one Stage-1 `--output-checkpoint` per distinct warmup configuration whenever multiple TD arms share that warmup class.
-   - **Integrated fallback:** use `-pre diffusion_distance_warmup_davi` / `-pre diffusion_distance_warmup_qlearning` directly when ablating `--warmup-ratio` or when a warmup variant has only a single arm.
-3. Override `-pre` for other non-warmup workflows only when a bundled PR specifically tests another preset (e.g., pure `davi`, `qlearning`, `diffusion_distance`) or introduces a new preset in `config/train_presets.py`.
-4. Omit options whose values already match the chosen preset (`-s`, `-db`, `-dmb`, `-ui`, `--label`, `--warmup-ratio`, `-ec`, `--accuracy-eval-count`, `--log-step-offset`, `--lr-step-offset`); pass only flags that introduce or override a different value.
+### Preset (`-pre`) Selection and Experiment-Efficiency Policy
+
+Design every training sweep for **maximum experimental efficiency per compute hour**: match `-pre` strictly to the causal stage under test, amortize shared stages via checkpoints, and never pay for unaffected stages or redundant warmup runs.
+
+| Research Category | Canonical Preset & Sharing Rule | Rationale |
+| --- | --- | --- |
+| **Model capacity / architecture / representation / head / supervised fitting** (new backbones, encoders, heads such as `HLGHead`, width/depth scaling, supervised fitting capacity) | **Pure `-pre diffusion_distance` only** (`label="diffusion"`, `steps=1250`) | Isolates representation capacity, optimization fit, and head synergy without TD bootstrap non-stationarity, target-network variance, or wasted TD stages. |
+| **TD learning research** (backup operators, Bellman targets, double-Q / target update schedules, TD loss/consistency terms, TD-phase sampling) | **2-stage shared warmup:** Stage-1 `-pre diffusion_warmup --output-checkpoint <path>` once per track (or per warmup equivalence class with `>= 2` TD arms) → Stage-2 `-pre td_from_warmup_davi` / `-pre td_from_warmup_qlearning --checkpoint <stage1_path>` | Runs the 500-step Diffusion warmup once and branches all TD arms from identical Stage-1 weights (`stage1_checkpoint_sha256`), cutting total GPU time while preserving `log_step_offset=500`, `lr_step_offset=1024000`, synced `target_*`, and non-overlapping PRNG folding (`opt_state` starts fresh). |
+| **All other training research** (diffusion/dataset sampling, optimizer/LR/regularization, cold-start TD, mixed cohorts) | **Minimum-compute causal-stage preset:** `-pre diffusion_distance` for diffusion/supervised hypotheses; Stage-1/Stage-2 equivalence classes for mixed TD cohorts; `-pre davi` / `-pre qlearning` only when explicitly studying no-warmup cold-start TD; integrated `-pre diffusion_distance_warmup_*` **only** for `--warmup-ratio` ablations or single-arm warmup-modifying TD runs | Eliminates wasted compute on unaffected stages, prevents repeated identical warmup work, and concentrates full-run compute on high-signal arms. |
+
+Operational rules:
+1. **Stage-1 checkpoint protection:** pass a deterministic `--output-checkpoint <path>` on Stage-1 and omit `--overwrite-checkpoint` in routine re-runs so shared Stage-1 weights cannot be clobbered. Omit `-bp` on Stage-2 because the architecture restores from `--checkpoint`.
+2. **Warmup equivalence classes:** whenever a TD sweep also varies warmup inputs (for example, testing multiple TD arms across two architectures or heads), emit one shared Stage-1 `--output-checkpoint` per distinct warmup class that feeds `>= 2` downstream TD arms. Reserve integrated `-pre diffusion_distance_warmup_*` strictly for `--warmup-ratio` ablations or single-arm warmup variants with nothing to amortize.
+3. **Omit preset-default flags:** omit options whose values already match the chosen preset (`-s`, `-db`, `-dmb`, `-ui`, `--label`, `--warmup-ratio`, `-ec`, `--accuracy-eval-count`, `--log-step-offset`, `--lr-step-offset`, or unchanged `HLGHead` defaults); pass only flags that introduce or override a different value.
+4. **Compact-first, high-signal pruning:** start on the smallest representative blueprint (`*-4m`) and canonical puzzle (`rubikscube`), keep lossless (`Gate 0`) PRs globally active on baseline instead of duplicating arms, drop pre-screened losers/high-variance modes locally, and defer full-scale (`14.5M`) or secondary-puzzle tracks until compact runs justify them.
 
 ### Puzzle (`-p`) and Compact Blueprint (`-bp`) Selection
 1. Default puzzle is `rubikscube`. Add an extra puzzle track only when a bundled PR targets a puzzle property absent in `rubikscube` (for example, directed/dead-end transitions such as `sokoban`, or random-goal `-her` variants `*-random`).
@@ -62,7 +68,11 @@ Always inspect the merged worktree's `config/train_presets.py` and `neural_util/
 - Present **Stage-1 (run once)** and **Stage-2 (per-arm branch)** in separate fenced `bash` blocks so re-running a single Stage-2 arm never overwrites Stage-1 and every arm shares the exact same `stage1_checkpoint_sha256`.
 - One self-contained `uv run distance_train ...` command per line (no shell variable interpolation required to copy a single line, and safe to execute top-to-bottom as a batch).
 - Consistent argument order:
-  - Stage-1 (shared warmup, run once):
+  - Model capacity / architecture / head / pure diffusion sweeps (`-pre diffusion_distance`):
+    ```text
+    uv run distance_train <heuristic|qfunction> -p <puzzle> -pre diffusion_distance -bp <compact-blueprint> --logger wandb --logger-project <project> --run-name <arm> [<delta-flags>...]
+    ```
+  - Stage-1 (shared warmup for TD sweeps, run once per track or warmup equivalence class):
     ```text
     uv run distance_train <heuristic|qfunction> -p <puzzle> -pre diffusion_warmup -bp <compact-blueprint> --output-checkpoint <stage1-ckpt-path> --logger wandb --logger-project <project> --run-name <stage1-name>
     ```
@@ -70,7 +80,7 @@ Always inspect the merged worktree's `config/train_presets.py` and `neural_util/
     ```text
     uv run distance_train <heuristic|qfunction> -p <puzzle> -pre <td_from_warmup_davi|td_from_warmup_qlearning> --checkpoint <stage1-ckpt-path> --logger wandb --logger-project <project> --run-name <arm> [<delta-flags>...]
     ```
-  - Integrated fallback (only when modifying warmup itself or ablating `--warmup-ratio`):
+  - Integrated fallback (only for `--warmup-ratio` ablations or single-arm warmup-modifying TD runs):
     ```text
     uv run distance_train <heuristic|qfunction> -p <puzzle> -pre <diffusion_distance_warmup_davi|diffusion_distance_warmup_qlearning> -bp <compact-blueprint> --logger wandb --logger-project <project> --run-name <arm> [<delta-flags>...]
     ```
@@ -125,7 +135,7 @@ uv run distance_train heuristic -p rubikscube -pre td_from_warmup_davi --checkpo
 uv run distance_train heuristic -p rubikscube -pre td_from_warmup_davi --checkpoint checkpoints/<logger_project>_h_stage1.pkl --logger wandb --logger-project <logger_project> --run-name combo-<a-b> <combined-delta-flags>
 ```
 
-> 워밍업 구간 자체를 변경하는 Arm(신규 백본/헤드, 워밍업 옵티마이저·LR·배치 변경, `--warmup-ratio` 어블레이션 등)은 워밍업 동치 클래스별 Stage-1 체크포인트를 분리하거나 통합 `-pre diffusion_distance_warmup_davi`로 실행합니다. Stage-2는 Stage-1 웨이트(`params`+`batch_stats`, 동기화된 `target_*`)만 재사용하고 `opt_state`는 새로 초기화합니다.
+> 모델 커패시티·아키텍처·헤드·표현력 비교는 TD 부트스트랩 없이 `-pre diffusion_distance` 단일 구성으로 수행합니다. TD 리서치는 Stage-1 워밍업 체크포인트(`diffusion_warmup`)를 트랙·워밍업 동치 클래스별로 1회 생성해 Stage-2(`td_from_warmup_*`)에서 최대한 공유하며, 통합 `-pre diffusion_distance_warmup_*`는 `--warmup-ratio` 어블레이션이나 단일 Arm 예외에만 사용합니다. Stage-2는 Stage-1 웨이트(`params`+`batch_stats`, 동기화된 `target_*`)만 재사용하고 `opt_state`는 새로 초기화합니다.
 
 | `--run-name` | 대상 PR | 확인 목적 |
 | --- | --- | --- |

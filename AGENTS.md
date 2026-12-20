@@ -107,7 +107,7 @@ command-list block (baseline vs. opt-in arms plus an arm-purpose table,
 omitting pre-screened losers) directly in the PR body and verify representative
 commands with a CLI smoke before publishing. Training PR sweeps follow
 `.agents/skills/jaxtar-train-pr-bundle/references/matrix-and-template.md` §3
-(defaulting shared-warmup TD sweeps to the 2-stage `diffusion_warmup` →
-`td_from_warmup_*` split with global logger/LR step sync, and splitting per
-warmup equivalence class or falling back to integrated
-`diffusion_distance_warmup_*` when warmup itself changes).
+(pure `diffusion_distance` for model-capacity/architecture/head sweeps,
+2-stage shared `diffusion_warmup` → `td_from_warmup_*` checkpoint reuse for TD
+sweeps, and minimum-compute causal-stage sweeps for all other training
+research).
