@@ -40,7 +40,7 @@ from JAxtar.bi_stars.bi_search_base import (
 from JAxtar.stars.common import resolve_min_expand_states
 from JAxtar.stars.search_base_deferred import DeferredSearchResult
 from JAxtar.utils.batch_switcher import variable_batch_switcher_builder
-from JAxtar.utils.chunked_eval import chunked_masked_eval
+from JAxtar.utils.chunked_eval import build_masked_evaluator
 
 
 def _bi_astar_d_loop_builder(
@@ -75,12 +75,45 @@ def _bi_astar_d_loop_builder(
     statecls = puzzle.State
     action_size = puzzle.action_size
     min_expand_states = resolve_min_expand_states(batch_size, action_size, puzzle.is_reversible)
+    preferred_cap = heuristic.preferred_eval_batch_size
+    flat_size_total = action_size * batch_size
 
+    effective_max = (
+        (action_size - 1) * batch_size
+        if puzzle.is_reversible and action_size >= 2
+        else flat_size_total
+    )
+    masked_heuristic_eval = build_masked_evaluator(
+        heuristic.batched_distance,
+        flat_size=flat_size_total,
+        preferred_batch_size=preferred_cap,
+        effective_max_size=effective_max,
+        clamp_negative=True,
+    )
     variable_heuristic_batch_switcher = variable_batch_switcher_builder(
         heuristic.batched_distance,
         max_batch_size=batch_size,
         min_batch_size=MIN_EVAL_BATCH_SIZE,
         pad_value=jnp.inf,
+        preferred_batch_size=preferred_cap,
+        direct_eval=preferred_cap is None,
+    )
+    backup_k = (
+        batch_size
+        if backward_value_lookahead_k is None
+        else min(int(backward_value_lookahead_k), batch_size, flat_size_total)
+    )
+    backup_switcher = (
+        variable_heuristic_batch_switcher
+        if backup_k == batch_size
+        else variable_batch_switcher_builder(
+            heuristic.batched_distance,
+            max_batch_size=backup_k,
+            min_batch_size=MIN_EVAL_BATCH_SIZE,
+            pad_value=jnp.inf,
+            preferred_batch_size=preferred_cap,
+            direct_eval=preferred_cap is None,
+        )
     )
 
     def init_loop_state(
@@ -219,12 +252,8 @@ def _bi_astar_d_loop_builder(
                     flat_states = neighbour_look_a_head.flatten()
                     flat_need_compute = need_compute.flatten()
 
-                    computed_heuristic_vals = chunked_masked_eval(
-                        lambda s, m: variable_heuristic_batch_switcher(heuristic_params, s, m),
-                        flat_states,
-                        flat_need_compute,
-                        action_size,
-                        sr_batch_size,
+                    computed_heuristic_vals = masked_heuristic_eval(
+                        heuristic_params, flat_states, flat_need_compute
                     ).reshape(action_size, sr_batch_size)
 
                     heuristic_vals = jnp.where(
@@ -266,9 +295,9 @@ def _bi_astar_d_loop_builder(
 
                     def _scan_backup(carry, inputs):
                         succ_slice, cost_slice = inputs
-                        h_succ = variable_heuristic_batch_switcher(
-                            heuristic_params, succ_slice, sel_valid
-                        ).astype(KEY_DTYPE)
+                        h_succ = backup_switcher(heuristic_params, succ_slice, sel_valid).astype(
+                            KEY_DTYPE
+                        )
                         q_est = h_succ + cost_slice.astype(KEY_DTYPE)
                         return carry, q_est
 

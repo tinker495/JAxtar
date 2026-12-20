@@ -38,11 +38,14 @@ def _qbeam_loop_builder(
     denom = max(1, action_size // 2)
     min_keep = 1 if expansion_margin == 0.0 else max(1, beam_width // denom)
     max_depth = max(1, (max_nodes + beam_width - 1) // beam_width)
+    preferred_cap = q_fn.preferred_eval_batch_size
     variable_q_batch_switcher = variable_batch_switcher_builder(
         q_fn.batched_q_value,
         max_batch_size=beam_width,
         min_batch_size=MIN_EVAL_BATCH_SIZE,
         pad_value=jnp.inf,
+        preferred_batch_size=preferred_cap,
+        direct_eval=preferred_cap is None,
     )
 
     if non_backtracking_steps < 0:

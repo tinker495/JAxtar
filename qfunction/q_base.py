@@ -18,6 +18,15 @@ class QFunction(ABC):
     def __init__(self, puzzle: Puzzle):
         self.puzzle = puzzle
 
+    @property
+    def preferred_eval_batch_size(self) -> int | None:
+        """Preferred per-call batch ceiling for accelerator throughput and L2 residency.
+
+        Returns ``None`` for lightweight analytic evaluators that execute fastest in
+        a single unchunked call; neural evaluators return an aligned L2-resident cap.
+        """
+        return None
+
     def prepare_q_parameters(
         self, solve_config: Puzzle.SolveConfig, **kwargs: Any
     ) -> Union[Puzzle.SolveConfig, Any]:
@@ -90,6 +99,14 @@ class QFromHeuristic(QFunction):
         super().__init__(heuristic.puzzle)
         self.heuristic = heuristic
         self.is_fixed = heuristic.is_fixed
+
+    @property
+    def preferred_eval_batch_size(self) -> int | None:
+        cap = self.heuristic.preferred_eval_batch_size
+        if cap is None:
+            return None
+        scaled = cap // max(1, self.puzzle.action_size)
+        return max(128, (scaled // 128) * 128)
 
     def prepare_q_parameters(
         self, solve_config: Puzzle.SolveConfig, **kwargs: Any

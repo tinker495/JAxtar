@@ -7,15 +7,21 @@ helpers live in `common.py`.
 """
 
 from functools import partial
-from typing import Any
+from typing import Any, Callable
 
 import jax
 import jax.numpy as jnp
 import xtructure.numpy as xnp
 from puxle import Puzzle
-from xtructure import base_dataclass
+from xtructure import HashIdx, base_dataclass
 
-from JAxtar.annotate import KEY_DTYPE
+from heuristic.heuristic_base import Heuristic
+from JAxtar.annotate import KEY_DTYPE, MIN_EVAL_BATCH_SIZE
+from JAxtar.utils.batch_switcher import (
+    build_eval_radices,
+    eval_pad_tail,
+    select_radix_branch,
+)
 from JAxtar.stars.common import (
     SEARCH_RESULT_STATIC_FIELDS,
     Current,
@@ -231,72 +237,142 @@ def _unique_sort_merge_and_split(k1, v1, k2, v2, batch_size: int):
     return main_keys, main_vals, overflow_keys, overflow_vals
 
 
-def row_heuristics(
-    heuristic_fn,
-    switcher,
-    params,
-    neighbours,
-    vals: Current,
-    new_states_mask,
-    dist,
-    batch_size: int,
+def build_eager_heuristic_evaluator(
+    heuristic: Heuristic,
+    *,
     action_size: int,
-):
-    """Heuristic values for every action row, calling the network only where states are new.
+    batch_size: int,
+    is_reversible: bool = False,
+) -> Callable[[Any, Puzzle.State, HashIdx, jax.Array, jax.Array], tuple[jax.Array, jax.Array]]:
+    """Build a dynamic heuristic evaluator for prefix-packed eager A*/Bi-A* candidates.
 
-    New states sit at the front of the partitioned batch, so the rows that need the
-    network are a prefix: ``n_full`` all-new rows, then at most one mixed row when
-    ``n_new % batch_size != 0``. Full rows call ``heuristic_fn`` directly inside a
-    bounded while_loop (one host predicate readback per row instead of a lax.cond
-    plus the batch switcher's lax.switch); the mixed row keeps the switcher while
-    preserving cached ``dist`` values on non-new lanes; every other row reads the
-    cached ``dist`` values. A row without new states must keep its cached values:
-    the switcher has no zero branch (``MIN_EVAL_BATCH_SIZE``), so an all-False mask
-    would evaluate the first ``MIN_EVAL_BATCH_SIZE`` entries and pad the rest with
-    ``inf``, dropping improved old candidates from the queue.
+    Expects flattened candidates already partitioned by ``stable_partition_three`` so all
+    new states sit in prefix ``[0, n_new)``. Decouples neural inference batch sizing from
+    the PQ/HashTable ``batch_size`` via ``heuristic.preferred_eval_batch_size``:
 
-    Returns the updated ``dist`` cache and ``heurs`` of shape ``(action_size, batch_size)``.
+    - **Direct mode (analytic, ``preferred_eval_batch_size is None``):** Evaluates all
+      ``action_size * batch_size`` candidates in one unbranched call.
+    - **Single-Loop Multi-Radix mode (neural):** One ``while_loop(cur < n_new)`` over at
+      most three L2-resident radices, updating ``dist`` and cached heuristic values in place
+      inside each radix branch so XLA aliases the carried buffers without extra copies and
+      keeps compiled model traces O(1).
+
+    Returns ``(updated_dist, heurs)`` where ``heurs`` has shape ``(action_size, batch_size)``.
     """
-    n_new = jnp.sum(new_states_mask, dtype=jnp.int32)
-    n_full = n_new // batch_size
-    heurs = dist[vals.hashidx.index]
+    flat_size = action_size * batch_size
+    unflatten_shape = (action_size, batch_size)
+    heuristic_fn = heuristic.batched_distance
+    preferred_cap = heuristic.preferred_eval_batch_size
 
-    def _full_cond(carry):
-        j, _, _ = carry
-        return j < n_full
+    if preferred_cap is None:
 
-    def _full_body(carry):
-        j, dist, heurs = carry
-        row_heur = heuristic_fn(params, xnp.take(neighbours, j, axis=0)).astype(KEY_DTYPE)
-        # cache the heuristic value; each newly inserted state owns one index
-        dist = xnp.update_on_condition(
-            dist, vals.hashidx.index[j], new_states_mask[j], row_heur, unique_indices=True
-        )
-        return j + 1, dist, heurs.at[j].set(row_heur)
+        def direct_eval(
+            params: Any,
+            flat_neighbours: Puzzle.State,
+            flat_hash_idx: HashIdx,
+            flat_new_mask: jax.Array,
+            dist: jax.Array,
+        ) -> tuple[jax.Array, jax.Array]:
+            cached = dist[flat_hash_idx.index]
+            eval_heurs = heuristic_fn(params, flat_neighbours).astype(KEY_DTYPE)
+            dist = xnp.update_on_condition(
+                dist, flat_hash_idx.index, flat_new_mask, eval_heurs, unique_indices=True
+            )
+            heurs = jnp.where(flat_new_mask, eval_heurs, cached).reshape(unflatten_shape)
+            return dist, heurs
 
-    _, dist, heurs = jax.lax.while_loop(
-        _full_cond, _full_body, (jnp.array(0, dtype=jnp.int32), dist, heurs)
+        return direct_eval
+
+    effective_max = (
+        (action_size - 1) * batch_size if is_reversible and action_size >= 2 else flat_size
     )
+    radices, fold_thresholds = build_eval_radices(
+        flat_size,
+        preferred_batch_size=preferred_cap,
+        min_batch_size=min(MIN_EVAL_BATCH_SIZE, flat_size),
+        effective_max_size=effective_max,
+    )
+    pad_tail = eval_pad_tail(flat_size, radices)
+    padded_size = flat_size + pad_tail
 
-    has_mixed_row = jnp.logical_and(n_full < action_size, n_new % batch_size != 0)
-    mixed = jnp.minimum(n_full, action_size - 1)
-    mixed_mask = jnp.logical_and(new_states_mask[mixed], has_mixed_row)
-    # Guard the switcher with has_mixed_row so an exact multiple of batch_size does not
-    # pay a wasted MIN_EVAL_BATCH_SIZE evaluation; preserve cached dists on non-new lanes so
-    # improved old states sharing the mixed row are never overwritten with +inf.
-    mixed_heur = jax.lax.cond(
-        has_mixed_row,
-        lambda _: switcher(params, xnp.take(neighbours, mixed, axis=0), mixed_mask).astype(
-            KEY_DTYPE
-        ),
-        lambda _: heurs[mixed],
-        None,
-    )
-    dist = xnp.update_on_condition(
-        dist, vals.hashidx.index[mixed], mixed_mask, mixed_heur, unique_indices=True
-    )
-    heurs = heurs.at[mixed].set(jnp.where(mixed_mask, mixed_heur, heurs[mixed]))
-    return dist, heurs
+    def multi_radix_eval(
+        params: Any,
+        flat_neighbours: Puzzle.State,
+        flat_hash_idx: HashIdx,
+        flat_new_mask: jax.Array,
+        dist: jax.Array,
+    ) -> tuple[jax.Array, jax.Array]:
+        n_new = jnp.sum(flat_new_mask, dtype=jnp.int32)
+        flat_heurs = dist[flat_hash_idx.index]
+        flat_indices = flat_hash_idx.index
+
+        if pad_tail > 0:
+            padded_neighbours = xnp.pad(flat_neighbours, (0, pad_tail))
+            padded_indices = jnp.pad(flat_indices, (0, pad_tail), constant_values=0)
+            padded_mask = jnp.pad(flat_new_mask, (0, pad_tail), constant_values=False)
+            padded_heurs = jnp.pad(flat_heurs, (0, pad_tail), constant_values=jnp.inf)
+        else:
+            padded_neighbours = flat_neighbours
+            padded_indices = flat_indices
+            padded_mask = flat_new_mask
+            padded_heurs = flat_heurs
+
+        def _make_step(
+            r: int,
+        ) -> Callable[
+            [Any, jax.Array, jax.Array, jax.Array], tuple[jax.Array, jax.Array, jax.Array]
+        ]:
+            step_i32 = jnp.int32(r)
+
+            def _step(
+                params_: Any, cur: jax.Array, cur_dist: jax.Array, cur_heurs: jax.Array
+            ) -> tuple[jax.Array, jax.Array, jax.Array]:
+                st_sl = jax.tree_util.tree_map(
+                    lambda x: jax.lax.dynamic_slice_in_dim(x, cur, r, axis=0), padded_neighbours
+                )
+                idx_sl = jax.lax.dynamic_slice_in_dim(padded_indices, cur, r, axis=0)
+                msk_sl = jax.lax.dynamic_slice_in_dim(padded_mask, cur, r, axis=0)
+                old_sl = jax.lax.dynamic_slice_in_dim(cur_heurs, cur, r, axis=0)
+                vals = heuristic_fn(params_, st_sl).astype(KEY_DTYPE)
+                cur_dist = xnp.update_on_condition(
+                    cur_dist, idx_sl, msk_sl, vals, unique_indices=True
+                )
+                # Preserve cached dists on non-new lanes (improved old states in the final chunk).
+                merged = jnp.where(msk_sl, vals, old_sl)
+                cur_heurs = jax.lax.dynamic_update_slice_in_dim(cur_heurs, merged, cur, axis=0)
+                return cur + step_i32, cur_dist, cur_heurs
+
+            return _step
+
+        def _cond(carry: tuple[jax.Array, jax.Array, jax.Array]) -> jax.Array:
+            cur, _, _ = carry
+            return cur < n_new
+
+        if len(radices) == 1:
+            single_step = _make_step(radices[0])
+
+            def _body(
+                carry: tuple[jax.Array, jax.Array, jax.Array],
+            ) -> tuple[jax.Array, jax.Array, jax.Array]:
+                cur, cur_dist, cur_heurs = carry
+                return single_step(params, cur, cur_dist, cur_heurs)
+        else:
+            branches = tuple(_make_step(r) for r in radices)
+
+            def _body(
+                carry: tuple[jax.Array, jax.Array, jax.Array],
+            ) -> tuple[jax.Array, jax.Array, jax.Array]:
+                cur, cur_dist, cur_heurs = carry
+                branch_idx = select_radix_branch(
+                    cur, n_new - cur, radices, fold_thresholds, padded_size
+                )
+                return jax.lax.switch(branch_idx, branches, params, cur, cur_dist, cur_heurs)
+
+        _, dist, padded_heurs = jax.lax.while_loop(_cond, _body, (jnp.int32(0), dist, padded_heurs))
+        heurs = padded_heurs[:flat_size].reshape(unflatten_shape)
+        return dist, heurs
+
+    return multi_radix_eval
 
 
 def init_eager_loop_state(

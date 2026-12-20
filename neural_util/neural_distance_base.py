@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import Any, ClassVar, Literal, Self
 
@@ -32,6 +33,11 @@ _MODEL_CLASSES = {
     ResMLPSpec: ResMLPModel,
     ConvResSpec: ConvResModel,
 }
+# Target GPU L2 activation working-set budget (~62 MiB fits 64 MiB Ada L2 and stays
+# tight on 50 MiB Hopper / 96 MiB Blackwell without spilling activations to DRAM).
+_GPU_L2_TARGET_BYTES = 62 * 1024 * 1024
+_TPU_PREFERRED_EVAL_BATCH_SIZE = 16384
+_PREFERRED_EVAL_CAPS = (1024, 2048, 4096, 8192, 16384)
 
 
 def _strip_fixed_target(puzzle_dict: dict[str, Any]) -> dict[str, Any]:
@@ -76,6 +82,47 @@ class NeuralDistanceBase:
         }
         self.model = self.model_cls(**self.model_kwargs)
         self.params: Any = None
+
+    @property
+    def preferred_eval_batch_size(self) -> int | None:
+        """L2-resident inference batch ceiling derived analytically from the blueprint."""
+        if jax.default_backend() == "tpu":
+            return _TPU_PREFERRED_EVAL_BATCH_SIZE
+
+        backbone = self.blueprint.backbone
+        if isinstance(backbone, ResMLPSpec):
+            # Peak live bf16 activation footprint per sample across the initial projection
+            # and residual block skip/norm buffers (~2.6x initial_dim vs ~10x hidden_dim).
+            bytes_per_sample = max(
+                2.6 * backbone.initial_dim,
+                10.0 * backbone.hidden_dim * backbone.hidden_node_multiplier,
+            )
+        elif isinstance(backbone, ConvResSpec):
+            enc_spec = jax.eval_shape(
+                self.pre_process,
+                self.puzzle.SolveConfig.default(),
+                self.puzzle.State.default(),
+            )
+            spatial_elems = math.prod(enc_spec.shape[:-1]) * backbone.channels
+            # cuDNN kConvolution thunks break XLA command-buffer capture, so each extra
+            # loop trip pays a host sync; allow ~2x larger chunk ceiling before splitting.
+            bytes_per_sample = max(3.0 * spatial_elems, 10.0 * backbone.dense_dim)
+        else:
+            raise TypeError(f"Unsupported backbone spec for batch sizing: {type(backbone)!r}")
+
+        param_bytes = 0
+        if self.params is not None:
+            param_bytes = sum(
+                int(leaf.size) * int(leaf.dtype.itemsize)
+                for leaf in jax.tree_util.tree_leaves(self.params)
+                if isinstance(leaf, (jax.Array, np.ndarray))
+            )
+        # Layers stream sequentially so only a fraction (~25%) of weights compete with
+        # live activation buffers in L2 at any instant.
+        available_bytes = max(16 * 1024 * 1024, _GPU_L2_TARGET_BYTES - int(0.25 * param_bytes))
+        raw_cap = available_bytes / bytes_per_sample
+        eligible = [cap for cap in _PREFERRED_EVAL_CAPS if cap <= raw_cap]
+        return eligible[-1] if eligible else _PREFERRED_EVAL_CAPS[0]
 
     @staticmethod
     def _validate_goal_compatibility(puzzle: Puzzle, blueprint: Blueprint) -> None:

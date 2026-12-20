@@ -37,11 +37,14 @@ def _qstar_loop_builder(
     dist_sign = -1.0 if pessimistic_update else 1.0
     min_expand_states = resolve_min_expand_states(batch_size, action_size, puzzle.is_reversible)
 
+    preferred_cap = q_fn.preferred_eval_batch_size
     variable_q_batch_switcher = variable_batch_switcher_builder(
         q_fn.batched_q_value,
         max_batch_size=batch_size,
         min_batch_size=MIN_EVAL_BATCH_SIZE,
         pad_value=jnp.inf,
+        preferred_batch_size=preferred_cap,
+        direct_eval=preferred_cap is None,
     )
 
     def init_loop_state(solve_config: Puzzle.SolveConfig, start: Puzzle.State, **kwargs):

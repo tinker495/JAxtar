@@ -39,7 +39,7 @@ from JAxtar.bi_stars.bi_search_base import (
 from JAxtar.stars.common import resolve_min_expand_states
 from JAxtar.stars.search_base_deferred import DeferredSearchResult
 from JAxtar.utils.batch_switcher import variable_batch_switcher_builder
-from JAxtar.utils.chunked_eval import chunked_masked_eval
+from JAxtar.utils.chunked_eval import build_masked_evaluator
 from qfunction.q_base import QFunction
 
 
@@ -78,11 +78,26 @@ def _bi_qstar_loop_builder(
     dist_sign = -1.0 if pessimistic_update else 1.0
     min_expand_states = resolve_min_expand_states(batch_size, action_size, puzzle.is_reversible)
 
+    preferred_cap = q_fn.preferred_eval_batch_size
     variable_q_batch_switcher = variable_batch_switcher_builder(
         q_fn.batched_q_value,
         max_batch_size=batch_size,
         min_batch_size=MIN_EVAL_BATCH_SIZE,
         pad_value=jnp.inf,
+        preferred_batch_size=preferred_cap,
+        direct_eval=preferred_cap is None,
+    )
+    effective_max = (
+        (action_size - 1) * batch_size
+        if puzzle.is_reversible and action_size >= 2
+        else action_size * batch_size
+    )
+    masked_value_eval = build_masked_evaluator(
+        lambda params, s: jnp.min(q_fn.batched_q_value(params, s), axis=-1),
+        flat_size=action_size * batch_size,
+        preferred_batch_size=preferred_cap,
+        effective_max_size=effective_max,
+        clamp_negative=True,
     )
     has_inverse_action_map = puzzle.is_reversible
     backward_use_edge_q = use_backward_q and (
@@ -218,12 +233,8 @@ def _bi_qstar_loop_builder(
                     flat_states = neighbour_look_ahead.flatten()
                     flat_need_compute = need_compute.flatten()
 
-                    computed_heuristic_vals = chunked_masked_eval(
-                        lambda s, m: jnp.min(variable_q_batch_switcher(q_params, s, m), axis=-1),
-                        flat_states,
-                        flat_need_compute,
-                        action_size,
-                        sr_batch_size,
+                    computed_heuristic_vals = masked_value_eval(
+                        q_params, flat_states, flat_need_compute
                     ).reshape(action_size, sr_batch_size)
 
                     dists = jnp.where(this_seen, old_dists, computed_heuristic_vals)

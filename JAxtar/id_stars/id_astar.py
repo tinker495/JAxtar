@@ -31,37 +31,33 @@ from JAxtar.id_stars.search_base import (
     finalize_builder,
     merge_frontier_solution,
 )
-from JAxtar.utils.batch_switcher import variable_batch_switcher_builder
-from JAxtar.utils.chunked_eval import chunked_masked_eval
+from JAxtar.utils.batch_switcher import build_eval_radices, variable_batch_switcher_builder
+from JAxtar.utils.chunked_eval import build_masked_evaluator
+
+
+def _effective_eval_size(
+    action_size: int, batch_size: int, *, is_reversible: bool, non_backtracking_steps: int
+) -> int:
+    if is_reversible and non_backtracking_steps > 0 and action_size >= 2:
+        return (action_size - 1) * batch_size
+    return action_size * batch_size
 
 
 def _build_chunked_heuristic_eval(
-    variable_heuristic_fn,
+    heuristic: Heuristic,
     action_size: int,
     batch_size: int,
+    *,
+    effective_max_size: int | None = None,
 ):
-    """
-    Factory function to create a chunked heuristic evaluation function.
-
-    This avoids code duplication between frontier builder and loop builder.
-    The returned function delegates to the shared ``chunked_masked_eval`` primitive,
-    closing over the heuristic parameters so the primitive stays value-fn generic.
-    """
-
-    def _chunked_heuristic_eval(
-        h_params: Puzzle.SolveConfig,
-        flat_states: Puzzle.State,
-        flat_valid: jnp.ndarray,
-    ) -> jnp.ndarray:
-        return chunked_masked_eval(
-            lambda s, m: variable_heuristic_fn(h_params, s, m),
-            flat_states,
-            flat_valid,
-            action_size,
-            batch_size,
-        )
-
-    return _chunked_heuristic_eval
+    """Build the masked heuristic evaluator shared by ID-A* frontier and DFS."""
+    return build_masked_evaluator(
+        heuristic.batched_distance,
+        flat_size=action_size * batch_size,
+        preferred_batch_size=heuristic.preferred_eval_batch_size,
+        effective_max_size=effective_max_size,
+        clamp_negative=True,
+    )
 
 
 def _id_astar_frontier_builder(
@@ -82,16 +78,15 @@ def _id_astar_frontier_builder(
 
     non_backtracking_steps = validate_non_backtracking_steps(non_backtracking_steps)
 
-    variable_heuristic = variable_batch_switcher_builder(
-        heuristic.batched_distance,
-        max_batch_size=batch_size,
-        min_batch_size=MIN_EVAL_BATCH_SIZE,
-        pad_value=jnp.inf,
-    )
     trail_indices = jnp.arange(non_backtracking_steps, dtype=jnp.int32)
-
+    effective_max = _effective_eval_size(
+        action_size,
+        batch_size,
+        is_reversible=puzzle.is_reversible,
+        non_backtracking_steps=non_backtracking_steps,
+    )
     _chunked_heuristic_eval = _build_chunked_heuristic_eval(
-        variable_heuristic, action_size, batch_size
+        heuristic, action_size, batch_size, effective_max_size=effective_max
     )
 
     def generate_frontier(
@@ -208,7 +203,7 @@ def _id_astar_frontier_builder(
                 batch_size,
             )
 
-            # chunked_masked_eval already clamps values to >= 0.
+            # build_masked_evaluator already clamps values to >= 0.
             flat_h = _chunked_heuristic_eval(h_params, flat_states, flat_valid)
             flat_f = (cost_weight * flat_g + flat_h).astype(KEY_DTYPE)
             f_safe = jnp.where(flat_valid, jnp.nan_to_num(flat_f, nan=1e5, posinf=1e5), jnp.inf)
@@ -260,12 +255,45 @@ def _id_astar_loop_builder(
     trail_indices = jnp.arange(non_backtracking_steps, dtype=jnp.int32)
     action_ids = jnp.arange(action_size, dtype=jnp.int32)
 
-    variable_heuristic_batch_switcher = variable_batch_switcher_builder(
-        heuristic.batched_distance,
-        max_batch_size=batch_size,
-        min_batch_size=MIN_EVAL_BATCH_SIZE,
-        pad_value=jnp.inf,
+    effective_max = _effective_eval_size(
+        action_size,
+        batch_size,
+        is_reversible=puzzle.is_reversible,
+        non_backtracking_steps=non_backtracking_steps,
     )
+    preferred_cap = heuristic.preferred_eval_batch_size
+    if preferred_cap is None:
+        init_switcher = variable_batch_switcher_builder(
+            heuristic.batched_distance,
+            max_batch_size=batch_size,
+            min_batch_size=MIN_EVAL_BATCH_SIZE,
+            pad_value=jnp.inf,
+            direct_eval=True,
+        )
+    else:
+        # Reuse the smallest radix already compiled by _chunked_heuristic_eval so the
+        # one-shot frontier seed never traces extra network batch shapes.
+        shared_radix = build_eval_radices(
+            flat_size,
+            preferred_batch_size=preferred_cap,
+            min_batch_size=min(MIN_EVAL_BATCH_SIZE, flat_size),
+            effective_max_size=effective_max,
+        )[0][-1]
+        if batch_size >= shared_radix:
+            init_switcher = variable_batch_switcher_builder(
+                heuristic.batched_distance,
+                max_batch_size=batch_size,
+                min_batch_size=shared_radix,
+                pad_value=jnp.inf,
+                preferred_batch_size=shared_radix,
+                direct_eval=False,
+            )
+        else:
+
+            def init_switcher(params, states, filled):
+                padded_states = xnp.pad(states[:batch_size], (0, shared_radix - batch_size))
+                vals = jnp.asarray(heuristic.batched_distance(params, padded_states))[:batch_size]
+                return jnp.where(filled[:batch_size], vals, jnp.inf)
 
     generate_frontier = _id_astar_frontier_builder(
         puzzle,
@@ -277,9 +305,7 @@ def _id_astar_loop_builder(
     )
 
     _chunked_heuristic_eval = _build_chunked_heuristic_eval(
-        variable_heuristic_batch_switcher,
-        action_size,
-        batch_size,
+        heuristic, action_size, batch_size, effective_max_size=effective_max
     )
 
     def init_loop_state(solve_config: Puzzle.SolveConfig, start: Puzzle.State, **kwargs):
@@ -298,7 +324,7 @@ def _id_astar_loop_builder(
         search_result, frontier = search_result.initialize_from_frontier(
             frontier,
             cost_weight,
-            variable_heuristic_batch_switcher,
+            init_switcher,
             heuristic_parameters,
         )
 
@@ -376,7 +402,7 @@ def _id_astar_loop_builder(
         # ----------------------------------------------------
 
         # Heuristic Evaluation (No Caching - Re-compute Always)
-        # chunked_masked_eval already clamps values to >= 0.
+        # build_masked_evaluator already clamps values to >= 0.
         flat_h = _chunked_heuristic_eval(params, flat_neighbours, flat_valid)
         flat_f = (cost_weight * flat_g + flat_h).astype(KEY_DTYPE)
 

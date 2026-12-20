@@ -57,11 +57,14 @@ def _id_qstar_frontier_builder(
     non_backtracking_steps = validate_non_backtracking_steps(non_backtracking_steps)
     trail_indices = jnp.arange(non_backtracking_steps, dtype=jnp.int32)
 
+    preferred_cap = q_fn.preferred_eval_batch_size
     variable_q_parent_switcher = variable_batch_switcher_builder(
         q_fn.batched_q_value,
         max_batch_size=batch_size,
         min_batch_size=MIN_EVAL_BATCH_SIZE,
         pad_value=jnp.inf,
+        preferred_batch_size=preferred_cap,
+        direct_eval=preferred_cap is None,
     )
 
     def generate_frontier(
@@ -238,11 +241,14 @@ def _id_qstar_loop_builder(
     trail_indices = jnp.arange(non_backtracking_steps, dtype=jnp.int32)
     action_ids = jnp.arange(action_size, dtype=jnp.int32)
 
+    preferred_cap = q_fn.preferred_eval_batch_size
     variable_q_parent_switcher = variable_batch_switcher_builder(
         q_fn.batched_q_value,
         max_batch_size=batch_size,
         min_batch_size=MIN_EVAL_BATCH_SIZE,
         pad_value=jnp.inf,
+        preferred_batch_size=preferred_cap,
+        direct_eval=preferred_cap is None,
     )
 
     def _min_q(q_params, states, valid_mask):
