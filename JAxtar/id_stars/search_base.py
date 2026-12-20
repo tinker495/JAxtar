@@ -872,6 +872,66 @@ def expand_frontier(
     )
 
 
+FrontierSelector = Callable[[FrontierExpansion], IDFrontier]
+
+
+def build_id_initializer(
+    puzzle: Puzzle,
+    *,
+    batch_size: int,
+    max_nodes: int,
+    max_path_len: int,
+    cost_weight: float,
+    non_backtracking_steps: int,
+    prepare_frontier: Callable[..., tuple[Any, FrontierSelector]],
+    eval_fn: Callable[[Any, Xtructurable, jax.Array], jax.Array],
+) -> Callable[..., IDLoopState]:
+    """Reserve one trace block per frontier row and seed the first DFS threshold."""
+    action_size = puzzle.action_size
+    empty_trail_flat = puzzle.State.default((action_size * batch_size, 0))
+    trail_indices = jnp.arange(non_backtracking_steps, dtype=jnp.int32)
+    cond_bounded = build_frontier_cond(batch_size)
+
+    def init_loop_state(solve_config: Puzzle.SolveConfig, start: Puzzle.State, **kwargs):
+        search_result = IDSearchResult.build(
+            puzzle.State,
+            capacity=max_nodes,
+            action_size=action_size,
+            non_backtracking_steps=non_backtracking_steps,
+            max_path_len=max_path_len,
+            frontier_size=batch_size,
+        )
+
+        params, select = prepare_frontier(solve_config, **kwargs)
+        initial = IDFrontier.initialize_from_start(
+            puzzle, solve_config, start, batch_size, non_backtracking_steps, max_path_len
+        )
+        action_ids = jnp.arange(action_size, dtype=jnp.int32)
+
+        def body_bounded(val: tuple[IDFrontier, jax.Array]):
+            frontier, i = val
+            expansion = expand_frontier(
+                puzzle, solve_config, frontier, action_ids, trail_indices, empty_trail_flat
+            )
+            return select(expansion), i + 1
+
+        frontier, _ = jax.lax.while_loop(
+            cond_bounded, body_bounded, (initial, jnp.array(0, dtype=jnp.int32))
+        )
+        # Re-score selected states even for a solved frontier. Initial writes count once.
+        search_result, frontier = search_result.initialize_from_frontier(
+            frontier, cost_weight, eval_fn, params
+        )
+        return IDLoopState(
+            search_result=search_result,
+            solve_config=solve_config,
+            params=params,
+            frontier=frontier,
+        )
+
+    return init_loop_state
+
+
 def finalize_builder(
     puzzle: Puzzle,
     init_loop: Callable[..., IDLoopState],
