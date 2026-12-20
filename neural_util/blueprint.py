@@ -76,10 +76,10 @@ class ResMLPSpec(BackboneBase):
 class TokenGMLPSpec(BackboneBase):
     input_kind: ClassVar[InputKind] = "tokens"
     kind: Literal["token_gmlp"] = "token_gmlp"
-    d_e: int = Field(16, gt=0)
+    d_e: int = Field(24, gt=0)
     mixer_layers: int = Field(1, ge=0)
-    dim: int = Field(1000, gt=0)
-    ff_dim: int = Field(1000, gt=0)
+    dim: int = Field(1024, gt=0)
+    ff_dim: int = Field(1088, gt=0)
     num_blocks: int = Field(4, gt=0)
 
 

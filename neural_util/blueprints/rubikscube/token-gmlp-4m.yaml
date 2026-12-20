@@ -1,4 +1,5 @@
 base: rubikscube/token-gmlp
 backbone:
+  d_e: 16
   dim: 576
   ff_dim: 512
