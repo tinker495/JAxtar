@@ -8,7 +8,6 @@ import jax
 import jax.core
 import jax.numpy as jnp
 from flax import linen as nn
-from jax.experimental import checkify
 
 from neural_util.basemodel.base import DistanceModel
 from neural_util.blueprint import TokenGMLPSpec
@@ -92,7 +91,8 @@ class _GatedTokenMixBlock(nn.Module):
 class TokenGMLPSwiGLUModel(DistanceModel):
     """Predict from integer IDs in [0, vocab_size).
 
-    Out-of-range IDs raise eagerly or through checkify. Under ordinary JIT their rows return NaN.
+    Out-of-range IDs raise eagerly; under JIT their rows return NaN
+    (catchable via checkify.nan_checks).
     """
 
     cfg: TokenGMLPSpec = TokenGMLPSpec()
@@ -121,7 +121,6 @@ class TokenGMLPSwiGLUModel(DistanceModel):
         all_valid = jnp.all(valid)
         if not isinstance(all_valid, jax.core.Tracer) and not bool(all_valid):
             raise ValueError(f"Token IDs must be in [0, {self.vocab_size}).")
-        checkify.debug_check(all_valid, "Token ID outside the model vocabulary")
 
         bsz, num_tokens = x.shape
         dot_general_cls = self.aqt_dot_general()
@@ -169,4 +168,6 @@ class TokenGMLPSwiGLUModel(DistanceModel):
         )(v)
         logits = self.head_logits(raw)
         mask = valid.reshape(valid.shape + (1,) * (logits.ndim - 2))
-        return jnp.where(mask, logits, jnp.nan)
+        # Pass through add_p (+ -0.0 is IEEE-754 identity and folded by XLA) so
+        # checkify.nan_checks catches OOR NaNs; select_n has no nan_checks rule.
+        return jnp.where(mask, logits, jnp.nan) + jnp.asarray(-0.0, dtype=logits.dtype)

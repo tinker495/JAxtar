@@ -126,11 +126,13 @@ class NeuralDistanceBase:
             )
             num_tokens = int(enc_spec.shape[0])
             # Peak live bf16 activation footprint per sample across embedding
-            # one-hot contraction, optional token mixer (skip + u/v/gate/out),
-            # and SwiGLU residual blocks (skip + norm + gate_up + silu*up).
+            # one-hot contraction, optional token mixer (~4.5 live buffers after
+            # XLA fusion of u/v/gate/out, keeping L2-resident headroom without
+            # spilling wider token grids), and SwiGLU residual blocks
+            # (skip + norm + gate_up + silu*up).
             bytes_per_sample = max(
                 2.0 * num_tokens * (self.model.vocab_size + backbone.d_e),
-                10.0 * num_tokens * backbone.d_e if backbone.mixer_layers > 0 else 0.0,
+                9.0 * num_tokens * backbone.d_e if backbone.mixer_layers > 0 else 0.0,
                 4.0 * backbone.dim + 6.0 * backbone.ff_dim,
             )
             hidden_dim = backbone.dim
