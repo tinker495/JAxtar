@@ -21,7 +21,7 @@ from neural_util.blueprint import (
     blueprint_from_metadata,
 )
 from neural_util.conv_models import ConvResModel
-from neural_util.dtypes import INFERENCE_PARAM_DTYPE, PARAM_DTYPE
+from neural_util.dtypes import DTYPE, INFERENCE_PARAM_DTYPE, PARAM_DTYPE
 from neural_util.param_manager import (
     CheckpointTrainingMetadata,
     align_params_dtype,
@@ -116,8 +116,17 @@ class NeuralDistanceBase:
 
         param_bytes = 0
         if self.params is not None:
+            # Body matmuls compute in DTYPE (bf16), so cap floating weight bytes at DTYPE
+            # width even if master weights stay in fp32; preserve integer leaf widths
+            # (e.g. AQT int8 qvalues).
+            compute_itemsize = int(jnp.dtype(DTYPE).itemsize)
             param_bytes = sum(
-                int(leaf.size) * int(leaf.dtype.itemsize)
+                int(leaf.size)
+                * (
+                    min(int(leaf.dtype.itemsize), compute_itemsize)
+                    if jnp.issubdtype(leaf.dtype, jnp.floating)
+                    else int(leaf.dtype.itemsize)
+                )
                 for leaf in jax.tree_util.tree_leaves(self.params)
                 if isinstance(leaf, (jax.Array, np.ndarray))
             )
