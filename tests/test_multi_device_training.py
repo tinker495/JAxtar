@@ -154,3 +154,175 @@ assert abs(float(loss_1) - float(loss_2)) < 1e-6, f"loss mismatch: {loss_1} vs {
         check=False,
     )
     assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+
+
+# Author: tinker495.
+# Under asymmetric valid target masks across shards (1 valid on device 0 vs. 4 valid on
+# device 1), pmap training with a real Flax ResMLPModel (including BatchNorm batch_stats)
+# must weight by global valid count to match single-device training over the exact same global
+# minibatch, while keeping TrainLogInfo's leading device axis intact for total variance.
+@pytest.mark.multi_device
+def test_ec6_pmap_resmlp_batchnorm_asymmetric_mask_matches_single_device() -> None:
+    import numpy as np
+    import optax
+
+    from neural_util.basemodel import ResMLPModel
+    from neural_util.blueprint import ResMLPSpec
+    from neural_util.heads import ScalarHead
+    from train_util.distance_train_builder import distance_train_builder
+    from train_util.train_state import TrainStateExtended
+
+    assert jax.local_device_count() >= 2, (
+        "Run multi_device tests with XLA_FLAGS=--xla_force_host_platform_device_count=4"
+    )
+    devices = jax.local_devices()[:2]
+    model = ResMLPModel(
+        cfg=ResMLPSpec(Res_N=1, initial_dim=16, hidden_dim=16, norm_fn="batch"),
+        head=ScalarHead(),
+        action_size=1,
+    )
+    # Identical 4-row feature matrix on both shards so BatchNorm computes identical batch
+    # mean/var on 1-device (8 rows) and 2-device (4 + 4 rows), isolating masked-loss weighting.
+    x_half = jax.random.normal(jax.random.PRNGKey(7), (4, 8), dtype=jnp.float32)
+    x_full = jnp.concatenate([x_half, x_half], axis=0)
+    sc_full = jnp.zeros((8,), dtype=jnp.int32)
+    # Asymmetric valid target mask: 1 valid target on shard 0 vs. 4 valid targets on shard 1.
+    targets_full = jnp.array(
+        [10.0, jnp.inf, jnp.inf, jnp.inf, 1.0, 2.0, 3.0, 4.0], dtype=jnp.float32
+    )
+
+    variables = model.init(jax.random.PRNGKey(0), x_half)
+    tx = optax.sgd(0.05)
+    state_1 = TrainStateExtended.create(
+        apply_fn=model.apply,
+        params=variables["params"],
+        batch_stats=variables["batch_stats"],
+        tx=tx,
+    )
+    state_2 = TrainStateExtended.create(
+        apply_fn=model.apply,
+        params=variables["params"],
+        batch_stats=variables["batch_stats"],
+        tx=tx,
+    )
+
+    train_1 = distance_train_builder(
+        minibatch_size=8,
+        model=model,
+        optimizer=tx,
+        preproc_fn=lambda _sc, s: s,
+        target_keys=("distance",),
+        n_devices=1,
+    )
+    train_2 = distance_train_builder(
+        minibatch_size=4,
+        model=model,
+        optimizer=tx,
+        preproc_fn=lambda _sc, s: s,
+        target_keys=("distance",),
+        n_devices=2,
+    )
+    # Restrict pmap to first 2 host devices when running under device_count=4.
+    del devices
+    with jax.default_device(jax.devices("cpu")[0]):
+        st1, loss1, _, _ = train_1(
+            jax.random.PRNGKey(1),
+            {"solve_config": sc_full, "state": x_full, "distance": targets_full},
+            state_1,
+        )
+    sharded = {
+        "solve_config": sc_full.reshape((2, 4)),
+        "state": x_full.reshape((2, 4, 8)),
+        "distance": targets_full.reshape((2, 4)),
+    }
+    st2, loss2, log_infos_2, diag_2 = train_2(jax.random.PRNGKey(1), sharded, state_2)
+
+    assert float(loss2) == pytest.approx(float(loss1), abs=1e-4)
+    for l1, l2 in zip(
+        jax.tree_util.tree_leaves(st1.params),
+        jax.tree_util.tree_leaves(st2.params),
+        strict=True,
+    ):
+        np.testing.assert_allclose(np.asarray(l2), np.asarray(l1), atol=1e-4)
+    for b1, b2 in zip(
+        jax.tree_util.tree_leaves(st1.batch_stats),
+        jax.tree_util.tree_leaves(st2.batch_stats),
+        strict=True,
+    ):
+        np.testing.assert_allclose(np.asarray(b2), np.asarray(b1), atol=1e-4)
+    assert int(diag_2["scalars"]["Diagnostics/health/nonfinite_count"]) == 0
+    # log_infos must preserve the n_devices leading axis for TrainLogInfo total-variance reduction.
+    pred_info = log_infos_2[0]
+    assert pred_info._mean_value.shape == (2,)
+    assert float(pred_info.variance) >= 0.0
+
+
+# Author: tinker495.
+# A loss-only NaN occurring strictly on a non-zero device (device 1) must propagate into
+# diagnostics['scalars']['Diagnostics/health/nonfinite_count'] and the returned loss rather
+# than being dropped when device 0 is sliced, and compile_with_example on pmap_train must
+# compile AOT via .lower() without executing a training epoch.
+@pytest.mark.multi_device
+def test_ec6_pmap_non_device0_nan_diagnostic_and_compile_only_warmup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import numpy as np
+    import optax
+
+    import train_util.distance_train_builder as builder_mod
+    from helpers.jax_compile import compile_with_example
+    from train_util.train_state import TrainStateExtended
+
+    assert jax.local_device_count() >= 2
+
+    runtime_calls = 0
+
+    def _on_runtime_step() -> None:
+        nonlocal runtime_calls
+        runtime_calls += 1
+
+    def _fake_build_loss(_model, _preproc_fn, _loss_type, _loss_args, n_devices=1):
+        del n_devices
+
+        def _loss_fn(params, batch_stats, solve_configs, states, target, key):
+            del solve_configs, key
+            jax.debug.callback(_on_runtime_step)
+            # Zero gradient w.r.t. params, but emit NaN loss strictly when shard tag > 0 (device 1).
+            base = jnp.sum(params["w"] * 0.0)
+            shard_nan = jnp.where(jnp.any(target < 0.0), jnp.nan, jnp.float32(1.0))
+            loss = base + jax.lax.stop_gradient(shard_nan)
+            return loss, (batch_stats, jnp.array(0.0, dtype=jnp.float32))
+
+        return _loss_fn
+
+    monkeypatch.setattr(builder_mod, "build_distance_train_loss", _fake_build_loss)
+
+    tx = optax.sgd(0.1)
+    init_state = TrainStateExtended.create(
+        apply_fn=None,
+        params={"w": jnp.array([1.0, 2.0], dtype=jnp.float32)},
+        tx=tx,
+    )
+    train_2 = builder_mod.distance_train_builder(
+        minibatch_size=2,
+        model=object(),
+        optimizer=tx,
+        preproc_fn=lambda _s, x: x,
+        target_keys=("distance",),
+        n_devices=2,
+    )
+    sharded = {
+        "solve_config": jnp.zeros((2, 2), dtype=jnp.int32),
+        "state": jnp.ones((2, 2), dtype=jnp.float32),
+        # Device 0 has positive targets (finite loss); Device 1 has negative target (NaN loss).
+        "distance": jnp.array([[1.0, 1.0], [-1.0, 1.0]], dtype=jnp.float32),
+    }
+
+    # compile_with_example must use .lower().compile() and execute 0 runtime steps.
+    compile_with_example(train_2, jax.random.PRNGKey(0), sharded, init_state)
+    assert runtime_calls == 0, "compile_with_example executed pmap_train instead of compiling AOT"
+
+    _, loss_2, _, diag_2 = train_2(jax.random.PRNGKey(0), sharded, init_state)
+    assert runtime_calls >= 1
+    assert not np.isfinite(float(loss_2))
+    assert int(diag_2["scalars"]["Diagnostics/health/nonfinite_count"]) >= 1

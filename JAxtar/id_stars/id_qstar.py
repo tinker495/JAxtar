@@ -30,6 +30,7 @@ from JAxtar.id_stars.search_base import (
     build_outer_loop,
     finalize_builder,
 )
+from JAxtar.utils.array_ops import safe_weighted_f
 from JAxtar.utils.batch_switcher import variable_batch_switcher_builder
 from qfunction.q_base import QFunction
 
@@ -82,7 +83,13 @@ def _id_qstar_loop_builder(
             q_vals = frontier_q(params, frontier.states, frontier.valid_mask).astype(KEY_DTYPE)
             q_vals = jnp.where(frontier.valid_mask[:, None], q_vals, jnp.inf)
             q_vals = jnp.maximum(0.0, q_vals).transpose()
-            f_vals = (cost_weight * frontier.costs[jnp.newaxis, :] + q_vals).astype(KEY_DTYPE)
+            f_vals = safe_weighted_f(
+                cost_weight,
+                frontier.costs[jnp.newaxis, :],
+                q_vals,
+                frontier.valid_mask[jnp.newaxis, :],
+                dtype=KEY_DTYPE,
+            )
             return expansion.select(f_vals.reshape((flat_size,)), expansion.eligible_mask())
 
         return params, select
@@ -148,7 +155,13 @@ def _id_qstar_loop_builder(
         q_vals = jnp.where(valid_mask[:, None], q_vals, jnp.inf)
         q_vals = jnp.maximum(0.0, q_vals)
         q_vals = q_vals.transpose()
-        f_vals = (cost_weight * parent_costs[jnp.newaxis, :] + q_vals).astype(KEY_DTYPE)
+        f_vals = safe_weighted_f(
+            cost_weight,
+            parent_costs[jnp.newaxis, :],
+            q_vals,
+            valid_mask[jnp.newaxis, :],
+            dtype=KEY_DTYPE,
+        )
         flat_f = f_vals.reshape((flat_size,))
 
         # --- Optimization: Deduplication (before the bound split, matching id_astar) ---

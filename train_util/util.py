@@ -100,9 +100,20 @@ def build_distance_train_loss(
             valid_mask, per_sample_loss, jnp.asarray(0.0, dtype=per_sample_loss.dtype)
         )
         valid_count = jnp.sum(valid_mask.astype(per_sample_loss.dtype))
-        mean_loss = jnp.sum(masked_loss) / jnp.maximum(
-            valid_count, jnp.asarray(1.0, dtype=per_sample_loss.dtype)
-        )
+        if n_devices > 1:
+            total_valid = jax.lax.psum(valid_count, axis_name="devices")
+            # Scale the local masked sum by n_devices / total_valid so downstream
+            # pmean(grads) and pmean(loss) compute exact global masked averages even
+            # when shards have unequal numbers of valid samples.
+            mean_loss = (
+                jnp.sum(masked_loss)
+                * jnp.asarray(n_devices, dtype=per_sample_loss.dtype)
+                / jnp.maximum(total_valid, jnp.asarray(1.0, dtype=per_sample_loss.dtype))
+            )
+        else:
+            mean_loss = jnp.sum(masked_loss) / jnp.maximum(
+                valid_count, jnp.asarray(1.0, dtype=per_sample_loss.dtype)
+            )
         return mean_loss, (new_batch_stats, log_infos)
 
     return train_loss

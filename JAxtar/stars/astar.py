@@ -24,7 +24,7 @@ from JAxtar.stars.search_base_eager import (
     eager_loop_condition,
     init_eager_loop_state,
 )
-from JAxtar.utils.array_ops import stable_partition_three
+from JAxtar.utils.array_ops import safe_weighted_f, stable_partition_three
 
 
 def _astar_loop_builder(
@@ -192,7 +192,9 @@ def _astar_loop_builder(
             flatten_new_states_mask,
             search_result.dist,
         )
-        neighbour_keys = (cost_weight * vals.cost + neighbour_heurs).astype(KEY_DTYPE)
+        neighbour_keys = safe_weighted_f(
+            cost_weight, vals.cost, neighbour_heurs, final_process_mask, dtype=KEY_DTYPE
+        )
         search_result = insert_priority_queue_batches(
             search_result,
             neighbour_keys,

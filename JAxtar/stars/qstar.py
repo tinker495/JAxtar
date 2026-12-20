@@ -12,6 +12,7 @@ from JAxtar.stars.search_base_deferred import (
     build_deferred_loop_body,
     build_deferred_search,
 )
+from JAxtar.utils.array_ops import safe_weighted_f
 from JAxtar.utils.batch_switcher import variable_batch_switcher_builder
 from qfunction.q_base import QFunction
 
@@ -74,8 +75,7 @@ def qstar_builder(
         q_vals = variable_q_batch_switcher(params, states, filled)
         q_vals = q_vals.transpose().astype(KEY_DTYPE)
 
-        neighbour_keys = (cost_weight * costs + q_vals).astype(KEY_DTYPE)
-        neighbour_keys = jnp.where(filled_tiles, neighbour_keys, jnp.inf)
+        neighbour_keys = safe_weighted_f(cost_weight, costs, q_vals, filled_tiles, dtype=KEY_DTYPE)
 
         dists = q_vals.flatten()
 

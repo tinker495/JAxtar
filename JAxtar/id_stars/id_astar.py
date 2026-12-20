@@ -29,6 +29,7 @@ from JAxtar.id_stars.search_base import (
     build_outer_loop,
     finalize_builder,
 )
+from JAxtar.utils.array_ops import safe_weighted_f
 from JAxtar.utils.batch_switcher import build_eval_radices, variable_batch_switcher_builder
 from JAxtar.utils.chunked_eval import build_masked_evaluator
 
@@ -40,7 +41,9 @@ def _id_astar_frontier_builder(
         def select(expansion: FrontierExpansion) -> IDFrontier:
             valid = expansion.eligible_mask()
             flat_h = evaluate(h_params, expansion.children.state, valid)
-            flat_f = (cost_weight * expansion.children.cost + flat_h).astype(KEY_DTYPE)
+            flat_f = safe_weighted_f(
+                cost_weight, expansion.children.cost, flat_h, valid, dtype=KEY_DTYPE
+            )
             return expansion.select(flat_f, valid)
 
         return h_params, select
@@ -194,7 +197,7 @@ def _id_astar_loop_builder(
         # Heuristic Evaluation (No Caching - Re-compute Always)
         # build_masked_evaluator already clamps values to >= 0.
         flat_h = _chunked_heuristic_eval(params, flat_neighbours, flat_valid)
-        flat_f = (cost_weight * flat_g + flat_h).astype(KEY_DTYPE)
+        flat_f = safe_weighted_f(cost_weight, flat_g, flat_h, flat_valid, dtype=KEY_DTYPE)
 
         flat_batch = IDNodeBatch(
             state=flat_neighbours,

@@ -44,6 +44,7 @@ from JAxtar.stars.common import (
 )
 from JAxtar.stars.search_base_deferred import DeferredEdge, DeferredSearchResult
 from JAxtar.stars.search_base_eager import EagerSearchResult
+from JAxtar.utils.array_ops import safe_weighted_f
 
 
 class MeetingPoint(Xtructurable):
@@ -482,8 +483,10 @@ def bi_termination_condition(
     if terminate_on_first_solution:
         return bi_result.meeting.found
 
-    # Best known path through meeting point (weighted for comparison with PQ keys)
-    meeting_cost_weighted = cost_weight * bi_result.meeting.total_cost
+    # Best known path through meeting point (weighted for comparison with PQ keys).
+    # Guard against 0.0 * inf = NaN before a meeting has been found.
+    meeting_cost = jnp.where(bi_result.meeting.found, bi_result.meeting.total_cost, 0.0)
+    meeting_cost_weighted = jnp.where(bi_result.meeting.found, cost_weight * meeting_cost, jnp.inf)
 
     # Terminate when weighted meeting cost <= both min f-values
     # This proves no unexplored path can be better
@@ -535,13 +538,18 @@ def get_min_f_value(
     costs = current.cost  # g-values
     dists = sr.get_dist(current.hashidx)  # h-values or Q-values
 
-    # f = cost_weight * g + h (matches PQ ordering)
-    f_values = cost_weight * costs + dists
+    # f = cost_weight * g + h (matches PQ ordering, guarded against 0.0 * inf = NaN)
+    f_values = safe_weighted_f(cost_weight, costs, dists, filled)
+    batch_min_f = jnp.min(f_values)
 
-    # Mask out invalid entries
-    f_values = jnp.where(filled, f_values, jnp.inf)
-
-    return jnp.min(f_values)
+    # Also incorporate the remaining unpopped priority-queue minimum so a smaller
+    # queued candidate is never overlooked by the optimality termination check.
+    pq_min_f = jnp.where(
+        sr.priority_queue.size > 0,
+        sr.priority_queue.min_key.astype(batch_min_f.dtype),
+        jnp.inf,
+    )
+    return jnp.minimum(batch_min_f, pq_min_f)
 
 
 def common_bi_loop_condition(
@@ -599,11 +607,13 @@ def initialize_bi_loop_common(
     # Insert both roots into the same table before assigning it to the frontiers.
     table, _, fwd_hash_idx = bi_result.forward.hashtable.insert(start)
     bi_result.forward.cost = bi_result.forward.cost.at[fwd_hash_idx.index].set(0)
+    bi_result.forward.dist = bi_result.forward.dist.at[fwd_hash_idx.index].set(0)
 
     goal = puzzle.solve_config_to_state_transform(solve_config, key=jax.random.PRNGKey(0))
     table, _, bwd_hash_idx = table.insert(goal)
     bi_result.forward.hashtable = bi_result.backward.hashtable = table
     bi_result.backward.cost = bi_result.backward.cost.at[bwd_hash_idx.index].set(0)
+    bi_result.backward.dist = bi_result.backward.dist.at[bwd_hash_idx.index].set(0)
 
     # Register roots in their respective directions.
     bi_result.seen_forward = bi_result.seen_forward.at[fwd_hash_idx.index].set(True)

@@ -39,6 +39,7 @@ from JAxtar.bi_stars.bi_search_base import (
 )
 from JAxtar.stars.common import resolve_min_expand_states
 from JAxtar.stars.search_base_deferred import DeferredSearchResult
+from JAxtar.utils.array_ops import safe_weighted_f
 from JAxtar.utils.batch_switcher import variable_batch_switcher_builder
 from JAxtar.utils.chunked_eval import build_masked_evaluator
 
@@ -269,7 +270,13 @@ def _bi_astar_d_loop_builder(
                     heuristic_vals = jnp.where(filled_tiles, heuristic_vals, jnp.inf)
 
                 if enable_backward_value_lookahead and use_heuristic:
-                    base_keys = (cost_weight * look_a_head_costs + heuristic_vals).astype(KEY_DTYPE)
+                    base_keys = safe_weighted_f(
+                        cost_weight,
+                        look_a_head_costs,
+                        heuristic_vals,
+                        filled_tiles,
+                        dtype=KEY_DTYPE,
+                    )
                     flat_keys = base_keys.flatten()
                     masked_flat_keys = jnp.where(optimal_mask_flat, flat_keys, jnp.inf)
 
@@ -309,8 +316,12 @@ def _bi_astar_d_loop_builder(
                     heur_flat = heur_flat.at[sel_idx].set(updated)
                     heuristic_vals = heur_flat.reshape((action_size, sr_batch_size))
 
-                neighbour_keys = (cost_weight * look_a_head_costs + heuristic_vals).astype(
-                    KEY_DTYPE
+                neighbour_keys = safe_weighted_f(
+                    cost_weight,
+                    look_a_head_costs,
+                    heuristic_vals,
+                    filled_tiles,
+                    dtype=KEY_DTYPE,
                 )
             else:
                 if use_heuristic:
@@ -325,10 +336,11 @@ def _bi_astar_d_loop_builder(
                     heuristic_vals = jnp.zeros_like(costs, dtype=KEY_DTYPE)
                     heuristic_vals = jnp.where(filled_tiles, heuristic_vals, jnp.inf)
 
-                neighbour_keys = (cost_weight * costs + heuristic_vals).astype(KEY_DTYPE)
+                neighbour_keys = safe_weighted_f(
+                    cost_weight, costs, heuristic_vals, filled_tiles, dtype=KEY_DTYPE
+                )
                 optimal_mask = flattened_filled_tiles.reshape(action_size, sr_batch_size)
 
-            neighbour_keys = jnp.where(filled_tiles, neighbour_keys, jnp.inf)
             return neighbour_keys, heuristic_vals, optimal_mask
 
         return _eval_deferred_heuristic

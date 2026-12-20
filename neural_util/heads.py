@@ -118,19 +118,21 @@ class HLGHead(Head):
 
             def get_expectation(mu):
                 cdf_evals = jax.scipy.special.erf((categorial_bins - mu) / (jnp.sqrt(2) * sigma))
-                z = cdf_evals[-1] - cdf_evals[0]
+                z = jnp.maximum(cdf_evals[-1] - cdf_evals[0], 1e-12)
                 bin_probs = (cdf_evals[1:] - cdf_evals[:-1]) / z
                 return jnp.sum(bin_probs * categorial_centers)
 
-            # One Newton step shifts the Gaussian so the truncated mean equals the target.
+            # One bounded Newton step shifts the Gaussian so the truncated mean equals the target
+            # without overshooting into erf-saturated tails where z -> 0 produces NaN.
             exp = get_expectation(target)
             diff = exp - target
             grad = jax.grad(get_expectation)(target)
             grad = jnp.where(jnp.abs(grad) < 1e-6, 1.0, grad)
-            mu_new = target - diff / grad
+            step = jnp.clip(diff / grad, -3.0 * sigma, 3.0 * sigma)
+            mu_new = jnp.clip(target - step, self.vmin, self.vmax)
 
             cdf_evals = jax.scipy.special.erf((categorial_bins - mu_new) / (jnp.sqrt(2) * sigma))
-            z = cdf_evals[-1] - cdf_evals[0]
+            z = jnp.maximum(cdf_evals[-1] - cdf_evals[0], 1e-12)
             bin_probs = cdf_evals[1:] - cdf_evals[:-1]
             return bin_probs / z
 

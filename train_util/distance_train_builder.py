@@ -246,8 +246,11 @@ def distance_train_builder(
                 step_key,
             )
 
+            loss_nonfinite = (~jnp.isfinite(loss)).astype(jnp.int32)
             if n_devices > 1:
                 grads = jax.lax.pmean(grads, axis_name="devices")
+                loss = jax.lax.pmean(loss, axis_name="devices")
+                loss_nonfinite = jax.lax.psum(loss_nonfinite, axis_name="devices")
 
             grad_sq_sums, grad_leaf_sizes, grad_total_size = _tree_leaf_sq_sums(grads)
             grad_sq_total, grad_norm, _, grad_leaf_rms = _sq_sums_to_stats(
@@ -283,7 +286,9 @@ def distance_train_builder(
                     + _tree_nonfinite_count(params)
                 ),
             )
-            nonfinite_count = tree_nonfinite + (~jnp.isfinite(loss)).astype(jnp.int32)
+            nonfinite_count = tree_nonfinite + loss_nonfinite
+            if n_devices > 1:
+                nonfinite_count = jax.lax.pmax(nonfinite_count, axis_name="devices")
 
             relative_update = update_rms / (diag.param_rms + _METRIC_EPSILON)
             relative_update_leaf = update_leaf_rms / (diag.param_leaf_rms + _METRIC_EPSILON)
@@ -377,17 +382,38 @@ def distance_train_builder(
 
     if n_devices > 1:
         mapped_train = jax.pmap(train, in_axes=(0, 0, None), axis_name="devices")
-
-        def pmap_train(key, dataset, state):
-            keys = jax.random.split(key, n_devices)
-            new_state, loss, log_infos, diagnostics = mapped_train(keys, dataset, state)
-            return (
-                jax.tree_util.tree_map(lambda xs: xs[0], new_state),
-                jnp.mean(loss),
-                log_infos,
-                jax.tree_util.tree_map(lambda xs: xs[0], diagnostics),
-            )
-
-        return pmap_train
+        return _PmapTrainFn(mapped_train, n_devices)
 
     return jax.jit(train, donate_argnums=(2,))
+
+
+class _PmapTrainFn:
+    """Data-parallel train callable exposing ``.lower`` for compile-only warmup."""
+
+    def __init__(self, mapped_train: Any, n_devices: int) -> None:
+        self._mapped_train = mapped_train
+        self._n_devices = n_devices
+
+    def lower(
+        self,
+        key: chex.PRNGKey,
+        dataset: dict[str, chex.Array],
+        state: TrainStateExtended,
+    ) -> Any:
+        keys = jax.random.split(key, self._n_devices)
+        return self._mapped_train.lower(keys, dataset, state)
+
+    def __call__(
+        self,
+        key: chex.PRNGKey,
+        dataset: dict[str, chex.Array],
+        state: TrainStateExtended,
+    ):
+        keys = jax.random.split(key, self._n_devices)
+        new_state, loss, log_infos, diagnostics = self._mapped_train(keys, dataset, state)
+        return (
+            jax.tree_util.tree_map(lambda xs: xs[0], new_state),
+            jnp.mean(loss),
+            log_infos,
+            jax.tree_util.tree_map(lambda xs: xs[0], diagnostics),
+        )

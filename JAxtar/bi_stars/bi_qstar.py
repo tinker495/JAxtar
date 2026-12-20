@@ -38,6 +38,7 @@ from JAxtar.bi_stars.bi_search_base import (
 )
 from JAxtar.stars.common import resolve_min_expand_states
 from JAxtar.stars.search_base_deferred import DeferredSearchResult
+from JAxtar.utils.array_ops import safe_weighted_f
 from JAxtar.utils.batch_switcher import variable_batch_switcher_builder
 from JAxtar.utils.chunked_eval import build_masked_evaluator
 from qfunction.q_base import QFunction
@@ -239,7 +240,9 @@ def _bi_qstar_loop_builder(
 
                     dists = jnp.where(this_seen, old_dists, computed_heuristic_vals)
                     dists = jnp.where(filled_tiles, dists, jnp.inf).astype(KEY_DTYPE)
-                    neighbour_keys = (cost_weight * look_ahead_costs + dists).astype(KEY_DTYPE)
+                    neighbour_keys = safe_weighted_f(
+                        cost_weight, look_ahead_costs, dists, filled_tiles, dtype=KEY_DTYPE
+                    )
                 else:
                     if use_q:
                         q_vals = variable_q_batch_switcher(q_params, states, filled)
@@ -295,7 +298,9 @@ def _bi_qstar_loop_builder(
                     optimal_mask = optimal_mask_flat.reshape(action_size, sr_batch_size)
 
                     dists = dists_flat.reshape(action_size, sr_batch_size).astype(KEY_DTYPE)
-                    neighbour_keys = (cost_weight * costs + q_vals).astype(KEY_DTYPE)
+                    neighbour_keys = safe_weighted_f(
+                        cost_weight, costs, q_vals, filled_tiles, dtype=KEY_DTYPE
+                    )
             else:
                 if use_value_heuristic:
                     q_vals = variable_q_batch_switcher(q_params, states, filled)
@@ -313,9 +318,10 @@ def _bi_qstar_loop_builder(
                     dists = q_vals.astype(KEY_DTYPE)
 
                 optimal_mask = flattened_filled_tiles.reshape(action_size, sr_batch_size)
-                neighbour_keys = (cost_weight * costs + dists).astype(KEY_DTYPE)
+                neighbour_keys = safe_weighted_f(
+                    cost_weight, costs, dists, filled_tiles, dtype=KEY_DTYPE
+                )
 
-            neighbour_keys = jnp.where(filled_tiles, neighbour_keys, jnp.inf)
             return neighbour_keys, dists, optimal_mask
 
         return _eval_deferred_q

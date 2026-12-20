@@ -13,6 +13,7 @@ from JAxtar.stars.search_base_deferred import (
     build_deferred_loop_body,
     build_deferred_search,
 )
+from JAxtar.utils.array_ops import safe_weighted_f
 from JAxtar.utils.batch_switcher import variable_batch_switcher_builder
 from JAxtar.utils.chunked_eval import build_masked_evaluator
 
@@ -144,7 +145,9 @@ def astar_d_builder(
             )
             heuristic_vals = jnp.where(filled_tiles, heuristic_vals, jnp.inf).astype(KEY_DTYPE)
 
-            neighbour_keys = (cost_weight * look_a_head_costs + heuristic_vals).astype(KEY_DTYPE)
+            neighbour_keys = safe_weighted_f(
+                cost_weight, look_a_head_costs, heuristic_vals, filled_tiles, dtype=KEY_DTYPE
+            )
         else:
             assert variable_heuristic_batch_switcher is not None
             heuristic_vals = variable_heuristic_batch_switcher(params, states, filled)
@@ -154,7 +157,9 @@ def astar_d_builder(
             )
 
             optimal_mask = flattened_filled_tiles.reshape(action_size, sr_batch_size)
-            neighbour_keys = (cost_weight * costs + heuristic_vals).astype(KEY_DTYPE)
+            neighbour_keys = safe_weighted_f(
+                cost_weight, costs, heuristic_vals, filled_tiles, dtype=KEY_DTYPE
+            )
 
         return neighbour_keys, heuristic_vals, optimal_mask
 

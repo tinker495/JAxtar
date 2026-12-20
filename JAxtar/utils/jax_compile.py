@@ -40,8 +40,7 @@ def warmup_search_fn(fn: Callable[..., Any], *args: Any) -> None:
     lower = getattr(fn, "lower", None)
     if callable(lower):
         lower(*args).compile()
-    else:
-        _block_until_ready(fn(*args))
+        return
     _block_until_ready(fn(*args))
 
 

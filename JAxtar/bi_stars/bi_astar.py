@@ -50,7 +50,7 @@ from JAxtar.stars.common import (
     resolve_min_expand_states,
 )
 from JAxtar.stars.search_base_eager import EagerSearchResult, build_eager_heuristic_evaluator
-from JAxtar.utils.array_ops import stable_partition_three
+from JAxtar.utils.array_ops import safe_weighted_f, stable_partition_three
 
 
 def _bi_astar_loop_builder(
@@ -305,7 +305,13 @@ def _bi_astar_loop_builder(
                 flatten_is_new,
                 search_result.dist,
             )
-            neighbour_keys = (cost_weight * vals.cost + neighbour_heurs).astype(KEY_DTYPE)
+            neighbour_keys = safe_weighted_f(
+                cost_weight,
+                vals.cost,
+                neighbour_heurs,
+                final_process_mask_reshaped,
+                dtype=KEY_DTYPE,
+            )
         else:
             # A fixed-target heuristic cannot score the reverse direction. Every
             # new representative gets the same zero distance, regardless of row.
@@ -316,9 +322,13 @@ def _bi_astar_loop_builder(
                 jnp.zeros_like(flatten_nextcosts),
                 unique_indices=True,
             )
-            neighbour_keys = (
-                cost_weight * vals.cost + search_result.get_dist(vals.hashidx)
-            ).astype(KEY_DTYPE)
+            neighbour_keys = safe_weighted_f(
+                cost_weight,
+                vals.cost,
+                search_result.get_dist(vals.hashidx),
+                final_process_mask_reshaped,
+                dtype=KEY_DTYPE,
+            )
         search_result = insert_priority_queue_batches(
             search_result,
             neighbour_keys,

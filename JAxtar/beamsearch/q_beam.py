@@ -18,6 +18,7 @@ from JAxtar.beamsearch.search_base import (
     non_backtracking_mask,
     select_beam,
 )
+from JAxtar.utils.array_ops import safe_weighted_f
 from JAxtar.utils.batch_switcher import variable_batch_switcher_builder
 from qfunction.q_base import QFunction
 
@@ -98,8 +99,7 @@ def _qbeam_loop_builder(
             jnp.where(child_valid, parent_q.T.astype(KEY_DTYPE), jnp.inf) - transition_cost
         ).astype(KEY_DTYPE)
 
-        scores = (cost_weight * child_costs + q_vals).astype(KEY_DTYPE)
-        scores = jnp.where(child_valid, scores, jnp.inf)
+        scores = safe_weighted_f(cost_weight, child_costs, q_vals, child_valid, dtype=KEY_DTYPE)
 
         flat_states = neighbours.reshape((flat_count,))
         flat_cost = child_costs.reshape((flat_count,))
