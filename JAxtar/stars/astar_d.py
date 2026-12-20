@@ -1,6 +1,5 @@
 from typing import Any
 
-import jax
 import jax.numpy as jnp
 import xtructure.numpy as xnp
 from puxle import Puzzle
@@ -9,32 +8,51 @@ from JAxtar.utils.jax_compile import compile_search_builder
 from heuristic.heuristic_base import Heuristic
 from JAxtar.annotate import KEY_DTYPE, MIN_EVAL_BATCH_SIZE
 from JAxtar.search_build_spec import DEFAULT_SEARCH_BUILD_SPEC, SearchBuildSpec
-from JAxtar.stars.common import resolve_min_expand_states, select_best_solved_idx
 from JAxtar.stars.search_base_deferred import (
     DeferredSearchResult,
-    LoopStateWithStates,
-    deferred_loop_condition,
     build_deferred_loop_body,
-    init_deferred_loop_state,
+    build_deferred_search,
 )
 from JAxtar.utils.batch_switcher import variable_batch_switcher_builder
 from JAxtar.utils.chunked_eval import build_masked_evaluator
 
 
-def _astar_d_loop_builder(
+def astar_d_builder(
     puzzle: Puzzle,
     heuristic: Heuristic,
     batch_size: int = 1024,
     max_nodes: int = int(1e6),
-    expansion_margin: float = jnp.inf,
-    cost_weight: float = 1.0 - 1e-6,
+    spec: SearchBuildSpec = DEFAULT_SEARCH_BUILD_SPEC,
+    *,
     look_ahead_pruning: bool = True,
-    emit_workload_signature: bool = False,
 ):
-    statecls = puzzle.State
+    """
+    Builds and returns a JAX-accelerated A* with deferred insertion (A* deferred).
+
+    By default (``look_ahead_pruning=True``), expanding a state generates its neighbours,
+    prunes duplicates and already-visited states against the hash table, evaluates
+    heuristics on surviving new neighbours, and queues compact ``(parent, action)`` edges
+    into the priority queue while deferring hash-table insertion until an edge is popped.
+    Disabling ``look_ahead_pruning`` recovers canonical parent-scored A* deferred, which
+    delays child generation and heuristic evaluation until pop.
+
+    Args:
+        puzzle: Puzzle instance that defines the problem space and operations.
+        heuristic: Heuristic instance that provides state evaluation.
+        batch_size: Number of states to process in parallel (default: 1024).
+        max_nodes: Maximum number of nodes to explore before terminating (default: 1e6).
+        spec: Shared build-time tuning knobs for search construction.
+        look_ahead_pruning: Enables neighbour look-ahead pruning and child-scored queueing
+            (default: True). Set to False to recover canonical parent-scored A* deferred
+            when transition cost outweighs queue pressure.
+
+    Returns:
+        A function that performs A* with deferred search given a start state and solve configuration.
+    """
+
     action_size = puzzle.action_size
 
-    min_expand_states = resolve_min_expand_states(batch_size, action_size, puzzle.is_reversible)
+    run_search = build_deferred_search(puzzle, batch_size, max_nodes, spec)
     preferred_cap = heuristic.preferred_eval_batch_size
     if look_ahead_pruning:
         effective_max = (
@@ -60,30 +78,6 @@ def _astar_d_loop_builder(
             preferred_batch_size=preferred_cap,
             direct_eval=preferred_cap is None,
         )
-
-    def init_loop_state(solve_config: Puzzle.SolveConfig, start: Puzzle.State, **kwargs):
-        search_result = DeferredSearchResult.build(
-            statecls,
-            batch_size,
-            max_nodes,
-            action_size,
-            expansion_margin=expansion_margin,
-            min_expand_states=min_expand_states,
-            emit_workload_signature=emit_workload_signature,
-            is_reversible=puzzle.is_reversible,
-        )
-        heuristic_parameters = heuristic.prepare_heuristic_parameters(solve_config, **kwargs)
-        return init_deferred_loop_state(
-            puzzle,
-            search_result,
-            solve_config,
-            start,
-            heuristic_parameters,
-            search_result.batch_size,
-        )
-
-    def loop_condition(loop_state: LoopStateWithStates):
-        return deferred_loop_condition(puzzle, loop_state)
 
     def eval_fn(
         puzzle,
@@ -165,54 +159,7 @@ def _astar_d_loop_builder(
         return neighbour_keys, heuristic_vals, optimal_mask
 
     loop_body = build_deferred_loop_body(
-        puzzle, look_ahead_pruning, cost_weight, eval_fn, use_heuristic=True
-    )
-
-    return init_loop_state, loop_condition, loop_body
-
-
-def astar_d_builder(
-    puzzle: Puzzle,
-    heuristic: Heuristic,
-    batch_size: int = 1024,
-    max_nodes: int = int(1e6),
-    spec: SearchBuildSpec = DEFAULT_SEARCH_BUILD_SPEC,
-    *,
-    look_ahead_pruning: bool = True,
-):
-    """
-    Builds and returns a JAX-accelerated A* with deferred insertion (A* deferred).
-
-    By default (``look_ahead_pruning=True``), expanding a state generates its neighbours,
-    prunes duplicates and already-visited states against the hash table, evaluates
-    heuristics on surviving new neighbours, and queues compact ``(parent, action)`` edges
-    into the priority queue while deferring hash-table insertion until an edge is popped.
-    Disabling ``look_ahead_pruning`` recovers canonical parent-scored A* deferred, which
-    delays child generation and heuristic evaluation until pop.
-
-    Args:
-        puzzle: Puzzle instance that defines the problem space and operations.
-        heuristic: Heuristic instance that provides state evaluation.
-        batch_size: Number of states to process in parallel (default: 1024).
-        max_nodes: Maximum number of nodes to explore before terminating (default: 1e6).
-        spec: Shared build-time tuning knobs for search construction.
-        look_ahead_pruning: Enables neighbour look-ahead pruning and child-scored queueing
-            (default: True). Set to False to recover canonical parent-scored A* deferred
-            when transition cost outweighs queue pressure.
-
-    Returns:
-        A function that performs A* with deferred search given a start state and solve configuration.
-    """
-
-    init_loop_state, loop_condition, loop_body = _astar_d_loop_builder(
-        puzzle,
-        heuristic,
-        batch_size,
-        max_nodes,
-        spec.expansion_margin,
-        spec.cost_weight,
-        look_ahead_pruning,
-        spec.emit_workload_signature,
+        puzzle, look_ahead_pruning, spec.cost_weight, eval_fn, use_heuristic=True
     )
 
     def astar_d(
@@ -223,16 +170,8 @@ def astar_d_builder(
         """
         astar_d is the implementation of the A* with deferred search algorithm.
         """
-        loop_state = init_loop_state(solve_config, start, **kwargs)
-        loop_state = jax.lax.while_loop(loop_condition, loop_body, loop_state)
-        search_result = loop_state.search_result
-        current = loop_state.current
-        states = loop_state.states
-        filled = loop_state.filled
-        solved = puzzle.batched_is_solved(solve_config, states)
-        solved = jnp.logical_and(solved, filled)
-        search_result.solved = solved.any()
-        search_result.solved_idx = select_best_solved_idx(current, solved)
-        return search_result
+        return run_search(
+            solve_config, start, loop_body, heuristic.prepare_heuristic_parameters, kwargs
+        )
 
     return compile_search_builder(astar_d, puzzle, spec.show_compile_time, spec.warmup_inputs)

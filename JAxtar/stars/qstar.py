@@ -1,6 +1,5 @@
 from typing import Any
 
-import jax
 import jax.numpy as jnp
 import xtructure.numpy as xnp
 from puxle import Puzzle
@@ -8,34 +7,43 @@ from puxle import Puzzle
 from JAxtar.utils.jax_compile import compile_search_builder
 from JAxtar.annotate import KEY_DTYPE, MIN_EVAL_BATCH_SIZE
 from JAxtar.search_build_spec import DEFAULT_SEARCH_BUILD_SPEC, SearchBuildSpec
-from JAxtar.stars.common import resolve_min_expand_states, select_best_solved_idx
 from JAxtar.stars.search_base_deferred import (
     DeferredSearchResult,
-    LoopStateWithStates,
-    deferred_loop_condition,
     build_deferred_loop_body,
-    init_deferred_loop_state,
+    build_deferred_search,
 )
 from JAxtar.utils.batch_switcher import variable_batch_switcher_builder
 from qfunction.q_base import QFunction
 
 
-def _qstar_loop_builder(
+def qstar_builder(
     puzzle: Puzzle,
     q_fn: QFunction,
     batch_size: int = 1024,
     max_nodes: int = int(1e6),
-    expansion_margin: float = jnp.inf,
-    cost_weight: float = 1.0 - 1e-6,
+    spec: SearchBuildSpec = DEFAULT_SEARCH_BUILD_SPEC,
+    *,
     look_ahead_pruning: bool = True,
     pessimistic_update: bool = True,
-    emit_workload_signature: bool = False,
 ):
-    statecls = puzzle.State
-    action_size = puzzle.action_size
+    """
+    Builds and returns a JAX-accelerated Q* search function.
 
+    Args:
+        puzzle: Puzzle instance that defines the problem space and operations.
+        q_fn: QFunction instance that provides state-action value estimation.
+        batch_size: Number of states to process in parallel (default: 1024).
+        max_nodes: Maximum number of nodes to explore before terminating (default: 1e6).
+        spec: Shared build-time tuning knobs for search construction.
+        look_ahead_pruning: If True, enables neighbour look-ahead pruning for duplicate and cost-based filtering.
+        pessimistic_update: If True, maintains the maximum (pessimistic) Q-value when a duplicate state is found.
+                           If False, uses the minimum (optimistic) Q-value. Default is True.
+
+    Returns:
+        A function that performs Q* search given a start state and solve configuration.
+    """
     dist_sign = -1.0 if pessimistic_update else 1.0
-    min_expand_states = resolve_min_expand_states(batch_size, action_size, puzzle.is_reversible)
+    run_search = build_deferred_search(puzzle, batch_size, max_nodes, spec)
 
     preferred_cap = q_fn.preferred_eval_batch_size
     variable_q_batch_switcher = variable_batch_switcher_builder(
@@ -46,30 +54,6 @@ def _qstar_loop_builder(
         preferred_batch_size=preferred_cap,
         direct_eval=preferred_cap is None,
     )
-
-    def init_loop_state(solve_config: Puzzle.SolveConfig, start: Puzzle.State, **kwargs):
-        search_result = DeferredSearchResult.build(
-            statecls,
-            batch_size,
-            max_nodes,
-            action_size,
-            expansion_margin=expansion_margin,
-            min_expand_states=min_expand_states,
-            emit_workload_signature=emit_workload_signature,
-            is_reversible=puzzle.is_reversible,
-        )
-        q_parameters = q_fn.prepare_q_parameters(solve_config, **kwargs)
-        return init_deferred_loop_state(
-            puzzle,
-            search_result,
-            solve_config,
-            start,
-            q_parameters,
-            search_result.batch_size,
-        )
-
-    def loop_condition(loop_state: LoopStateWithStates):
-        return deferred_loop_condition(puzzle, loop_state)
 
     def eval_fn(
         puzzle,
@@ -141,48 +125,7 @@ def _qstar_loop_builder(
         )
 
     loop_body = build_deferred_loop_body(
-        puzzle, look_ahead_pruning, cost_weight, eval_fn, use_heuristic=False
-    )
-
-    return init_loop_state, loop_condition, loop_body
-
-
-def qstar_builder(
-    puzzle: Puzzle,
-    q_fn: QFunction,
-    batch_size: int = 1024,
-    max_nodes: int = int(1e6),
-    spec: SearchBuildSpec = DEFAULT_SEARCH_BUILD_SPEC,
-    *,
-    look_ahead_pruning: bool = True,
-    pessimistic_update: bool = True,
-):
-    """
-    Builds and returns a JAX-accelerated Q* search function.
-
-    Args:
-        puzzle: Puzzle instance that defines the problem space and operations.
-        q_fn: QFunction instance that provides state-action value estimation.
-        batch_size: Number of states to process in parallel (default: 1024).
-        max_nodes: Maximum number of nodes to explore before terminating (default: 1e6).
-        spec: Shared build-time tuning knobs for search construction.
-        look_ahead_pruning: If True, enables neighbour look-ahead pruning for duplicate and cost-based filtering.
-        pessimistic_update: If True, maintains the maximum (pessimistic) Q-value when a duplicate state is found.
-                           If False, uses the minimum (optimistic) Q-value. Default is True.
-
-    Returns:
-        A function that performs Q* search given a start state and solve configuration.
-    """
-    init_loop_state, loop_condition, loop_body = _qstar_loop_builder(
-        puzzle,
-        q_fn,
-        batch_size,
-        max_nodes,
-        spec.expansion_margin,
-        spec.cost_weight,
-        look_ahead_pruning,
-        pessimistic_update,
-        spec.emit_workload_signature,
+        puzzle, look_ahead_pruning, spec.cost_weight, eval_fn, use_heuristic=False
     )
 
     def qstar(
@@ -193,18 +136,6 @@ def qstar_builder(
         """
         qstar is the implementation of the Q* algorithm.
         """
-        loop_state = init_loop_state(solve_config, start, **kwargs)
-        loop_state = jax.lax.while_loop(loop_condition, loop_body, loop_state)
-
-        search_result = loop_state.search_result
-        current = loop_state.current
-        states = loop_state.states
-        filled = loop_state.filled
-
-        solved = puzzle.batched_is_solved(solve_config, states)
-        solved = jnp.logical_and(solved, filled)
-        search_result.solved = solved.any()
-        search_result.solved_idx = select_best_solved_idx(current, solved)
-        return search_result
+        return run_search(solve_config, start, loop_body, q_fn.prepare_q_parameters, kwargs)
 
     return compile_search_builder(qstar, puzzle, spec.show_compile_time, spec.warmup_inputs)

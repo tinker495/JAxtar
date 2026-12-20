@@ -18,6 +18,7 @@ from puxle import Puzzle
 from xtructure import FieldDescriptor, HashIdx, Xtructurable, base_dataclass
 
 from JAxtar.annotate import ACTION_DTYPE, KEY_DTYPE
+from JAxtar.search_build_spec import SearchBuildSpec
 from JAxtar.stars.common import (
     SEARCH_RESULT_STATIC_FIELDS,
     Current,
@@ -27,7 +28,9 @@ from JAxtar.stars.common import (
     insert_start,
     record_pq_pop,
     reinsert_refill_overflow,
+    resolve_min_expand_states,
     search_continues,
+    select_best_solved_idx,
     select_expansion_batch,
     should_continue_refill,
 )
@@ -486,6 +489,52 @@ def deferred_loop_condition(puzzle: Puzzle, loop_state: LoopStateWithStates):
         loop_state.states,
         loop_state.filled,
     )
+
+
+def build_deferred_search(
+    puzzle: Puzzle, batch_size: int, max_nodes: int, spec: SearchBuildSpec
+) -> Callable[..., DeferredSearchResult]:
+    """Bind the single-direction search limits without retaining the warmup inputs."""
+    statecls = puzzle.State
+    action_size = puzzle.action_size
+    min_expand_states = resolve_min_expand_states(batch_size, action_size, puzzle.is_reversible)
+    expansion_margin = spec.expansion_margin
+    emit_workload_signature = spec.emit_workload_signature
+    loop_condition = partial(deferred_loop_condition, puzzle)
+
+    def run_search(
+        solve_config: Puzzle.SolveConfig,
+        start: Puzzle.State,
+        loop_body: Callable[[LoopStateWithStates], LoopStateWithStates],
+        prepare_parameters: Callable[..., Any],
+        kwargs: dict[str, Any],
+    ) -> DeferredSearchResult:
+        result = DeferredSearchResult.build(
+            statecls,
+            batch_size,
+            max_nodes,
+            action_size,
+            expansion_margin=expansion_margin,
+            min_expand_states=min_expand_states,
+            emit_workload_signature=emit_workload_signature,
+            is_reversible=puzzle.is_reversible,
+        )
+        initial = init_deferred_loop_state(
+            puzzle,
+            result,
+            solve_config,
+            start,
+            prepare_parameters(solve_config, **kwargs),
+            result.batch_size,
+        )
+        final = jax.lax.while_loop(loop_condition, loop_body, initial)
+        solved = jnp.logical_and(puzzle.batched_is_solved(solve_config, final.states), final.filled)
+        result = final.search_result
+        result.solved = solved.any()
+        result.solved_idx = select_best_solved_idx(final.current, solved)
+        return result
+
+    return run_search
 
 
 def build_deferred_loop_body(
