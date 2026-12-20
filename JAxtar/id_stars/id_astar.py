@@ -6,30 +6,27 @@ import xtructure.numpy as xnp
 from puxle import Puzzle
 
 from heuristic.heuristic_base import Heuristic
-from JAxtar.annotate import ACTION_DTYPE, ACTION_PAD, KEY_DTYPE, MIN_EVAL_BATCH_SIZE
+from JAxtar.annotate import ACTION_DTYPE, KEY_DTYPE, MIN_EVAL_BATCH_SIZE
 from JAxtar.search_build_spec import (
     DEFAULT_SEARCH_BUILD_SPEC,
     SearchBuildSpec,
     _require_no_workload_signature,
 )
 from JAxtar.id_stars.id_frontier import (
-    FrontierNodeBatch,
     IDFrontier,
     IDNodeBatch,
     build_flat_children,
-    update_action_history,
     validate_non_backtracking_steps,
 )
 from JAxtar.id_stars.search_base import (
     IDLoopState,
     IDSearchResult,
-    apply_non_backtracking,
     apply_standard_deduplication,
     build_frontier_cond,
     build_inner_cond,
     build_outer_loop,
+    expand_frontier,
     finalize_builder,
-    merge_frontier_solution,
 )
 from JAxtar.utils.batch_switcher import build_eval_radices, variable_batch_switcher_builder
 from JAxtar.utils.chunked_eval import build_masked_evaluator
@@ -70,7 +67,7 @@ def _id_astar_frontier_builder(
 ):
     """
     Returns a function that generates an initial frontier starting from a single state.
-    Uses Batched BFS with in-batch deduplication. (Inlined for ID-A*)
+    Evaluate the heuristic only on eligible children.
     """
     action_size = puzzle.action_size
     flat_size = action_size * batch_size
@@ -112,121 +109,14 @@ def _id_astar_frontier_builder(
         def body_bounded(val: tuple[IDFrontier, jax.Array]):
             frontier, i = val
 
-            states = frontier.states
-            gs = frontier.costs
-            depth = frontier.depths
-            valid = frontier.valid_mask
-            trail = frontier.trail
-            action_history = frontier.action_history
-
-            neighbours, step_costs = puzzle.batched_get_neighbours(solve_config, states, valid)
-
-            (
-                flat_states,
-                flat_g,
-                flat_depth,
-                flat_trail,
-                flat_valid,
-            ) = build_flat_children(
-                neighbours,
-                step_costs,
-                gs,
-                depth,
-                states,
-                trail,
-                action_size,
-                batch_size,
-                flat_size,
-                non_backtracking_steps,
-                empty_trail_flat,
-                valid,
+            expansion = expand_frontier(
+                puzzle, solve_config, frontier, action_ids, trail_indices, empty_trail_flat
             )
-
-            # The frontier keeps the inline history: it is one batch-wide array that never
-            # reaches the stack, and it seeds the arena's immutable prefix.
-            flat_action_history = update_action_history(
-                action_history,
-                depth,
-                action_ids,
-                action_size,
-                batch_size,
-                flat_size,
-                max_path_len,
-            )
-            flat_action_history = jnp.where(
-                flat_valid[:, None],
-                flat_action_history,
-                jnp.full_like(flat_action_history, ACTION_PAD),
-            )
-
-            (
-                any_solved,
-                found_sol_state,
-                found_sol_cost,
-                found_sol_actions,
-                _,
-            ) = IDSearchResult.detect_solution(
-                puzzle,
-                solve_config,
-                flat_states,
-                flat_g,
-                flat_action_history,
-                flat_valid,
-            )
-
-            (
-                new_solved,
-                new_sol_state,
-                new_sol_cost,
-                new_sol_actions,
-            ) = merge_frontier_solution(
-                frontier,
-                any_solved,
-                found_sol_state,
-                found_sol_cost,
-                found_sol_actions,
-            )
-
-            unique_mask = xnp.unique_mask(flat_states, key=flat_g, filled=flat_valid)
-            flat_valid = jnp.logical_and(flat_valid, unique_mask)
-
-            flat_valid = apply_non_backtracking(
-                flat_states,
-                states,
-                trail,
-                depth,
-                flat_valid,
-                non_backtracking_steps,
-                action_size,
-                flat_size,
-                trail_indices,
-                batch_size,
-            )
-
+            valid = expansion.eligible_mask()
             # build_masked_evaluator already clamps values to >= 0.
-            flat_h = _chunked_heuristic_eval(h_params, flat_states, flat_valid)
-            flat_f = (cost_weight * flat_g + flat_h).astype(KEY_DTYPE)
-            f_safe = jnp.where(flat_valid, jnp.nan_to_num(flat_f, nan=1e5, posinf=1e5), jnp.inf)
-
-            flat_batch = FrontierNodeBatch(
-                state=flat_states,
-                cost=flat_g,
-                depth=flat_depth,
-                trail=flat_trail,
-                action_history=flat_action_history,
-            )
-
-            new_frontier = frontier.select_top_k(
-                flat_batch,
-                flat_valid,
-                f_safe,
-                batch_size,
-                new_solved,
-                new_sol_state,
-                new_sol_cost,
-                new_sol_actions,
-            )
-            return (new_frontier, i + 1)
+            flat_h = _chunked_heuristic_eval(h_params, expansion.children.state, valid)
+            flat_f = (cost_weight * expansion.children.cost + flat_h).astype(KEY_DTYPE)
+            return expansion.select(flat_f, valid), i + 1
 
         init_loop = (init_val, jnp.array(0, dtype=jnp.int32))
         final_val = jax.lax.while_loop(cond_bounded, body_bounded, init_loop)
