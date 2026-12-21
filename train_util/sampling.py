@@ -372,16 +372,34 @@ def _offset_parent_indices_for_scan(parent_indices: chex.Array) -> chex.Array:
     return jnp.where(parent_indices >= 0, parent_indices + offsets, parent_indices)
 
 
-def flatten_scanned_paths(paths: dict[str, chex.Array], dataset_size: int) -> dict[str, chex.Array]:
-    """Flatten `jax.lax.scan` outputs of shuffled paths into a dataset batch.
+def _offset_trajectory_indices_for_scan(trajectory_indices: chex.Array) -> chex.Array:
+    """Offset local ``trajectory_indices`` when multiple scanned chunks are concatenated."""
+    if trajectory_indices.ndim != 2 or trajectory_indices.shape[1] == 0:
+        return trajectory_indices
+    has_nonneg = jnp.any(trajectory_indices >= 0, axis=1)
+    chunk_counts = jnp.where(
+        has_nonneg,
+        jnp.max(trajectory_indices, axis=1) + jnp.asarray(1, dtype=trajectory_indices.dtype),
+        jnp.asarray(0, dtype=trajectory_indices.dtype),
+    )
+    offsets = (jnp.cumsum(chunk_counts) - chunk_counts)[:, jnp.newaxis]
+    return jnp.where(trajectory_indices >= 0, trajectory_indices + offsets, trajectory_indices)
 
-    Handles `parent_indices` specially: when multiple chunks are concatenated, parent pointers are
-    offset so they continue to reference the correct row after flattening.
+
+def flatten_scanned_paths(paths: dict[str, chex.Array], dataset_size: int) -> dict[str, chex.Array]:
+    """Flatten ``jax.lax.scan`` outputs of shuffled paths into a dataset batch.
+
+    Offsets per-chunk ``parent_indices`` and ``trajectory_indices`` so pointers and trajectory
+    IDs remain distinct and valid across concatenated chunks.
     """
     dataset_size = int(dataset_size)
     out = dict(paths)
-    if "parent_indices" in out:
+    if "parent_indices" in out and out["parent_indices"] is not None:
         out["parent_indices"] = _offset_parent_indices_for_scan(out["parent_indices"])
+    if "trajectory_indices" in out and out["trajectory_indices"] is not None:
+        out["trajectory_indices"] = _offset_trajectory_indices_for_scan(out["trajectory_indices"])
     for k, v in out.items():
+        if v is None:
+            continue
         out[k] = v.flatten()[:dataset_size]
     return out

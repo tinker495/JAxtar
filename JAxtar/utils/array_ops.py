@@ -1,6 +1,25 @@
+from typing import Any
+
 import chex
 import jax
 import jax.numpy as jnp
+
+
+def safe_weighted_f(
+    cost_weight: float | chex.Array,
+    cost: chex.Array,
+    dist: chex.Array,
+    valid: chex.Array | None = None,
+    *,
+    dtype: Any = None,
+) -> jax.Array:
+    """Compute ``cost_weight * cost + dist`` without triggering ``0.0 * inf = NaN``."""
+    finite = jnp.isfinite(cost) & jnp.isfinite(dist)
+    if valid is not None:
+        finite = finite & valid
+    safe_cost = jnp.where(finite, cost, jnp.asarray(0.0, dtype=cost.dtype))
+    f_val = jnp.where(finite, cost_weight * safe_cost + dist, jnp.inf)
+    return f_val.astype(dtype) if dtype is not None else f_val
 
 
 def batched_state_equal(lhs: object, rhs: object) -> chex.Array:

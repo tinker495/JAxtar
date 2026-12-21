@@ -36,7 +36,7 @@ from JAxtar.solution_trace import (
     SolutionTrace,
     action_pad_int,
 )
-from JAxtar.utils.array_ops import batched_state_equal
+from JAxtar.utils.array_ops import batched_state_equal, safe_weighted_f
 
 
 def apply_non_backtracking(
@@ -656,7 +656,9 @@ class IDSearchResult:
         """
         # Calculate F values for the frontier
         frontier_h = eval_fn(params, frontier.states, frontier.valid_mask).astype(KEY_DTYPE)
-        frontier_f = (cost_weight * frontier.costs + frontier_h).astype(KEY_DTYPE)
+        frontier_f = safe_weighted_f(
+            cost_weight, frontier.costs, frontier_h, frontier.valid_mask, dtype=KEY_DTYPE
+        )
         frontier = replace(frontier, f_scores=frontier_f)
 
         # Initial Bound = min(f) of valid frontier nodes

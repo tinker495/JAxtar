@@ -22,6 +22,7 @@ from JAxtar.beamsearch.search_base import (
     select_beam,
 )
 from JAxtar.utils.batch_switcher import build_eval_radices
+from JAxtar.utils.array_ops import safe_weighted_f
 from JAxtar.utils.chunked_eval import build_masked_evaluator
 
 
@@ -155,8 +156,7 @@ def _heuristic_beam_loop_builder(
             child_valid.reshape(flat_count),
         ).reshape(child_shape)
 
-        scores = (cost_weight * child_costs + dists).astype(KEY_DTYPE)
-        scores = jnp.where(child_valid, scores, jnp.inf)
+        scores = safe_weighted_f(cost_weight, child_costs, dists, child_valid, dtype=KEY_DTYPE)
 
         flat_states = neighbours.reshape((flat_count,))
         flat_cost = child_costs.reshape((flat_count,))
