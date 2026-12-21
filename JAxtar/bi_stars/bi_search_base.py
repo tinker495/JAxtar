@@ -35,14 +35,12 @@ from JAxtar.solution_trace import (
     SolutionTrace,
     action_pad_int,
 )
-from JAxtar.stars.common import (
-    Current,
-    Parent,
-    SearchResult,
-    SearchResultT,
-    insert_priority_queue_batches,
+from JAxtar.stars.common import Current, SearchResult, SearchResultT
+from JAxtar.stars.search_base_deferred import (
+    DeferredEvaluator,
+    DeferredSearchResult,
+    LoopStateWithStates,
 )
-from JAxtar.stars.search_base_deferred import DeferredEdge, DeferredSearchResult
 from JAxtar.stars.search_base_eager import EagerSearchResult
 from JAxtar.utils.array_ops import safe_weighted_f
 
@@ -731,29 +729,12 @@ def build_bi_deferred_expand_direction(
     puzzle: Puzzle,
     cost_weight: float,
     look_ahead_pruning: bool,
-    eval_fn: Any,
+    eval_fn: DeferredEvaluator,
     *,
     is_forward: bool,
     use_heuristic_in_pop: bool,
 ):
-    """
-    Builds the generalized bidirectional deferred expansion logic.
-    This acts as a high-order function replacing _expand_direction_deferred and _expand_direction_q.
-
-    Deferred callback contract:
-        Stars-parity contract:
-
-        `eval_fn(puzzle, search_result, solve_config, params, states, costs, filled_tiles, filled,`
-        `        look_ahead_pruning, cost_weight) -> (neighbour_keys, dists, optimal_mask)`
-
-        - neighbour_keys: (action_size, batch), KEY_DTYPE
-        - dists: (action_size, batch), KEY_DTYPE
-        - optimal_mask: (action_size, batch), bool
-
-        The bidirectional helper owns only orchestration:
-        PQ insertion -> pop_full_with_actions -> post-pop meeting detection.
-    """
-    action_size = puzzle.action_size
+    """Expand one deferred frontier and register meetings in the shared table."""
 
     def _expand_direction(
         bi_result: BiDirectionalSearchResult[DeferredSearchResult],
@@ -771,66 +752,22 @@ def build_bi_deferred_expand_direction(
             search_result = bi_result.backward
             current_solve_config = inverse_solveconfig
 
-        sr_batch_size = search_result.batch_size
-
-        cost = current.cost
-        hash_idx = current.hashidx
-
-        idx_tiles = xnp.tile(hash_idx, (action_size, 1))
-        action = jnp.tile(
-            jnp.arange(action_size, dtype=ACTION_DTYPE)[:, jnp.newaxis],
-            (1, sr_batch_size),
+        frontier = LoopStateWithStates(
+            search_result=search_result,
+            solve_config=current_solve_config,
+            params=params,
+            current=current,
+            states=states,
+            filled=filled,
         )
-        costs = jnp.tile(cost[jnp.newaxis, :], (action_size, 1))
-        filled_tiles = jnp.tile(filled[jnp.newaxis, :], (action_size, 1))
-
-        # Step 1: Evaluation Callback (algorithm-owned pruning/unique/optimal_mask)
-        neighbour_keys, dists, optimal_mask = eval_fn(
-            puzzle,
-            search_result,
-            current_solve_config,
-            params,
-            states,
-            costs,
-            filled_tiles,
-            filled,
-            look_ahead_pruning,
-            cost_weight,
+        edges, keys, mask = frontier.evaluate_edges(
+            puzzle, eval_fn, look_ahead_pruning, cost_weight
+        )
+        search_result = search_result.insert_edges(
+            edges, flat_keys=keys.flatten(), flat_mask=mask.flatten()
         )
 
-        # Step 2: Priority Queue Insertion
-        flattened_vals = DeferredEdge(
-            parent=Parent(hashidx=idx_tiles.flatten(), action=action.flatten()),
-            dist=dists.flatten(),
-        )
-        flattened_keys = neighbour_keys.flatten()
-        flattened_optimal_mask = optimal_mask.flatten()
-        flattened_neighbour_keys = jnp.where(flattened_optimal_mask, flattened_keys, jnp.inf)
-
-        sorted_key, (sorted_vals, sorted_optimal_mask) = xnp.sort_by_key(
-            flattened_neighbour_keys,
-            (flattened_vals, flattened_optimal_mask),
-            axis=0,
-            stable=True,
-        )
-
-        neighbour_keys_reshaped = sorted_key.reshape(action_size, sr_batch_size)
-        vals_reshaped = sorted_vals.reshape((action_size, sr_batch_size))
-        optimal_mask_reshaped = sorted_optimal_mask.reshape(action_size, sr_batch_size)
-
-        # The global sort puts every finite key first, so all finite-key rows
-        # form a prefix that insert_priority_queue_batches can push in one wavefront.
-        search_result = insert_priority_queue_batches(
-            search_result,
-            neighbour_keys_reshaped,
-            vals_reshaped,
-            optimal_mask_reshaped,
-            presorted=True,
-            prefix_rows=True,
-        )
-
-        # Step 3: Pop and commit into the shared hash table. The returned hashidxs are
-        # shared-table slots, so meeting detection needs no extra hash probe.
+        # Pop commits shared-table slots, so meeting detection needs no extra hash probe.
         search_result, new_current, new_states, new_filled = search_result.pop_full_with_actions(
             puzzle=puzzle,
             solve_config=current_solve_config,

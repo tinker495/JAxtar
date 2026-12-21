@@ -35,6 +35,22 @@ from JAxtar.stars.common import (
     should_continue_refill,
 )
 
+DeferredEvaluator = Callable[
+    [
+        Puzzle,
+        "DeferredSearchResult",
+        Puzzle.SolveConfig,
+        Any,
+        Puzzle.State,
+        jax.Array,  # Parent costs per action
+        jax.Array,  # Filled mask per action
+        jax.Array,  # Filled parents
+        bool,
+        float,
+    ],
+    tuple[jax.Array, jax.Array, jax.Array],
+]
+
 
 class DeferredEdge(Xtructurable):
     """A queued (parent, action) edge with its heuristic or Q estimate."""
@@ -59,6 +75,43 @@ class LoopStateWithStates:
     current: Current
     states: Puzzle.State
     filled: jax.Array
+
+    def evaluate_edges(
+        self,
+        puzzle: Puzzle,
+        eval_fn: DeferredEvaluator,
+        look_ahead_pruning: bool,
+        cost_weight: float,
+    ) -> tuple[DeferredEdge, jax.Array, jax.Array]:
+        """Pair flat action-major edges with the evaluator's priorities and selection.
+
+        The evaluator scores (action, batch) rows and may return a flat mask.
+        Queue keys must stay separate from distances adjusted for previously seen states.
+        """
+        action_size = self.search_result.action_size
+        repeats = (action_size, 1)
+        indices = xnp.tile(self.current.hashidx, repeats)
+        actions = jnp.tile(
+            jnp.arange(action_size, dtype=ACTION_DTYPE)[:, jnp.newaxis],
+            (1, self.search_result.batch_size),
+        )
+        keys, dists, mask = eval_fn(
+            puzzle,
+            self.search_result,
+            self.solve_config,
+            self.params,
+            self.states,
+            jnp.tile(self.current.cost[jnp.newaxis, :], repeats),
+            jnp.tile(self.filled[jnp.newaxis, :], repeats),
+            self.filled,
+            look_ahead_pruning,
+            cost_weight,
+        )
+        edges = DeferredEdge(
+            parent=Parent(hashidx=indices.flatten(), action=actions.flatten()),
+            dist=dists.flatten(),
+        )
+        return edges, keys, mask  # The two loops trace key and mask flattening in different orders.
 
 
 @base_dataclass(static_fields=SEARCH_RESULT_STATIC_FIELDS + ("estimated_successors",))
@@ -133,6 +186,28 @@ class DeferredSearchResult(SearchResult):
         wherever hash occupancy itself is meant.
         """
         return self.hashtable.size * self.estimated_successors
+
+    def insert_edges(
+        self, edges: DeferredEdge, *, flat_keys: jax.Array, flat_mask: jax.Array
+    ) -> "DeferredSearchResult":
+        """Queue flat edges in priority order, preserving action-major order on ties."""
+        # Selected keys can be infinite. Keep the evaluator's mask for workload counters.
+        keys, (edges, mask) = xnp.sort_by_key(
+            jnp.where(flat_mask, flat_keys, jnp.inf),
+            (edges, flat_mask),
+            axis=0,
+            stable=True,
+        )
+        # The global sort puts all finite keys in a prefix, including a partial last row.
+        shape = (self.action_size, self.batch_size)
+        return insert_priority_queue_batches(
+            self,
+            keys.reshape(shape),
+            edges.reshape(shape),
+            mask.reshape(shape),
+            presorted=True,
+            prefix_rows=True,
+        )
 
     def pop_full_with_actions(
         search_result,
@@ -541,84 +616,24 @@ def build_deferred_loop_body(
     puzzle: Puzzle,
     look_ahead_pruning: bool,
     cost_weight: float,
-    eval_fn: Callable,  # Returns neighbour_keys, dists, optimal_mask (or handles its own pruning)
+    eval_fn: DeferredEvaluator,
     use_heuristic: bool = False,
 ):
-    def loop_body(loop_state: LoopStateWithStates):
-        search_result = loop_state.search_result
-        solve_config = loop_state.solve_config
-        params = loop_state.params
-        cost = loop_state.current.cost
-        hash_idx = loop_state.current.hashidx
-        filled = loop_state.filled
-        states = loop_state.states
-
-        action_size = search_result.action_size
-        sr_batch_size = search_result.batch_size
-        idx_tiles = xnp.tile(hash_idx, (action_size, 1))  # [action_size, batch_size, ...]
-        action = jnp.tile(
-            jnp.arange(action_size, dtype=ACTION_DTYPE)[:, jnp.newaxis],
-            (1, sr_batch_size),
-        )  # [n_neighbours, batch_size]
-        costs = jnp.tile(cost[jnp.newaxis, :], (action_size, 1))  # [action_size, batch_size]
-        filled_tiles = jnp.tile(
-            filled[jnp.newaxis, :], (action_size, 1)
-        )  # [action_size, batch_size]
-
-        # Inject standard computations, delegate to eval_fn for Q-value / Heuristic specific logic
-        neighbour_keys, dists, optimal_mask = eval_fn(
-            puzzle,
-            search_result,
-            solve_config,
-            params,
-            states,
-            costs,
-            filled_tiles,
-            filled,
-            look_ahead_pruning,
-            cost_weight,
+    def loop_body(loop_state: LoopStateWithStates) -> LoopStateWithStates:
+        edges, keys, mask = loop_state.evaluate_edges(
+            puzzle, eval_fn, look_ahead_pruning, cost_weight
         )
-
-        flattened_vals = DeferredEdge(
-            parent=Parent(hashidx=idx_tiles.flatten(), action=action.flatten()),
-            dist=dists.flatten(),
-        )
-
-        flattened_optimal_mask = optimal_mask.flatten()
-        flattened_neighbour_keys = jnp.where(
-            flattened_optimal_mask, neighbour_keys.flatten(), jnp.inf
-        )
-
-        # Globally sort all finite keys into prefix rows for single-wavefront insert.
-        sorted_key, (sorted_vals, optimal_mask_sorted) = xnp.sort_by_key(
-            flattened_neighbour_keys,
-            (flattened_vals, flattened_optimal_mask),
-            axis=0,
-            stable=True,
-        )
-
-        neighbour_keys_out = sorted_key.reshape(action_size, sr_batch_size)
-        vals_out = sorted_vals.reshape((action_size, sr_batch_size))
-        optimal_mask_out = optimal_mask_sorted.reshape(action_size, sr_batch_size)
-
-        # The global sort put every finite key first, so the rows holding
-        # candidates are a prefix: one multi-row insert of those rows.
-        search_result = insert_priority_queue_batches(
-            search_result,
-            neighbour_keys_out,
-            vals_out,
-            optimal_mask_out,
-            presorted=True,
-            prefix_rows=True,
+        search_result = loop_state.search_result.insert_edges(
+            edges, flat_mask=mask.flatten(), flat_keys=keys.flatten()
         )
         search_result, min_val, next_states, next_filled = search_result.pop_full_with_actions(
-            puzzle=puzzle, solve_config=solve_config, use_heuristic=use_heuristic
+            puzzle=puzzle, solve_config=loop_state.solve_config, use_heuristic=use_heuristic
         )
 
         return LoopStateWithStates(
             search_result=search_result,
-            solve_config=solve_config,
-            params=params,
+            solve_config=loop_state.solve_config,
+            params=loop_state.params,
             current=min_val,
             states=next_states,
             filled=next_filled,
