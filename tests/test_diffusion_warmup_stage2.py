@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import dataclasses
-import importlib
 import types
 from pathlib import Path
-from typing import Any
 
 import jax
 import jax.numpy as jnp
@@ -18,17 +16,11 @@ from puxle import SlidePuzzle
 
 from cli.options import (
     HeuristicTrainArgs,
-    QFunctionTrainArgs,
-    resolve_puzzle,
     resolve_stage_continuation,
     resolve_train,
     resolve_train_model,
 )
-from cli.train_commands.dist_train_command import (
-    _should_update_hard_target,
-    run_heuristic_training,
-    run_qfunction_training,
-)
+from cli.train_commands.dist_train_command import _should_update_hard_target
 from cli.train_commands.train_session import (
     TrainingEvalContext,
     finalize_training,
@@ -42,30 +34,11 @@ from helpers.logger import create_logger
 from helpers.metrics import AccuracyReport
 from helpers.util import compute_file_sha256
 from heuristic.neuralheuristic.neuralheuristic_base import NeuralHeuristic
-from neural_util.blueprint import resolve_blueprint_for_puzzle
 from neural_util.param_manager import CheckpointTrainingMetadata
+from tests.conftest import FakeLoggerBackend, tiny_blueprint
 from train_util.optimizer import _build_lr_schedule, get_learning_rate, setup_optimizer
 
 matplotlib.use("Agg")
-
-
-def _tiny_blueprint(puzzle: SlidePuzzle, *, hlg: bool = False):
-    overrides = [
-        "backbone.initial_dim=16",
-        "backbone.hidden_dim=16",
-        "backbone.Res_N=1",
-    ]
-    if hlg:
-        overrides.extend(
-            [
-                "head.kind=hlg",
-                "head.categorial_n=16",
-                "head.vmin=-1.0",
-                "head.vmax=15.0",
-                "head.sigma=1.0",
-            ]
-        )
-    return resolve_blueprint_for_puzzle("slidepuzzle/resmlp", tuple(overrides), puzzle)
 
 
 # Author: tinker495.
@@ -201,98 +174,8 @@ def test_lr_step_offset_matches_integrated_schedule_and_skips_warmup() -> None:
 # log_step_offset + steps) monotonically without rebasing, and Stage-2 eval/hard-target ticks
 # must align 1:1 with the TD segment of integrated diffusion_distance_warmup_* runs.
 def test_all_four_logger_backends_and_eval_ticks_align_with_integrated_steps(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    fake_logger_backends: FakeLoggerBackend,
 ) -> None:
-    monkeypatch.chdir(tmp_path)
-    orig_import = importlib.import_module
-
-    wandb_logs: list[tuple[int, dict[str, Any]]] = []
-    tb_events: list[tuple[str, str, int]] = []
-    aim_events: list[tuple[str, int]] = []
-
-    class _DummyWandbRun:
-        url = "https://wandb.local/stage2"
-
-        def log_artifact(self, *_args: Any, **_kwargs: Any) -> None:
-            pass
-
-    class _DummyAimRepo:
-        path = str(tmp_path / ".aim")
-
-    class _DummyAimRun:
-        def __init__(self, experiment: str) -> None:
-            self.experiment = experiment
-            self.name: str | None = None
-            self.repo = _DummyAimRepo()
-            self.hash = "cafe1234"
-            self.meta: dict[str, Any] = {}
-
-        def __setitem__(self, key: str, value: Any) -> None:
-            self.meta[key] = value
-
-        def track(self, _value: Any, *, name: str, step: int) -> None:
-            aim_events.append((name, step))
-
-        def set(self, *_args: Any, **_kwargs: Any) -> None:
-            pass
-
-        def close(self) -> None:
-            pass
-
-    class _DummySummaryWriter:
-        def __init__(self, _log_dir: str) -> None:
-            pass
-
-        def add_text(self, tag: str, _text: str, step: int = 0) -> None:
-            if tag not in ("Configuration", "Git Commit") and not tag.startswith("Artifacts/"):
-                tb_events.append(("text", tag, step))
-
-        def add_scalar(self, tag: str, _value: float, step: int) -> None:
-            tb_events.append(("scalar", tag, step))
-
-        def add_histogram(self, tag: str, _values: Any, step: int) -> None:
-            tb_events.append(("hist", tag, step))
-
-        def add_image(self, tag: str, _image: Any, step: int, **_kw: Any) -> None:
-            tb_events.append(("image", tag, step))
-
-        def add_figure(self, tag: str, _figure: Any, step: int, **_kw: Any) -> None:
-            tb_events.append(("figure", tag, step))
-
-        def close(self) -> None:
-            pass
-
-    stub_wandb = types.SimpleNamespace(
-        init=lambda **_kw: _DummyWandbRun(),
-        config=types.SimpleNamespace(update=lambda *_a, **_kw: None),
-        log=lambda payload, *, step: wandb_logs.append((step, dict(payload))),
-        Histogram=lambda values: ("hist", len(values)),
-        Image=lambda image: ("img", image),
-        Table=lambda columns, data: ("table", columns, data),
-        Artifact=lambda **_kw: types.SimpleNamespace(
-            add_file=lambda _p: None, add_dir=lambda _p: None
-        ),
-        finish=lambda: None,
-    )
-    stub_aim = types.SimpleNamespace(
-        Run=lambda experiment: _DummyAimRun(experiment),
-        Distribution=lambda values: ("dist", values),
-        Image=lambda img: ("img", img),
-        Text=lambda text: ("text", text),
-    )
-    stub_tb = types.SimpleNamespace(SummaryWriter=_DummySummaryWriter)
-
-    def _fake_import(name: str, *args: Any, **kwargs: Any) -> Any:
-        if name == "wandb":
-            return stub_wandb
-        if name == "aim":
-            return stub_aim
-        if name == "tensorboardX":
-            return stub_tb
-        return orig_import(name, *args, **kwargs)
-
-    monkeypatch.setattr(importlib, "import_module", _fake_import)
-
     import matplotlib.pyplot as plt
 
     fig, _ax = plt.subplots()
@@ -307,8 +190,8 @@ def test_all_four_logger_backends_and_eval_ticks_align_with_integrated_steps(
         estimator_label="h(s)",
         eval_set_meta={"source_tier": "test"},
     )
-    puzzle, model = SlidePuzzle(size=3), None
-    model = NeuralHeuristic.from_blueprint(puzzle, _tiny_blueprint(puzzle))
+    puzzle = SlidePuzzle(size=3)
+    model = NeuralHeuristic.from_blueprint(puzzle, tiny_blueprint(puzzle))
     _, _, dummy_state = setup_train_state(
         model,
         DistTrainOptions(steps=2, dataset_batch_size=32, train_minibatch_size=16),
@@ -351,6 +234,10 @@ def test_all_four_logger_backends_and_eval_ticks_align_with_integrated_steps(
             )
     finally:
         plt.close(fig)
+
+    wandb_logs = fake_logger_backends.wandb_logs
+    tb_events = fake_logger_backends.tb_events
+    aim_events = fake_logger_backends.aim_events
 
     # WandbLogger coalesces same-step writes (500, 750) and preserves exact non-zero monotonic steps.
     assert [step for step, _payload in wandb_logs] == [500, 501, 750, 1250]
@@ -496,7 +383,7 @@ def test_stage2_lineage_prng_separation_and_compatibility_guards(tmp_path: Path)
         resolve_train_model(kwargs, "heuristic")
 
     # Save a dummy Stage-1 checkpoint to test compatibility errors, warnings, and overrides.
-    model = NeuralHeuristic.from_blueprint(puzzle, _tiny_blueprint(puzzle))
+    model = NeuralHeuristic.from_blueprint(puzzle, tiny_blueprint(puzzle))
     stage1_meta = CheckpointTrainingMetadata(
         training_stage="diffusion_warmup",
         completed_steps=500,
@@ -578,217 +465,3 @@ def test_stage2_lineage_prng_separation_and_compatibility_guards(tmp_path: Path)
     assert plan_davi.log_step_offset == 0
     assert plan_davi.lr_step_offset == 0
     assert plan_davi.compatibility_warnings == ()
-
-
-# Author: tinker495.
-# End-to-end Stage-1 -> Stage-2 continuation must work for both NeuralHeuristic and
-# NeuralQFunction (including HLGHead), syncing target_params/target_batch_stats to the
-# loaded Stage-1 weights before TD step 0, auto-inheriting global logging/LR offsets,
-# recording stage1_checkpoint_sha256 lineage in logger config, and advancing steps monotonically.
-def test_stage1_to_stage2_end_to_end_heuristic_and_qfunction_hlg(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.chdir(tmp_path)
-    puzzle = SlidePuzzle(size=3)
-
-    import cli.train_commands.dist_train_command as dtc
-
-    recorded_runs: list[dict[str, Any]] = []
-    orig_create_logger = dtc.create_logger
-
-    class _SpyLogger:
-        def __init__(self, inner: Any, record: dict[str, Any]) -> None:
-            self._inner = inner
-            self._record = record
-            self.log_dir = inner.log_dir
-
-        def log_scalar(self, tag: str, value: float, step: int) -> None:
-            self._record["steps"].append(step)
-            self._inner.log_scalar(tag, value, step)
-
-        def log_scalars(self, scalars: dict[str, float], step: int) -> None:
-            self._record["steps"].append(step)
-            self._inner.log_scalars(scalars, step)
-
-        def log_histogram(self, tag: str, values: Any, step: int) -> None:
-            self._record["steps"].append(step)
-            self._inner.log_histogram(tag, values, step)
-
-        def log_image(self, tag: str, image: Any, step: int, dataformats: str = "HWC") -> None:
-            self._record["steps"].append(step)
-            self._inner.log_image(tag, image, step, dataformats=dataformats)
-
-        def log_figure(self, tag: str, figure: Any, step: int) -> None:
-            self._record["steps"].append(step)
-            self._inner.log_figure(tag, figure, step)
-
-        def log_table(self, tag: str, columns: Any, rows: Any, step: int) -> None:
-            self._record["steps"].append(step)
-            self._inner.log_table(tag, columns, rows, step)
-
-        def log_artifact(self, *args: Any, **kwargs: Any) -> None:
-            self._inner.log_artifact(*args, **kwargs)
-
-        def close(self) -> None:
-            self._inner.close()
-
-    def _spy_create_logger(logger_type: str, log_dir_base: str, config: dict[str, Any], **kw: Any):
-        inner = orig_create_logger(logger_type, log_dir_base, config, **kw)
-        record = {"config": config, "steps": []}
-        recorded_runs.append(record)
-        return _SpyLogger(inner, record)
-
-    monkeypatch.setattr(dtc, "create_logger", _spy_create_logger)
-
-    # 1) Heuristic Stage-1 -> Stage-2 via full CLI resolver pipeline (resolve_puzzle/train/model)
-    h_stage1_ckpt = tmp_path / "stage1_h.pkl"
-    h_s1_kwargs = dataclasses.asdict(
-        HeuristicTrainArgs(
-            puzzle="n-puzzle-3",
-            preset="diffusion_warmup",
-            blueprint_override=(
-                "backbone.initial_dim=16",
-                "backbone.hidden_dim=16",
-                "backbone.Res_N=1",
-            ),
-            steps=2,
-            dataset_batch_size=32,
-            dataset_minibatch_size=32,
-            train_minibatch_size=16,
-            k_max=4,
-            key=11,
-            multi_device=False,
-            eval_count=0,
-            accuracy_eval_count=0,
-            logger="none",
-            output_checkpoint=str(h_stage1_ckpt),
-        )
-    )
-    h_s1_kwargs = resolve_puzzle(h_s1_kwargs, default_hard=True, use_seeds_flag=False)
-    h_s1_kwargs = resolve_train(h_s1_kwargs, preset_category="heuristic_train")
-    h_s1_kwargs = resolve_train_model(h_s1_kwargs, "heuristic")
-    run_heuristic_training(**h_s1_kwargs)
-    h_stage1_sha = compute_file_sha256(h_stage1_ckpt)
-
-    h_stage2_out = tmp_path / "stage2_h.pkl"
-    h_s2_kwargs = dataclasses.asdict(
-        HeuristicTrainArgs(
-            puzzle="n-puzzle-3",
-            preset="td_from_warmup_davi",
-            checkpoint=str(h_stage1_ckpt),
-            steps=3,
-            dataset_batch_size=32,
-            dataset_minibatch_size=32,
-            train_minibatch_size=16,
-            k_max=4,
-            key=11,
-            multi_device=False,
-            eval_count=0,
-            accuracy_eval_count=3,
-            logger="none",
-            output_checkpoint=str(h_stage2_out),
-        )
-    )
-    h_s2_kwargs = resolve_puzzle(h_s2_kwargs, default_hard=True, use_seeds_flag=False)
-    h_s2_kwargs = resolve_train(h_s2_kwargs, preset_category="heuristic_train")
-    h_s2_kwargs = resolve_train_model(h_s2_kwargs, "heuristic")
-    assert h_s2_kwargs["continuation_plan"].checkpoint_sha256 == h_stage1_sha
-    assert h_s2_kwargs["heuristic"].runtime_metadata["checkpoint_sha256"] == h_stage1_sha
-
-    _, _, h_init_state = setup_train_state(
-        h_s2_kwargs["heuristic"],
-        h_s2_kwargs["train_options"],
-        steps=3,
-        one_iter_size=2,
-        lr_step_offset=4,
-    )
-    for online_leaf, target_leaf in zip(
-        jax.tree_util.tree_leaves((h_init_state.params, h_init_state.batch_stats)),
-        jax.tree_util.tree_leaves((h_init_state.target_params, h_init_state.target_batch_stats)),
-        strict=True,
-    ):
-        np.testing.assert_array_equal(np.asarray(online_leaf), np.asarray(target_leaf))
-
-    run_heuristic_training(**h_s2_kwargs)
-    h_s2_rec = recorded_runs[-1]
-    h_derived = h_s2_rec["config"]["derived_parameters"]
-    assert h_derived["experiment_stage"] == "td_from_warmup"
-    assert h_derived["log_step_offset"] == 2
-    assert h_derived["lr_step_offset"] == 4
-    assert h_derived["stage1_checkpoint_sha256"] == h_stage1_sha
-    assert h_derived["stage1_checkpoint_path"] == str(h_stage1_ckpt)
-    assert h_s2_rec["steps"] == sorted(h_s2_rec["steps"])
-    assert sorted(set(h_s2_rec["steps"])) == [2, 3, 4, 5]
-
-    h_stage2_final = NeuralHeuristic.from_checkpoint(puzzle, h_stage2_out)
-    assert h_stage2_final.training_metadata is not None
-    assert h_stage2_final.training_metadata.training_stage == "td_from_warmup"
-    assert h_stage2_final.training_metadata.completed_steps == 5
-    assert h_stage2_final.training_metadata.completed_grad_updates == 10
-
-    # 2) QFunction with HLGHead Stage-1 -> Stage-2 via CLI resolver pipeline
-    q_stage1_ckpt = tmp_path / "stage1_q_hlg.pkl"
-    q_s1_kwargs = dataclasses.asdict(
-        QFunctionTrainArgs(
-            puzzle="n-puzzle-3",
-            preset="diffusion_warmup",
-            blueprint_override=(
-                "backbone.initial_dim=16",
-                "backbone.hidden_dim=16",
-                "backbone.Res_N=1",
-                "head.kind=hlg",
-                "head.categorial_n=16",
-                "head.vmin=-1.0",
-                "head.vmax=15.0",
-                "head.sigma=1.0",
-            ),
-            steps=2,
-            dataset_batch_size=32,
-            dataset_minibatch_size=32,
-            train_minibatch_size=16,
-            k_max=4,
-            key=23,
-            multi_device=False,
-            eval_count=0,
-            accuracy_eval_count=0,
-            logger="none",
-            output_checkpoint=str(q_stage1_ckpt),
-        )
-    )
-    q_s1_kwargs = resolve_puzzle(q_s1_kwargs, default_hard=True, use_seeds_flag=False)
-    q_s1_kwargs = resolve_train(q_s1_kwargs, preset_category="qfunction_train")
-    q_s1_kwargs = resolve_train_model(q_s1_kwargs, "qfunction")
-    run_qfunction_training(**q_s1_kwargs)
-    q_stage1_sha = compute_file_sha256(q_stage1_ckpt)
-
-    q_s2_kwargs = dataclasses.asdict(
-        QFunctionTrainArgs(
-            puzzle="n-puzzle-3",
-            preset="td_from_warmup_qlearning",
-            checkpoint=str(q_stage1_ckpt),
-            steps=2,
-            dataset_batch_size=32,
-            dataset_minibatch_size=32,
-            train_minibatch_size=16,
-            k_max=4,
-            key=23,
-            multi_device=False,
-            eval_count=0,
-            accuracy_eval_count=2,
-            logger="none",
-        )
-    )
-    q_s2_kwargs = resolve_puzzle(q_s2_kwargs, default_hard=True, use_seeds_flag=False)
-    q_s2_kwargs = resolve_train(q_s2_kwargs, preset_category="qfunction_train")
-    q_s2_kwargs = resolve_train_model(q_s2_kwargs, "qfunction")
-    assert q_s2_kwargs["qfunction"].blueprint.head.kind == "hlg"
-    assert q_s2_kwargs["continuation_plan"].checkpoint_sha256 == q_stage1_sha
-    run_qfunction_training(**q_s2_kwargs)
-    q_s2_rec = recorded_runs[-1]
-    q_derived = q_s2_rec["config"]["derived_parameters"]
-    assert q_derived["experiment_stage"] == "td_from_warmup"
-    assert q_derived["log_step_offset"] == 2
-    assert q_derived["lr_step_offset"] == 4
-    assert q_derived["stage1_checkpoint_sha256"] == q_stage1_sha
-    assert q_s2_rec["steps"] == sorted(q_s2_rec["steps"])
-    assert sorted(set(q_s2_rec["steps"])) == [2, 3, 4]

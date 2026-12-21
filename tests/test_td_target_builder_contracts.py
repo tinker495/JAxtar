@@ -15,12 +15,16 @@ import flax.linen as nn
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 from puxle import LightsOut, Sokoban, SokobanHard
 from puxle.core.puzzle_base import Puzzle
 from xtructure import FieldDescriptor, Xtructurable
 
 from cli.train_commands.dist_train_command import _distance_scalars
-from heuristic.neuralheuristic.target_dataset_builder import get_heuristic_dataset_builder
+from heuristic.neuralheuristic.target_dataset_builder import (
+    _compute_diffusion_distance,
+    get_heuristic_dataset_builder,
+)
 from neural_util.basemodel import DistanceModel
 from neural_util.heads import HLGHead, Head, ScalarHead
 from qfunction.neuralq.target_dataset_builder import (
@@ -184,11 +188,61 @@ def test_heuristic_goal_neighbor_anchors_residual_at_zero() -> None:
                     label="td",
                 )
                 data = build(state, jax.random.key(2), 0)
-                outputs.append(np.asarray(data["distance"], dtype=np.float32))
-                assert data["state"].board_unpacked[-1].astype(int).tolist() == [1, 0, 1, 1]
-                assert float(data["distance"][-1]) == np.float32(1.0)
+                boards = np.asarray(data["state"].board_unpacked, dtype=int)
+                dists = np.asarray(data["distance"], dtype=np.float32)
+                outputs.append(dists)
+                # Every 1-step neighbor of the all-zero 2x2 LightsOut goal has three lit cells
+                # (flipping any single corner toggles itself plus its two orthogonal neighbors).
+                one_step_neighbors = {
+                    (1, 1, 1, 0),
+                    (1, 1, 0, 1),
+                    (1, 0, 1, 1),
+                    (0, 1, 1, 1),
+                }
+                neighbor_indices = [
+                    idx
+                    for idx, board in enumerate(boards.tolist())
+                    if tuple(board) in one_step_neighbors
+                ]
+                assert neighbor_indices, f"Expected a 1-step goal neighbor, got {boards.tolist()}"
+                for idx in neighbor_indices:
+                    assert float(dists[idx]) == np.float32(1.0)
 
             np.testing.assert_allclose(outputs[0], outputs[1], atol=1e-6)
+
+
+class _CollidingWideState(Xtructurable, bitpack="off"):
+    words: FieldDescriptor.tensor(dtype=jnp.uint32, shape=(5,))
+
+
+class _CollidingWidePuzzle(Puzzle):
+    """Minimal puzzle whose states are 5x uint32 vectors (capable of 128-bit hash collisions)."""
+
+    def define_state_class(self):
+        return _CollidingWideState
+
+    def __init__(self, **kwargs):
+        self.action_size = 2
+        super().__init__(**kwargs)
+
+    def get_initial_state(self, solve_config, key=None, data=None):
+        return _CollidingWideState(words=jnp.zeros((5,), dtype=jnp.uint32))
+
+    def get_solve_config(self, key=None, data=None):
+        return self.SolveConfig(
+            InstanceContext=self.InstanceContext(),
+            GoalSpec=_CollidingWideState(words=jnp.zeros((5,), dtype=jnp.uint32)),
+        )
+
+    def _apply(self, solve_config, state, action):
+        del solve_config, action
+        return state, jnp.float32(1.0)
+
+    def get_string_parser(self):
+        return lambda s, **kwargs: str(s.words)
+
+    def get_img_parser(self):
+        return lambda s, **kwargs: jnp.zeros((2, 2, 3))
 
 
 # Author: tinker495.
@@ -215,6 +269,22 @@ def test_qfunction_excludes_non_replayable_scramble_rows_from_diffusion() -> Non
         # Repro row 190 in seed 0 previously dropped to 2.0 via a blocked inverse self-loop;
         # excluding non-replayable transitions leaves true non-goal backup 1 + 2 = 3.0.
         assert float(data["distance"][190, 0]) == 3.0
+
+        # Additional universal invariant check on the same batch: every valid finite target
+        # matches 0.0 on solved rows and stays >= 1.0 on unsolved rows.
+        targets = np.asarray(data["distance"], dtype=np.float32).reshape(-1)
+        mask = np.asarray(data["target_mask"], dtype=bool).reshape(-1)
+        solved_rows = np.asarray(
+            sh.batched_is_solved(data["solve_config"], data["state"], multi_solve_config=True),
+            dtype=bool,
+        ).reshape(-1)
+        assert np.any(mask)
+        assert np.all(np.isfinite(targets[mask]))
+        if np.any(mask & solved_rows):
+            np.testing.assert_allclose(targets[mask & solved_rows], 0.0, atol=1e-6)
+        unsolved_valid = mask & ~solved_rows
+        assert np.any(unsolved_valid)
+        assert np.all(targets[unsolved_valid] >= 1.0)
 
         # Direct unit check: duplicate (solve_config, state, action) where row 0 is valid
         # and row 1 is a non-replayable blocked self-loop with fake cost=1.
@@ -258,10 +328,6 @@ def test_qfunction_excludes_non_replayable_scramble_rows_from_diffusion() -> Non
             k_max=4,
             valid_rows=replay_valid,
         )
-        # Non-replayable row 1 (initial_value=1.0) must not pull down row 0; Bellman from row 2 gives 1.0.
-        # Set row 2 cost higher via valid_rows exclusion test: keep row 0 cost=5 and parent=-1 non-replayable
-        # on row 1 (initial_value=1.0, unsolved, parent=2 but blocked). Without Bellman from row 2 (k_max=0),
-        # row 0 & row 1 share (sc, s, a) and must retain 5.0 rather than 1.0!
         diff_q_k0 = _compute_diffusion_q(
             sc_3,
             states_3,
@@ -298,6 +364,45 @@ def test_deduplicate_key_tree_splits_hash_collisions_and_preserves_sokoban_label
         assert indices[:2].tolist() == [0, 1]
         assert inverse.tolist() == [0, 1, 0, 1]
 
+        # Directly verify both heuristic and Q diffusion keep colliding states separated
+        # while taking the minimum across genuine duplicate rows:
+        #   group A (rows 0, 2): costs [10.0, 4.0] -> merged to 4.0
+        #   group B (rows 1, 3): costs [15.0, 12.0] -> merged to 12.0 (never collapsed to 4.0!)
+        wide_puzzle = _CollidingWidePuzzle()
+        sc = wide_puzzle.get_solve_config()
+        sc_4 = jax.tree.map(lambda x: jnp.stack([x] * 4), sc)
+        states_4 = _CollidingWideState(words=colliding)
+        is_solved_4 = jnp.array([False, False, False, False], dtype=jnp.bool_)
+        move_costs_4 = jnp.array([10.0, 15.0, 4.0, 12.0], dtype=jnp.float32)
+        action_costs_4 = jnp.ones((4,), dtype=jnp.float32)
+        parent_indices_4 = jnp.array([-1, -1, -1, -1], dtype=jnp.int32)
+
+        diff_h = _compute_diffusion_distance(
+            wide_puzzle,
+            sc_4,
+            states_4,
+            is_solved_4,
+            move_costs_4,
+            action_costs_4,
+            parent_indices_4,
+            k_max=0,
+        )
+        np.testing.assert_allclose(np.asarray(diff_h), [4.0, 12.0, 4.0, 12.0], atol=1e-6)
+
+        diff_q = _compute_diffusion_q(
+            sc_4,
+            states_4,
+            is_solved_4,
+            jnp.zeros((4, 1), dtype=jnp.int32),
+            move_costs_4,
+            action_costs_4[:, jnp.newaxis],
+            parent_indices_4,
+            k_max=0,
+        )
+        np.testing.assert_allclose(np.asarray(diff_q[:, 0]), [4.0, 12.0, 4.0, 12.0], atol=1e-6)
+
+        # End-to-end Sokoban hash-collision regressions: rows 1124/1130 (heuristic) and
+        # row 1134 (Q) must preserve their exact non-merged targets.
         soko = Sokoban()
         state = _DummyState()
         build_h = get_heuristic_dataset_builder(
@@ -324,6 +429,18 @@ def test_deduplicate_key_tree_splits_hash_collisions_and_preserves_sokoban_label
         data_h = build_h(state, jax.random.key(0), 0)
         assert float(data_h["distance"][1124]) == 4.0
         assert float(data_h["distance"][1130]) == 10.0
+
+        d_vals = np.asarray(data_h["distance"], dtype=np.float32).reshape(-1)
+        assert np.all(np.isfinite(d_vals)) and np.all(d_vals >= 0.0)
+        boards = np.asarray(data_h["state"].board_unpacked)
+        goals = np.asarray(data_h["solve_config"].GoalSpec.board_unpacked)
+        seen_vals: dict[tuple[bytes, bytes], float] = {}
+        for i in range(len(d_vals)):
+            key = (goals[i].tobytes(), boards[i].tobytes())
+            if key in seen_vals:
+                assert d_vals[i] == pytest.approx(seen_vals[key], abs=1e-5)
+            else:
+                seen_vals[key] = float(d_vals[i])
 
         build_q = get_qfunction_dataset_builder(
             soko,
