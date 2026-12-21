@@ -281,8 +281,8 @@ def test_ec6_pmap_non_device0_nan_diagnostic_and_compile_only_warmup(
         nonlocal runtime_calls
         runtime_calls += 1
 
-    def _fake_build_loss(_model, _preproc_fn, _loss_type, _loss_args, n_devices=1):
-        del n_devices
+    def _fake_build_loss(_model, _preproc_fn, _loss_type, _loss_args, n_devices=1, **_kwargs):
+        del n_devices, _kwargs
 
         def _loss_fn(params, batch_stats, solve_configs, states, target, key):
             del solve_configs, key
