@@ -2042,7 +2042,7 @@ wheels = [
 [[package]]
 name = "puxle"
 version = "0.2.1"
-source = { git = "https://github.com/tinker495/PuXle.git?rev=main#d8dadac158d3a5bfc71097b93242d20e7f7e95c0" }
+source = { git = "https://github.com/tinker495/PuXle.git?rev=main#256200854cb666611e73526f26a7f738261a92c9" }
 dependencies = [
     { name = "aqtp" },
     { name = "cayleypy" },
@@ -2050,7 +2050,6 @@ dependencies = [
     { name = "flax" },
     { name = "huggingface-hub" },
     { name = "jax" },
-    { name = "jax", extra = ["cuda"], marker = "sys_platform == 'linux'" },
     { name = "numpy" },
     { name = "opencv-python-headless" },
     { name = "optax" },
@@ -2755,7 +2754,7 @@ wheels = [
 [[package]]
 name = "xtructure"
 version = "0.1.5"
-source = { git = "https://github.com/tinker495/xtructure.git?rev=main#557f99805adb0f34bb7074eb690523d9aa1cf439" }
+source = { git = "https://github.com/tinker495/xtructure.git?rev=main#6b967d7c3d255eb7f3186c65999c6caba85f3111" }
 dependencies = [
     { name = "absl-py" },
     { name = "chex" },
