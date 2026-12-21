@@ -1,0 +1,33 @@
+name: PR base check
+run-name: >-
+  ${{ format('PR base check {0} into {1}', github.event.pull_request.number, github.event.pull_request.base.ref) }}
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: pr-base-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  pr-base:
+    name: Check stacked PR base
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          sparse-checkout: .github/scripts/check_pr_base.py
+          sparse-checkout-cone-mode: false
+      - run: python3 .github/scripts/check_pr_base.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}

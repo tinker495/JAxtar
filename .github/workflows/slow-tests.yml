@@ -1,0 +1,34 @@
+name: Slow CPU tests
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: slow-tests-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  slow-tests:
+    name: Slow CPU tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      JAX_PLATFORMS: cpu
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: '3.12'
+      - run: uv sync --locked --group dev
+      - name: Run slow CPU tests
+        run: |
+          rc=0
+          uv run --no-sync pytest tests -ra -m "slow and not gpu" --durations=15 --timeout=300 --timeout-method=signal || rc=$?
+          [ "$rc" -eq 0 ] || [ "$rc" -eq 5 ]
