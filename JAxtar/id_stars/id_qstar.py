@@ -2,32 +2,24 @@
 Iterative Deepening Q* (ID-Q*) Search Implementation
 """
 
-from dataclasses import replace
 from typing import Any
 
+import jax
 import jax.numpy as jnp
 from puxle import Puzzle
 
-from JAxtar.annotate import ACTION_DTYPE, KEY_DTYPE, MIN_EVAL_BATCH_SIZE
+from JAxtar.annotate import KEY_DTYPE, MIN_EVAL_BATCH_SIZE
 from JAxtar.search_build_spec import (
     DEFAULT_SEARCH_BUILD_SPEC,
     SearchBuildSpec,
     _require_no_workload_signature,
 )
-from JAxtar.id_stars.id_frontier import (
-    IDFrontier,
-    IDNodeBatch,
-    build_flat_children,
-    validate_non_backtracking_steps,
-)
+from JAxtar.id_stars.id_frontier import IDFrontier
 from JAxtar.id_stars.search_base import (
+    DFSExpansion,
+    DFSLoopBuilder,
     FrontierExpansion,
     FrontierSelector,
-    IDLoopState,
-    apply_standard_deduplication,
-    build_id_initializer,
-    build_inner_cond,
-    build_outer_loop,
     finalize_builder,
 )
 from JAxtar.utils.array_ops import safe_weighted_f
@@ -45,12 +37,7 @@ def _id_qstar_loop_builder(
     max_path_len: int = 256,
     bound_step: float = 0.0,
 ):
-    action_size = puzzle.action_size
-    flat_size = action_size * batch_size
-    empty_trail_flat = puzzle.State.default((flat_size, 0))
-    non_backtracking_steps = validate_non_backtracking_steps(non_backtracking_steps)
-    trail_indices = jnp.arange(non_backtracking_steps, dtype=jnp.int32)
-    action_ids = jnp.arange(action_size, dtype=jnp.int32)
+    dfs = DFSLoopBuilder(puzzle, batch_size, non_backtracking_steps)
 
     def build_parent_switcher():
         preferred_cap = q_fn.preferred_eval_batch_size
@@ -90,122 +77,33 @@ def _id_qstar_loop_builder(
                 frontier.valid_mask[jnp.newaxis, :],
                 dtype=KEY_DTYPE,
             )
-            return expansion.select(f_vals.reshape((flat_size,)), expansion.eligible_mask())
+            return expansion.select(f_vals.reshape((dfs.flat_size,)), expansion.eligible_mask())
 
         return params, select
 
-    init_loop_state = build_id_initializer(
-        puzzle,
-        batch_size=batch_size,
+    def score(params: Any, expansion: DFSExpansion) -> tuple[jax.Array, jax.Array]:
+        valid = expansion.parent_valid
+        q_vals = variable_q_parent_switcher(params, expansion.parents, valid).astype(KEY_DTYPE)
+        q_vals = jnp.where(valid[:, None], q_vals, jnp.inf)
+        q_vals = jnp.maximum(0.0, q_vals).transpose()
+        f_vals = safe_weighted_f(
+            cost_weight,
+            expansion.parent_costs[jnp.newaxis, :],
+            q_vals,
+            valid[jnp.newaxis, :],
+            dtype=KEY_DTYPE,
+        )
+        return f_vals.reshape((dfs.flat_size,)), expansion.eligible_mask()
+
+    return dfs.build(
         max_nodes=max_nodes,
         max_path_len=max_path_len,
         cost_weight=cost_weight,
-        non_backtracking_steps=non_backtracking_steps,
+        bound_step=bound_step,
+        score=score,
         prepare_frontier=prepare_frontier,
         eval_fn=_min_q,
     )
-
-    inner_cond = build_inner_cond()
-
-    def inner_body(loop_state: IDLoopState):
-        sr = loop_state.search_result
-        solve_config = loop_state.solve_config
-        params = loop_state.params
-
-        (
-            sr,
-            sr_solved,
-            any_solved,
-            parents,
-            parent_costs,
-            parent_depths,
-            parent_trails,
-            parent_traces,
-            valid_mask,
-            neighbours,
-            step_costs,
-        ) = sr.prepare_for_expansion(puzzle, solve_config, batch_size)
-
-        (
-            flat_neighbours,
-            flat_g,
-            flat_depth,
-            flat_trail,
-            flat_valid,
-        ) = build_flat_children(
-            neighbours,
-            step_costs,
-            parent_costs,
-            parent_depths,
-            parents,
-            parent_trails,
-            action_size,
-            batch_size,
-            flat_size,
-            non_backtracking_steps,
-            empty_trail_flat,
-            valid_mask,
-        )
-        flat_parent_trace = jnp.tile(parent_traces, action_size)
-        flat_action = jnp.repeat(action_ids.astype(ACTION_DTYPE), batch_size)
-
-        flat_valid = jnp.logical_and(flat_valid, flat_depth <= max_path_len)
-
-        q_vals = variable_q_parent_switcher(params, parents, valid_mask).astype(KEY_DTYPE)
-        q_vals = jnp.where(valid_mask[:, None], q_vals, jnp.inf)
-        q_vals = jnp.maximum(0.0, q_vals)
-        q_vals = q_vals.transpose()
-        f_vals = safe_weighted_f(
-            cost_weight,
-            parent_costs[jnp.newaxis, :],
-            q_vals,
-            valid_mask[jnp.newaxis, :],
-            dtype=KEY_DTYPE,
-        )
-        flat_f = f_vals.reshape((flat_size,))
-
-        # --- Optimization: Deduplication (before the bound split, matching id_astar) ---
-        # Dedup/backtracking must run before deriving next_bound, otherwise duplicate and
-        # backtracking children with f > bound would drag next_bound below the true minimum
-        # f of genuinely-expandable pruned nodes, causing wasted re-expansion thresholds.
-        # expand_and_push(update_next_bound=True) below applies the keep split (f <= bound)
-        # and computes next_bound from the POST-dedup pruned set.
-        flat_valid = apply_standard_deduplication(
-            flat_neighbours,
-            flat_g,
-            flat_valid,
-            parents,
-            parent_trails,
-            parent_depths,
-            non_backtracking_steps,
-            action_size,
-            flat_size,
-            trail_indices,
-            batch_size,
-        )
-
-        flat_batch = IDNodeBatch(
-            state=flat_neighbours,
-            cost=flat_g,
-            depth=flat_depth,
-            trail=flat_trail,
-            parent_trace=flat_parent_trace,
-            action=flat_action,
-        )
-
-        # Same unconditional masked push as id_astar.py: lax.cond here costs a
-        # full pass-through copy of the packed stack store per iteration plus a
-        # host predicate sync; the all-False mask path is a bit-exact no-op.
-        push_valid = jnp.logical_and(flat_valid, jnp.logical_not(any_solved))
-        return_sr = sr_solved.expand_and_push(
-            flat_batch, flat_f, push_valid, update_next_bound=True
-        )
-
-        return replace(loop_state, search_result=return_sr)
-
-    outer_cond, outer_body = build_outer_loop(inner_cond, inner_body, bound_step)
-
-    return init_loop_state, outer_cond, outer_body
 
 
 def id_qstar_builder(

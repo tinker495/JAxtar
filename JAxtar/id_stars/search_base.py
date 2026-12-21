@@ -5,7 +5,7 @@ Search Base for Iterative Deepening Algorithms (IDA* / ID-Q*)
 import time
 from dataclasses import dataclass, replace
 from functools import partial
-from typing import Annotated, Any, Callable
+from typing import Annotated, Any, Callable, NamedTuple
 
 import chex
 import jax
@@ -31,6 +31,7 @@ from JAxtar.id_stars.id_frontier import (
     compact_scores,
     take_nodes,
     update_action_history,
+    validate_non_backtracking_steps,
 )
 from JAxtar.solution_trace import (
     SolutionTrace,
@@ -521,7 +522,6 @@ class IDSearchResult:
         """
         Expand valid nodes and push to stack, sorted by f-value descending (LIFO).
 
-        Common logic extracted from _expand_step() in both id_astar.py and id_qstar.py.
         This method:
         1. Filters nodes within the current bound
         2. Compacts and sorts by f-value (descending for LIFO)
@@ -532,8 +532,7 @@ class IDSearchResult:
             node_batch: IDNodeBatch containing states, costs, depths, actions, etc.
             fs: f-scores for each node [flat_size]
             valid: validity mask for each node [flat_size]
-            update_next_bound: If True, update next_bound from pruned nodes (ID-A* needs this,
-                               ID-Q* updates next_bound earlier in inner_body)
+            update_next_bound: If True, update next_bound from eligible nodes above the bound.
 
         Returns:
             Updated IDSearchResult with nodes pushed to stack
@@ -887,10 +886,12 @@ def build_id_initializer(
     non_backtracking_steps: int,
     prepare_frontier: Callable[..., tuple[Any, FrontierSelector]],
     eval_fn: Callable[[Any, Xtructurable, jax.Array], jax.Array],
+    empty_trail_flat: Xtructurable | None = None,
 ) -> Callable[..., IDLoopState]:
     """Reserve one trace block per frontier row and seed the first DFS threshold."""
     action_size = puzzle.action_size
-    empty_trail_flat = puzzle.State.default((action_size * batch_size, 0))
+    if empty_trail_flat is None:
+        empty_trail_flat = puzzle.State.default((action_size * batch_size, 0))
     trail_indices = jnp.arange(non_backtracking_steps, dtype=jnp.int32)
     cond_bounded = build_frontier_cond(batch_size)
 
@@ -967,6 +968,128 @@ def finalize_builder(
         print(f"{name} JIT compile time: {time.time() - start_t:.2f}s")
         print("JIT compiled\n\n")
     return jitted_fn
+
+
+class DFSExpansion(NamedTuple):
+    """Scoring inputs for one stack batch, with lazy deduplication and backtracking."""
+
+    parents: Xtructurable
+    parent_costs: jax.Array
+    parent_valid: jax.Array
+    children: IDNodeBatch
+    eligible_mask: Callable[[], jax.Array]
+
+
+class DFSLoopBuilder:
+    """Prepare the stack batch layout before constructing either evaluator."""
+
+    def __init__(self, puzzle: Puzzle, batch_size: int, non_backtracking_steps: int):
+        self.puzzle = puzzle
+        self.batch_size = batch_size
+        self.action_size = puzzle.action_size
+        self.flat_size = self.action_size * batch_size
+        self.empty_trail_flat = puzzle.State.default((self.flat_size, 0))
+        self.non_backtracking_steps = validate_non_backtracking_steps(non_backtracking_steps)
+        self.trail_indices = jnp.arange(self.non_backtracking_steps, dtype=jnp.int32)
+        self.action_ids = jnp.arange(self.action_size, dtype=jnp.int32)
+
+    def build(
+        self,
+        *,
+        max_nodes: int,
+        max_path_len: int,
+        cost_weight: float,
+        bound_step: float,
+        score: Callable[[Any, DFSExpansion], tuple[jax.Array, jax.Array]],
+        prepare_frontier: Callable[..., tuple[Any, FrontierSelector]],
+        eval_fn: Callable[[Any, Xtructurable, jax.Array], jax.Array],
+    ) -> tuple[
+        Callable[..., IDLoopState],
+        Callable[[IDLoopState], jax.Array],
+        Callable[[IDLoopState], IDLoopState],
+    ]:
+        """Seed the frontier and expand stack batches using the same child layout."""
+        init_loop_state = build_id_initializer(
+            self.puzzle,
+            batch_size=self.batch_size,
+            max_nodes=max_nodes,
+            max_path_len=max_path_len,
+            cost_weight=cost_weight,
+            non_backtracking_steps=self.non_backtracking_steps,
+            prepare_frontier=prepare_frontier,
+            eval_fn=eval_fn,
+            empty_trail_flat=self.empty_trail_flat,
+        )
+
+        def inner_body(loop_state: IDLoopState) -> IDLoopState:
+            (
+                _,
+                result,
+                any_solved,
+                parents,
+                parent_costs,
+                parent_depths,
+                parent_trails,
+                parent_traces,
+                parent_valid,
+                neighbours,
+                step_costs,
+            ) = loop_state.search_result.prepare_for_expansion(
+                self.puzzle, loop_state.solve_config, self.batch_size
+            )
+
+            states, costs, depths, trail, valid = build_flat_children(
+                neighbours,
+                step_costs,
+                parent_costs,
+                parent_depths,
+                parents,
+                parent_trails,
+                self.action_size,
+                self.batch_size,
+                self.flat_size,
+                self.non_backtracking_steps,
+                self.empty_trail_flat,
+                parent_valid,
+            )
+            children = IDNodeBatch(
+                state=states,
+                cost=costs,
+                depth=depths,
+                trail=trail,
+                parent_trace=jnp.tile(parent_traces, self.action_size),
+                action=jnp.repeat(self.action_ids.astype(ACTION_DTYPE), self.batch_size),
+            )
+            # ID-Q* scores parents first. ID-A* needs the filtered mask for child evaluation.
+            eligible_mask = partial(
+                apply_standard_deduplication,
+                states,
+                costs,
+                jnp.logical_and(valid, depths <= result.max_path_len),
+                parents,
+                parent_trails,
+                parent_depths,
+                self.non_backtracking_steps,
+                self.action_size,
+                self.flat_size,
+                self.trail_indices,
+                self.batch_size,
+            )
+            scores, eligible = score(
+                loop_state.params,
+                DFSExpansion(parents, parent_costs, parent_valid, children, eligible_mask),
+            )
+
+            # Duplicates and backtracks would lower next_bound and force redundant passes.
+            # A masked push avoids a conditional copy of the packed stack and leaves
+            # next_bound and the trace untouched when this batch contains a solution.
+            push_valid = jnp.logical_and(eligible, jnp.logical_not(any_solved))
+            return replace(
+                loop_state, search_result=result.expand_and_push(children, scores, push_valid)
+            )
+
+        outer_cond, outer_body = build_outer_loop(build_inner_cond(), inner_body, bound_step)
+        return init_loop_state, outer_cond, outer_body
 
 
 def build_inner_cond():
