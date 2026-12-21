@@ -26,18 +26,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - name: Check stacked PR base
-        if: github.event_name == 'pull_request'
-        run: python3 .github/scripts/check_pr_base.py
-        env:
-          GH_TOKEN: ${{ github.token }}
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: '3.12'
       - run: uv sync --locked --group dev
@@ -45,17 +37,26 @@ jobs:
       - run: uv run --no-sync python .github/scripts/check_seam_leaks.py
       - run: uv run --no-sync python .github/scripts/check_skills.py
       - run: uv run --no-sync python .github/scripts/check_runtime_contracts.py --offline
+      - name: Check stacked PR base
+        if: github.event_name == 'pull_request'
+        run: python3 .github/scripts/check_pr_base.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
 
   types:
     name: ty new diagnostics
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: '3.12'
       - run: uv sync --locked --no-install-project --group dev
@@ -70,10 +71,10 @@ jobs:
     env:
       JAX_PLATFORMS: cpu
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: '3.12'
       - run: uv sync --locked --group dev
