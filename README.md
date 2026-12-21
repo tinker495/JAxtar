@@ -75,7 +75,9 @@ dependencies so CPU-only and TPU environments never pull `jax-cuda*` or `nvidia-
 
 - **CPU-only dev/CI:** `uv sync --no-default-groups --group dev` (pass `--no-sync` to `uv run` so
   default groups are not re-synced).
-- **TPU:** `uv sync --no-group cuda --extra tpu` (never combine `cuda` and `tpu`).
+- **TPU:** `uv sync --no-group cuda --extra tpu` (never combine `cuda` and `tpu`; pass
+  `--no-sync` or `--no-group cuda --extra tpu` to `uv run` so the default `cuda` group is not
+  re-synced).
 
 PuXle and Xtructure Git dependencies track `@main`, and `uv.lock` records the resolved commits.
 
