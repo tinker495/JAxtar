@@ -7,7 +7,7 @@ from puxle import Puzzle
 
 from JAxtar.utils.jax_compile import compile_search_builder
 from heuristic.heuristic_base import Heuristic
-from JAxtar.annotate import ACTION_DTYPE, KEY_DTYPE, MIN_EVAL_BATCH_SIZE
+from JAxtar.annotate import KEY_DTYPE, MIN_EVAL_BATCH_SIZE
 from JAxtar.search_build_spec import (
     DEFAULT_SEARCH_BUILD_SPEC,
     SearchBuildSpec,
@@ -19,7 +19,6 @@ from JAxtar.beamsearch.search_base import (
     build_beam_loop_condition,
     finalize_beam_result,
     non_backtracking_mask,
-    select_beam,
 )
 from JAxtar.utils.batch_switcher import build_eval_radices
 from JAxtar.utils.array_ops import safe_weighted_f
@@ -40,8 +39,6 @@ def _heuristic_beam_loop_builder(
     action_size = puzzle.action_size
     beam_width = batch_size
     expansion_margin = float(expansion_margin)
-    denom = max(1, action_size // 2)
-    min_keep = 1 if expansion_margin == 0.0 else max(1, beam_width // denom)
     max_depth = max(1, (max_nodes + beam_width - 1) // beam_width)
     preferred_cap = heuristic.preferred_eval_batch_size
     flat_eval_size = action_size * beam_width
@@ -158,46 +155,14 @@ def _heuristic_beam_loop_builder(
 
         scores = safe_weighted_f(cost_weight, child_costs, dists, child_valid, dtype=KEY_DTYPE)
 
-        flat_states = neighbours.reshape((flat_count,))
-        flat_cost = child_costs.reshape((flat_count,))
-        flat_dist = dists.reshape((flat_count,))
-        flat_scores = scores.reshape((flat_count,))
-        flat_valid = child_valid.reshape((flat_count,))
-        flat_parents = parent_matrix.reshape((flat_count,))
-
-        _, selected_idx, keep_mask = select_beam(
-            flat_scores,
-            sr_beam_width,
+        return loop_state.select_and_advance(
+            flat_states=neighbours.reshape((flat_count,)),
+            flat_costs=child_costs.reshape((flat_count,)),
+            flat_dists=dists.reshape((flat_count,)),
+            flat_scores=scores.reshape((flat_count,)),
+            flat_valid=child_valid.reshape((flat_count,)),
+            flat_parents=parent_matrix.reshape((flat_count,)),
             expansion_margin=expansion_margin,
-            min_keep=min_keep,
-        )
-
-        selected_states = flat_states[selected_idx]
-        selected_costs = flat_cost[selected_idx]
-        selected_dists = flat_dist[selected_idx]
-        selected_actions = (selected_idx // sr_beam_width).astype(ACTION_DTYPE)
-        selected_parents = flat_parents[selected_idx]
-        # Top-k selects distinct slots from children already deduplicated before evaluation.
-        selected_valid = jnp.logical_and(keep_mask, flat_valid[selected_idx])
-
-        selected_costs = jnp.where(selected_valid, selected_costs, jnp.inf)
-        selected_dists = jnp.where(selected_valid, selected_dists, jnp.inf)
-        selected_actions = selected_actions.astype(ACTION_DTYPE)
-
-        search_result = search_result.advance(
-            selected_states,
-            selected_costs,
-            selected_dists,
-            selected_actions,
-            selected_parents,
-            selected_valid,
-        )
-
-        # Keep the while_loop carry structure consistent with the input
-        return BeamSearchLoopState(
-            search_result=search_result,
-            solve_config=solve_config,
-            params=heuristic_parameters,
         )
 
     return init_loop_state, loop_condition, loop_body

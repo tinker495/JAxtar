@@ -70,6 +70,52 @@ class BeamSearchLoopState:
     solve_config: Puzzle.SolveConfig
     params: Any
 
+    def select_and_advance(
+        self,
+        *,
+        flat_states: Xtructurable,
+        flat_costs: jax.Array,
+        flat_dists: jax.Array,
+        flat_scores: jax.Array,
+        flat_valid: jax.Array,
+        expansion_margin: float,
+        flat_parents: jax.Array | None = None,
+    ) -> "BeamSearchLoopState":
+        """Select action-major children and record one beam depth."""
+        result = self.search_result
+        width = result.beam_width
+        denom = max(1, result.action_size // 2)
+        _, indices, keep = select_beam(
+            flat_scores,
+            width,
+            expansion_margin=expansion_margin,
+            min_keep=1 if expansion_margin == 0.0 else max(1, width // denom),
+        )
+
+        states = flat_states[indices]
+        costs = flat_costs[indices]
+        dists = flat_dists[indices]
+        actions = (indices // width).astype(ACTION_DTYPE)
+        parents = (
+            flat_parents[indices]
+            if flat_parents is not None
+            else (indices % width).astype(jnp.int32)
+        )
+        # Finite costs determine occupancy, so rejected slots must match the trace mask.
+        valid = jnp.logical_and(keep, flat_valid[indices])
+        return BeamSearchLoopState(
+            search_result=result.advance(
+                states,
+                jnp.where(valid, costs, jnp.inf),
+                jnp.where(valid, dists, jnp.inf),
+                actions,
+                parents,
+                valid,
+            ),
+            solve_config=self.solve_config,
+            params=self.params,
+        )
+
 
 @base_dataclass(static_fields=("beam_width", "max_depth", "action_size"))
 class BeamSearchResult:

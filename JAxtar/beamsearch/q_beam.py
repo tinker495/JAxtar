@@ -4,7 +4,7 @@ import xtructure.numpy as xnp
 from puxle import Puzzle
 
 from JAxtar.utils.jax_compile import compile_search_builder
-from JAxtar.annotate import ACTION_DTYPE, KEY_DTYPE, MIN_EVAL_BATCH_SIZE
+from JAxtar.annotate import KEY_DTYPE, MIN_EVAL_BATCH_SIZE
 from JAxtar.search_build_spec import (
     DEFAULT_SEARCH_BUILD_SPEC,
     SearchBuildSpec,
@@ -16,7 +16,6 @@ from JAxtar.beamsearch.search_base import (
     build_beam_loop_condition,
     finalize_beam_result,
     non_backtracking_mask,
-    select_beam,
 )
 from JAxtar.utils.array_ops import safe_weighted_f
 from JAxtar.utils.batch_switcher import variable_batch_switcher_builder
@@ -36,8 +35,6 @@ def _qbeam_loop_builder(
     action_size = puzzle.action_size
     beam_width = batch_size
     expansion_margin = float(expansion_margin)
-    denom = max(1, action_size // 2)
-    min_keep = 1 if expansion_margin == 0.0 else max(1, beam_width // denom)
     max_depth = max(1, (max_nodes + beam_width - 1) // beam_width)
     preferred_cap = q_fn.preferred_eval_batch_size
     variable_q_batch_switcher = variable_batch_switcher_builder(
@@ -127,36 +124,13 @@ def _qbeam_loop_builder(
             flat_valid = jnp.logical_and(flat_valid, allowed_mask)
         flat_scores = jnp.where(flat_valid, flat_scores, jnp.inf)
 
-        _, selected_idx, keep_mask = select_beam(
-            flat_scores,
-            sr_beam_width,
+        return loop_state.select_and_advance(
+            flat_states=flat_states,
+            flat_costs=flat_cost,
+            flat_dists=flat_q,
+            flat_scores=flat_scores,
+            flat_valid=flat_valid,
             expansion_margin=expansion_margin,
-            min_keep=min_keep,
-        )
-
-        selected_states = flat_states[selected_idx]
-        selected_costs = flat_cost[selected_idx]
-        selected_q = flat_q[selected_idx]
-        selected_actions = (selected_idx // sr_beam_width).astype(ACTION_DTYPE)
-        selected_parents = (selected_idx % sr_beam_width).astype(jnp.int32)
-        selected_valid = jnp.logical_and(keep_mask, flat_valid[selected_idx])
-
-        selected_costs = jnp.where(selected_valid, selected_costs, jnp.inf)
-        selected_q = jnp.where(selected_valid, selected_q, jnp.inf)
-
-        search_result = search_result.advance(
-            selected_states,
-            selected_costs,
-            selected_q,
-            selected_actions,
-            selected_parents,
-            selected_valid,
-        )
-
-        return BeamSearchLoopState(
-            search_result=search_result,
-            solve_config=solve_config,
-            params=q_parameters,
         )
 
     return init_loop_state, loop_condition, loop_body
