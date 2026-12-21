@@ -174,10 +174,12 @@ def test_ec17_compile_search_builder_is_compile_only_and_non_lower_runs_once() -
             return state.node + jnp.int32(1)
 
         compiled = compile_search_builder(_body, puzzle, show_compile_time=False)
+        jax.effects_barrier()
         assert runtime_calls == 0, "compile_search_builder executed search body during warmup"
 
         out = compiled(puzzle.make_solve_config(1), puzzle.make_state(0))
         out.block_until_ready()
+        jax.effects_barrier()
         assert runtime_calls == 1
 
         # Plain callable without .lower must be called exactly once (not twice).
@@ -193,15 +195,26 @@ def test_ec17_compile_search_builder_is_compile_only_and_non_lower_runs_once() -
 
 
 # Author: tinker495.
-# HLGHead.train_loss must clamp its Newton shift and guard the truncated CDF normalizer z so
+# HLGHead.train_loss must bound its Newton shift and guard the truncated CDF normalizer z so
 # boundary targets across extreme sigmas (0.05..5.0) always produce finite probabilities
-# summing to 1.0, finite loss, and finite gradients without overshooting across the support.
+# summing to 1.0 (verified independently via zero-logit cross-entropy), finite loss, and
+# finite gradients without overshooting across the support.
 @pytest.mark.parametrize("sigma", [0.05, 0.1, 0.25, 0.5, 1.5, 5.0])
 def test_ec18_hlg_head_clamped_newton_step_finite_probs_and_grads(sigma: float) -> None:
     with jax.default_device(jax.devices("cpu")[0]):
         head = HLGHead(categorial_n=100, vmin=-1.0, vmax=30.0, sigma=sigma)
         targets = jnp.array([-5.0, 0.0, 29.85, 100.0], dtype=jnp.float32)
         logits = jnp.zeros((4, 1, 100), dtype=jnp.float32)
+
+        # At zero logits, softmax_cross_entropy(0, p) == sum(p) * log(N). Checking each row
+        # independently proves target_probs sums to 1.0 (Optax CE grad inversion alone hides
+        # unnormalized sums because d/dl SCE(0, p) = (softmax(0) * sum(p) - p) / B).
+        sce_rows, _ = head.train_loss(logits, targets, None, "mse", None)
+        np.testing.assert_allclose(
+            np.asarray(sce_rows, dtype=np.float64),
+            np.full(targets.shape[0], np.log(head.categorial_n)),
+            atol=1e-4,
+        )
 
         def loss_fn(lg: jax.Array) -> jax.Array:
             sce, _ = head.train_loss(lg, targets, None, "mse", None)
@@ -211,19 +224,74 @@ def test_ec18_hlg_head_clamped_newton_step_finite_probs_and_grads(sigma: float) 
         assert np.isfinite(float(loss_val))
         assert np.all(np.isfinite(np.asarray(grad_logits)))
 
-        # Recover exact target_probs via gradient of softmax_cross_entropy at zero logits:
+        # With sum(p) == 1.0 verified above, zero-logit CE gradient recovers exact target_probs:
         # d/d(logits) mean(SCE(0, p)) = (softmax(0) - p) / B  =>  p = 1/N - B * grad.
         target_probs = (1.0 / 100.0) - 4.0 * np.asarray(grad_logits[:, 0, :], dtype=np.float64)
         assert np.all(np.isfinite(target_probs))
         assert np.all(target_probs >= -1e-6)
         np.testing.assert_allclose(np.sum(target_probs, axis=-1), np.ones(4), atol=1e-4)
 
-        # Clamped Newton step must keep expectation near the boundary target (never jumping to +5.77 or +30).
+        # Bounded Newton step must keep expectation near the boundary target (never jumping to +5.77 or +30).
         _, centers, _ = head._support()
         centers_1d = centers.reshape(-1)
         expectations = target_probs @ centers_1d
         assert expectations[0] < 1.5, f"Low-boundary target overshot to {expectations[0]}"
         assert expectations[2] > 27.0, f"High-boundary target overshot to {expectations[2]}"
+
+
+# Author: tinker495.
+# Truncated-Gaussian mean matching requires the shifted Gaussian center mu to move outside
+# [vmin, vmax] for targets near the upper support boundary. Clamping mu to [vmin, vmax]
+# collapses distinct boundary targets (e.g., sigma=1.5: 29.7 vs 29.8; sigma=5.0: 29.0 vs 29.5)
+# onto identical label distributions; a sigma-aware bound must preserve distinctness and accuracy.
+@pytest.mark.parametrize(
+    ("sigma", "t_low", "t_high", "max_err_low", "max_err_high"),
+    [
+        (1.5, 29.7, 29.8, 0.06, 0.10),
+        (5.0, 29.0, 29.5, 0.16, 0.35),
+    ],
+)
+def test_ec18_hlg_head_preserves_distinct_upper_boundary_targets(
+    sigma: float,
+    t_low: float,
+    t_high: float,
+    max_err_low: float,
+    max_err_high: float,
+) -> None:
+    with jax.default_device(jax.devices("cpu")[0]):
+        head = HLGHead(categorial_n=100, vmin=-1.0, vmax=30.0, sigma=sigma)
+        targets = jnp.array([t_low, t_high], dtype=jnp.float32)
+        logits = jnp.zeros((2, 1, 100), dtype=jnp.float32)
+
+        sce_rows, _ = head.train_loss(logits, targets, None, "mse", None)
+        np.testing.assert_allclose(
+            np.asarray(sce_rows, dtype=np.float64),
+            np.full(2, np.log(head.categorial_n)),
+            atol=1e-4,
+        )
+
+        def loss_fn(lg: jax.Array) -> jax.Array:
+            sce, _ = head.train_loss(lg, targets, None, "mse", None)
+            return jnp.mean(sce)
+
+        _, grad_logits = jax.value_and_grad(loss_fn)(logits)
+        target_probs = (1.0 / 100.0) - 2.0 * np.asarray(grad_logits[:, 0, :], dtype=np.float64)
+        assert np.all(np.isfinite(target_probs))
+        assert np.all(target_probs >= -1e-6)
+        np.testing.assert_allclose(np.sum(target_probs, axis=-1), np.ones(2), atol=1e-4)
+
+        assert np.max(np.abs(target_probs[0] - target_probs[1])) > 0.05, (
+            f"Upper-boundary targets {t_low} and {t_high} collapsed at sigma={sigma}"
+        )
+        _, centers, _ = head._support()
+        expectations = target_probs @ centers.reshape(-1)
+        assert expectations[0] < expectations[1]
+        assert abs(expectations[0] - t_low) < max_err_low, (
+            f"Expected mean near {t_low}, got {expectations[0]} at sigma={sigma}"
+        )
+        assert abs(expectations[1] - t_high) < max_err_high, (
+            f"Expected mean near {t_high}, got {expectations[1]} at sigma={sigma}"
+        )
 
 
 # Author: tinker495.

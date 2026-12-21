@@ -320,9 +320,12 @@ def test_ec6_pmap_non_device0_nan_diagnostic_and_compile_only_warmup(
 
     # compile_with_example must use .lower().compile() and execute 0 runtime steps.
     compile_with_example(train_2, jax.random.PRNGKey(0), sharded, init_state)
+    jax.effects_barrier()
     assert runtime_calls == 0, "compile_with_example executed pmap_train instead of compiling AOT"
 
-    _, loss_2, _, diag_2 = train_2(jax.random.PRNGKey(0), sharded, init_state)
-    assert runtime_calls >= 1
+    state_2, loss_2, _, diag_2 = train_2(jax.random.PRNGKey(0), sharded, init_state)
+    jax.block_until_ready((state_2, loss_2, diag_2))
+    jax.effects_barrier()
+    assert runtime_calls == 2
     assert not np.isfinite(float(loss_2))
     assert int(diag_2["scalars"]["Diagnostics/health/nonfinite_count"]) >= 1

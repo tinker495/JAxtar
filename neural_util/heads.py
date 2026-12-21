@@ -114,27 +114,33 @@ class HLGHead(Head):
             # Clamp to the reachable range; epsilon guards against boundary noise.
             min_center = categorial_centers[0, 0, 0]
             max_center = categorial_centers[0, 0, -1]
+            support_mid = 0.5 * (self.vmin + self.vmax)
             target = jnp.clip(target, min_center + 1e-4, max_center - 1e-4)
 
-            def get_expectation(mu):
-                cdf_evals = jax.scipy.special.erf((categorial_bins - mu) / (jnp.sqrt(2) * sigma))
-                z = jnp.maximum(cdf_evals[-1] - cdf_evals[0], 1e-12)
-                bin_probs = (cdf_evals[1:] - cdf_evals[:-1]) / z
-                return jnp.sum(bin_probs * categorial_centers)
+            def bin_probs_from_mu(mu):
+                u = (categorial_bins - mu) / (jnp.sqrt(2) * sigma)
+                # Evaluate in the non-saturating tail of erfc so shifted Gaussian centers
+                # outside [vmin, vmax] preserve float32 precision instead of clamping to +-1.
+                use_neg = mu > support_mid
+                cdf = jax.scipy.special.erfc(jnp.where(use_neg, -u, u))
+                bin_probs = jnp.where(use_neg, cdf[1:] - cdf[:-1], cdf[:-1] - cdf[1:])
+                bin_probs = jnp.maximum(bin_probs, 0.0)
+                z = jnp.maximum(jnp.sum(bin_probs), 1e-12)
+                return bin_probs / z
 
-            # One bounded Newton step shifts the Gaussian so the truncated mean equals the target
-            # without overshooting into erf-saturated tails where z -> 0 produces NaN.
+            def get_expectation(mu):
+                return jnp.sum(bin_probs_from_mu(mu) * categorial_centers)
+
+            # One bounded Newton step shifts the Gaussian so the truncated mean matches the target.
+            # Allow mu outside [vmin, vmax] (up to 3*sigma beyond each bound) so boundary targets
+            # remain distinct and calibrated while staying inside float32's safe erfc domain.
             exp = get_expectation(target)
             diff = exp - target
             grad = jax.grad(get_expectation)(target)
             grad = jnp.where(jnp.abs(grad) < 1e-6, 1.0, grad)
             step = jnp.clip(diff / grad, -3.0 * sigma, 3.0 * sigma)
-            mu_new = jnp.clip(target - step, self.vmin, self.vmax)
-
-            cdf_evals = jax.scipy.special.erf((categorial_bins - mu_new) / (jnp.sqrt(2) * sigma))
-            z = jnp.maximum(cdf_evals[-1] - cdf_evals[0], 1e-12)
-            bin_probs = cdf_evals[1:] - cdf_evals[:-1]
-            return bin_probs / z
+            mu_new = jnp.clip(target - step, self.vmin - 3.0 * sigma, self.vmax + 3.0 * sigma)
+            return bin_probs_from_mu(mu_new)
 
         pred_actions = self.decode(logits)
 
