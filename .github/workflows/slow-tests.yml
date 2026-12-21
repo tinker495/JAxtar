@@ -26,7 +26,7 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: '3.12'
-      - run: uv sync --locked --group dev
+      - run: uv sync --locked --no-default-groups --group dev
       - name: Run slow CPU tests
         run: |
           rc=0

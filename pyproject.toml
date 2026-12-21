@@ -23,7 +23,6 @@ dependencies = [
     "huggingface-hub",
     "imageio",
     "jax>=0.11.2",
-    "jax[cuda]>=0.11.2; sys_platform == 'linux'",
     "matplotlib",
     "numpy>=2.2.0",
     "omegaconf>=2.4",
@@ -60,17 +59,36 @@ qbeam = "JAxtar.entrypoints:qbeam"
 qstar = "JAxtar.entrypoints:qstar"
 
 [project.optional-dependencies]
+cuda = [
+    "jax[cuda]>=0.11.2",
+]
 tpu = [
     "jax[tpu]>=0.11.2",
 ]
 
 [dependency-groups]
+cuda = [
+    "jax[cuda]>=0.11.2; sys_platform == 'linux'",
+]
 dev = [
     "pre-commit",
     "pytest",
     "pytest-timeout",
     "ruff",
     "ty==1.2.0",
+]
+
+[tool.uv]
+default-groups = ["dev", "cuda"]
+conflicts = [
+    [
+        { extra = "cuda" },
+        { extra = "tpu" },
+    ],
+    [
+        { group = "cuda" },
+        { extra = "tpu" },
+    ],
 ]
 
 [tool.setuptools.packages.find]

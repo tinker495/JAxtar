@@ -79,8 +79,14 @@ from the worktree directory instead.
 
 This repository owns its dependency updates and CI configuration. Git dependencies
 on related repositories always track `@main`; `uv.lock` records the resolved
-commits and `.github/scripts/check_runtime_contracts.py` verifies default Linux
-CUDA packaging, export resolution, CLI entrypoints, and lockfile contracts in CI.
+commits and `.github/scripts/check_runtime_contracts.py` verifies CUDA/TPU
+accelerator lock separation, checkout-only packaging, registry contracts, export
+resolution, CLI entrypoints, and lockfile contracts in CI. Local `uv sync`
+installs `dev` and Linux `jax[cuda]` by default via
+`[tool.uv].default-groups = ["dev", "cuda"]`; CPU CI and CPU-only development use
+`uv sync --no-default-groups --group dev` (and `uv run --no-sync ...`), while TPU
+environments use `uv sync --no-group cuda --extra tpu` (and `uv run --no-sync ...`
+or `uv run --no-group cuda --extra tpu ...`).
 A sibling editable checkout is not required.
 
 Run the existing lint/format hooks, ty new-diagnostics comparison, and CPU

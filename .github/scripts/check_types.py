@@ -296,7 +296,7 @@ def _uv_sync_command(target: Path, manifest: dict[str, Any]) -> list[str]:
     dep_groups = manifest.get("dependency-groups")
     project = manifest.get("project")
     if isinstance(dep_groups, dict) and "dev" in dep_groups:
-        command.extend(["--group", "dev"])
+        command.extend(["--no-default-groups", "--group", "dev"])
     elif (
         isinstance(project, dict)
         and isinstance(project.get("optional-dependencies"), dict)
