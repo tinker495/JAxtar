@@ -253,22 +253,25 @@ def test_qfunction_excludes_non_replayable_scramble_rows_from_diffusion() -> Non
     with jax.default_device(jax.devices("cpu")[0]):
         sh = SokobanHard()
         state = _DummyState()
-        # Controlled small SokobanHard batch verifying the universal replay-validity invariant:
-        # every non-solved, finite-target row whose action stays unsolved must be backed up cleanly
-        # without any non-replayable self-loop corrupting targets below valid step cost (1.0).
         build = get_qfunction_dataset_builder(
             sh,
             lambda _cfg, s: s.board_unpacked.astype(jnp.float32),
             _ConstQModel(q_values=(50.0, 50.0, 50.0, 50.0), action_size=4),
-            dataset_size=64,
-            k_max=8,
-            dataset_minibatch_size=64,
+            dataset_size=1024,
+            k_max=16,
+            dataset_minibatch_size=1024,
             using_hindsight_target=False,
             non_backtracking_steps=1,
             label="td",
             diffusion_cap_slack=0.0,
         )
         data = build(state, jax.random.key(0), 0)
+        # Repro row 190 in seed 0 previously dropped to 2.0 via a blocked inverse self-loop;
+        # excluding non-replayable transitions leaves true non-goal backup 1 + 2 = 3.0.
+        assert float(data["distance"][190, 0]) == 3.0
+
+        # Additional universal invariant check on the same batch: every valid finite target
+        # matches 0.0 on solved rows and stays >= 1.0 on unsolved rows.
         targets = np.asarray(data["distance"], dtype=np.float32).reshape(-1)
         mask = np.asarray(data["target_mask"], dtype=bool).reshape(-1)
         solved_rows = np.asarray(
@@ -342,8 +345,9 @@ def test_qfunction_excludes_non_replayable_scramble_rows_from_diffusion() -> Non
 
 # Author: tinker495.
 # Wide keys whose 128-bit xnp.unique_mask hashes collide must still split into exact
-# distinct groups while merging genuine duplicates across both heuristic and Q diffusion.
-def test_deduplicate_key_tree_splits_hash_collisions_and_preserves_diffusion_groups() -> None:
+# distinct groups while merging genuine duplicates, and real Sokoban rows 1124/1130
+# (heuristic) and 1134 (Q) must remain separated from hash-colliding neighbors.
+def test_deduplicate_key_tree_splits_hash_collisions_and_preserves_sokoban_labels() -> None:
     with jax.default_device(jax.devices("cpu")[0]):
         colliding = jnp.array(
             [
@@ -397,9 +401,10 @@ def test_deduplicate_key_tree_splits_hash_collisions_and_preserves_diffusion_gro
         )
         np.testing.assert_allclose(np.asarray(diff_q[:, 0]), [4.0, 12.0, 4.0, 12.0], atol=1e-6)
 
-        # Universal sanity on a compact Sokoban batch: all diffusion targets are finite and
-        # identical (solve_config, state) pairs receive identical heuristic diffusion targets.
+        # End-to-end Sokoban hash-collision regressions: rows 1124/1130 (heuristic) and
+        # row 1134 (Q) must preserve their exact non-merged targets.
         soko = Sokoban()
+        state = _DummyState()
         build_h = get_heuristic_dataset_builder(
             soko,
             lambda _cfg, s: s.board_unpacked.astype(jnp.float32),
@@ -413,15 +418,18 @@ def test_deduplicate_key_tree_splits_hash_collisions_and_preserves_diffusion_gro
                     ),
                 },
             )(),
-            dataset_size=64,
-            k_max=8,
-            dataset_minibatch_size=64,
+            dataset_size=16384,
+            k_max=16,
+            dataset_minibatch_size=256,
             using_hindsight_target=False,
             non_backtracking_steps=3,
             label="td",
             diffusion_cap_slack=0.0,
         )
-        data_h = build_h(_DummyState(), jax.random.key(0), 0)
+        data_h = build_h(state, jax.random.key(0), 0)
+        assert float(data_h["distance"][1124]) == 4.0
+        assert float(data_h["distance"][1130]) == 10.0
+
         d_vals = np.asarray(data_h["distance"], dtype=np.float32).reshape(-1)
         assert np.all(np.isfinite(d_vals)) and np.all(d_vals >= 0.0)
         boards = np.asarray(data_h["state"].board_unpacked)
@@ -433,6 +441,21 @@ def test_deduplicate_key_tree_splits_hash_collisions_and_preserves_diffusion_gro
                 assert d_vals[i] == pytest.approx(seen_vals[key], abs=1e-5)
             else:
                 seen_vals[key] = float(d_vals[i])
+
+        build_q = get_qfunction_dataset_builder(
+            soko,
+            lambda _cfg, s: s.board_unpacked.astype(jnp.float32),
+            _ConstQModel(q_values=(99.0, 99.0, 99.0, 99.0), action_size=4),
+            dataset_size=16384,
+            k_max=16,
+            dataset_minibatch_size=256,
+            using_hindsight_target=False,
+            non_backtracking_steps=3,
+            label="td",
+            diffusion_cap_slack=0.0,
+        )
+        data_q = build_q(state, jax.random.key(0), 0)
+        assert float(data_q["distance"][1134, 0]) == 15.0
 
 
 # Author: tinker495.
