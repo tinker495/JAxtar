@@ -68,6 +68,21 @@ _DIAMOND_EDGES: tuple[tuple[int, int, float], ...] = (
     (3, 4, 1.0),
 )
 
+# Hourglass where both parents of node 3 share one batch in each direction:
+#   0 --(1)--> 1 --(10)--> 3 --(10)--> 4 --(1)--> 6
+#   0 --(1)--> 2 --(1)---> 3 --(1)---> 5 --(1)--> 6  (optimal cost 4)
+# The expensive edges come first, so they own the lower action ids and batch rows.
+_HOURGLASS_EDGES: tuple[tuple[int, int, float], ...] = (
+    (0, 1, 1.0),
+    (0, 2, 1.0),
+    (1, 3, 10.0),
+    (2, 3, 1.0),
+    (3, 4, 10.0),
+    (3, 5, 1.0),
+    (4, 6, 1.0),
+    (5, 6, 1.0),
+)
+
 
 def _build_catalog_solver(
     entry: SearchAlgorithmEntry,
@@ -201,6 +216,37 @@ def test_weighted_diamond_rediscovery_optimality(python_id: str) -> None:
         replayed = replay_solution_trace(puzzle, solve_config, start, trace)
         assert replayed == pytest.approx(oracle_cost, abs=1e-5)
         assert float(res.solved_cost) == pytest.approx(oracle_cost, abs=1e-5)
+
+
+# Author: tinker495.
+# Eager searches insert every successor of a batch at once. When two parents reach node 3
+# together, the cheaper row must win even though it comes second. Both parents are closed
+# afterwards, so a wrong winner is never rediscovered. The hourglass repeats the conflict
+# in the backward direction, because a correct opposite frontier would hide the error.
+@pytest.mark.parametrize("python_id", ["astar", "bi_astar"])
+def test_cheapest_duplicate_in_one_batch_wins(python_id: str) -> None:
+    with jax.default_device(jax.devices("cpu")[0]):
+        entry = next(e for e in SEARCH_ALGORITHM_CATALOG if e.python_id == python_id)
+        puzzle = MicroGraphPuzzle(
+            num_nodes=7,
+            edges=_HOURGLASS_EDGES,
+            start_node=0,
+            goal_node=6,
+            reversible=False,
+        )
+        solve_config = puzzle.make_solve_config(6)
+        start = puzzle.make_state(0)
+        oracle_cost = dijkstra_shortest_cost(7, _HOURGLASS_EDGES, 0, 6, reversible=False)
+        assert oracle_cost == 4.0
+
+        search = _build_catalog_solver(
+            entry, puzzle, ZeroMicroHeuristic(puzzle), solve_config, start, batch_size=2
+        )
+        res = search(solve_config, start)
+        assert bool(res.solved)
+        trace = res.to_solution_trace(puzzle=puzzle)
+        assert replay_solution_trace(puzzle, solve_config, start, trace) == oracle_cost
+        assert float(res.solved_cost) == oracle_cost
 
 
 # Author: tinker495.

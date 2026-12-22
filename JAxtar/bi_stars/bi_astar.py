@@ -224,6 +224,8 @@ def _bi_astar_loop_builder(
         flatten_nextcosts = nextcosts.flatten()
         flatten_parents = parent.flatten()
 
+        # Keep the cheapest path to each state. The insert elects no winner by cost.
+        unique_mask = xnp.unique_mask(flatten_neighbours, flatten_nextcosts, flatten_filleds)
         # Insert into the shared hash table. Under the shared-table design `hash_idx`
         # is the common slot for each neighbour regardless of which direction owns it.
         (
@@ -232,7 +234,7 @@ def _bi_astar_loop_builder(
             cheapest_uniques_mask,
             hash_idx,
         ) = search_result.hashtable.parallel_insert(
-            flatten_neighbours, flatten_filleds, flatten_nextcosts
+            flatten_neighbours, unique_mask, assume_unique=True
         )
 
         # A state already stored by the opposite direction still needs our heuristic.
