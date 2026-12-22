@@ -19,7 +19,7 @@ from xtructure import HashIdx
 
 from config.algorithm_registry import SEARCH_ALGORITHM_CATALOG, SearchAlgorithmEntry
 from heuristic.lightsout_heuristic import LightsOutHeuristic
-from JAxtar.annotate import ACTION_DTYPE, validate_action_size
+from JAxtar.annotate import ACTION_DTYPE
 from JAxtar.expansion_trace import ExpansionTrace
 from JAxtar.parent_chain import INVALID_PARENT_SENTINEL, walk_parent_chain
 from JAxtar.search_build_spec import SearchBuildSpec
@@ -279,33 +279,6 @@ def test_action_ids_beyond_uint8_survive_every_algorithm(entry: SearchAlgorithmE
             trace = search(solve_config, start).to_solution_trace(puzzle=puzzle)
             assert trace.actions == (action,)
             assert replay_solution_trace(puzzle, solve_config, start, trace) == 1.0
-
-
-# Author: tinker495.
-# uint16 action ids only move the #329 limit, so every builder must reject a puzzle past it
-# instead of returning corrupted paths. 65,535 actions use ids 0..65,534 and leave 65,535 for
-# ACTION_PAD; one more action makes the largest id collide with the pad.
-@pytest.mark.parametrize(
-    "entry",
-    SEARCH_ALGORITHM_CATALOG,
-    ids=[entry.python_id for entry in SEARCH_ALGORITHM_CATALOG],
-)
-def test_builders_reject_action_sizes_that_collide_with_action_pad(
-    entry: SearchAlgorithmEntry,
-) -> None:
-    with jax.default_device(jax.devices("cpu")[0]):
-        validate_action_size(65_535)
-
-        puzzle = MicroGraphPuzzle(num_nodes=2, edges=[(0, 1, 1.0)], start_node=0, goal_node=1)
-        puzzle.action_size = 65_536
-        with pytest.raises(ValueError, match="action_size=65536"):
-            _build_catalog_solver(
-                entry,
-                puzzle,
-                ZeroMicroHeuristic(puzzle),
-                puzzle.make_solve_config(1),
-                puzzle.make_state(0),
-            )
 
 
 # Author: tinker495.

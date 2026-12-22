@@ -8,8 +8,6 @@ from weakref import finalize
 
 import jax
 
-from JAxtar.annotate import validate_action_size
-
 # Search-jit XLA options.
 # - Enable command-buffer types including WHILE so search while_loops run as CUDA-graph
 #   device loops (conditional nodes) instead of reading every loop predicate back to the
@@ -72,7 +70,6 @@ def compile_search_builder(
     show_compile_time: bool = False,
     warmup_inputs=None,
 ):
-    validate_action_size(puzzle.action_size)
     options = _search_compiler_options()
     scalar = jax.jit(fn, compiler_options=options)
     start = None

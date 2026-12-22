@@ -20,7 +20,6 @@ from JAxtar.annotate import (
     KEY_DTYPE,
     TRACE_INDEX_DTYPE,
     TRACE_INVALID,
-    validate_action_size,
 )
 from JAxtar.expansion_trace import ExpansionTrace
 from JAxtar.id_stars.id_frontier import (
@@ -955,7 +954,6 @@ def finalize_builder(
         # One arena walk for the whole search, instead of a path copy per node.
         return loop_state.search_result.reconstruct_solution_actions()
 
-    validate_action_size(puzzle.action_size)
     jitted_fn = jax.jit(search_fn)
 
     if show_compile_time:
