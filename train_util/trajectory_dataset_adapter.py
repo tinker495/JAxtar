@@ -11,9 +11,11 @@ duplicates.
 
 from __future__ import annotations
 
-from typing import TypedDict
+from typing import Callable, TypedDict
 
 import chex
+import jax
+import jax.numpy as jnp
 from puxle.core.trajectory import (
     PuzzleTrajectory,
     create_hindsight_target_shuffled_path as _create_hindsight_target_shuffled_path,
@@ -33,9 +35,12 @@ class TrajectoryDataset(TypedDict):
     parent_indices: chex.Array | None
     trajectory_indices: chex.Array | None
     step_indices: chex.Array | None
+    shortened_move_costs: jax.Array | None
 
 
-def trajectory_to_dataset_dict(traj: PuzzleTrajectory) -> TrajectoryDataset:
+def trajectory_to_dataset_dict(
+    traj: PuzzleTrajectory, shortened_move_costs: jax.Array | None = None
+) -> TrajectoryDataset:
     """Translate a ``PuzzleTrajectory`` into the flat dict shape consumed by
     JAxtar's JIT'd training step. Field names match the legacy dict keys.
     """
@@ -53,6 +58,7 @@ def trajectory_to_dataset_dict(traj: PuzzleTrajectory) -> TrajectoryDataset:
         "parent_indices": traj.parent_indices,
         "trajectory_indices": traj.trajectory_indices,
         "step_indices": traj.step_indices,
+        "shortened_move_costs": shortened_move_costs,
     }
 
 
@@ -81,17 +87,29 @@ def create_target_shuffled_path(
     include_solved_states: bool,
     key: chex.PRNGKey,
     non_backtracking_steps: int = 3,
+    shorten_actions: Callable[[jax.Array], jax.Array] | None = None,
 ) -> TrajectoryDataset:
-    return trajectory_to_dataset_dict(
-        _create_target_shuffled_path(
-            puzzle,
-            k_max,
-            shuffle_parallel,
-            include_solved_states,
-            key,
-            non_backtracking_steps=non_backtracking_steps,
-        )
+    """Adapt PuXle's target trajectories, optionally with shortened state costs.
+
+    ``shorten_actions`` maps ``[trajectories, moves]`` actions to the shortened costs of the
+    states those moves lead away from. The result aligns with ``move_costs``.
+    """
+    traj = _create_target_shuffled_path(
+        puzzle,
+        k_max,
+        shuffle_parallel,
+        include_solved_states,
+        key,
+        non_backtracking_steps=non_backtracking_steps,
     )
+    if shorten_actions is None:
+        return trajectory_to_dataset_dict(traj)
+    actions = jnp.asarray(traj.actions).reshape((shuffle_parallel, k_max))
+    if not include_solved_states:
+        return trajectory_to_dataset_dict(traj, shorten_actions(actions).reshape((-1,)))
+    # Each trajectory starts with its solved target, whose action is a placeholder.
+    costs = jnp.pad(shorten_actions(actions[:, 1:]), ((0, 0), (1, 0)))
+    return trajectory_to_dataset_dict(traj, costs.reshape((-1,)))
 
 
 def create_hindsight_target_shuffled_path(

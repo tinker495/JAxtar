@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import partial
+from typing import Callable
 
 import jax
 import jax.numpy as jnp
@@ -13,6 +14,7 @@ from puxle import Puzzle
 from xtructure import HashTable, Xtructurable
 
 _BFS_PARENT_CHUNK = 2**14
+_SUBWORD_BALL_MAX_STATES = 2**20
 
 
 @partial(
@@ -192,3 +194,32 @@ def shorten_trajectory_relative_subwords(
     initial = jnp.full(edges.shape[:2], jnp.inf, dtype=jnp.float32).at[0].set(0.0)
     _, costs = jax.lax.scan(relax_node, initial, jnp.moveaxis(edges, 2, 0))
     return costs.T
+
+
+def build_subword_shortener(
+    puzzle: Puzzle, radius: int, window: int
+) -> Callable[[jax.Array], jax.Array] | None:
+    """Build the goal ball once and return a shortener over ``[trajectories, moves]`` actions.
+
+    Radius 0 disables shortening and returns ``None``.
+    """
+    if radius == 0:
+        return None
+    solve_config = puzzle.get_solve_config(jax.random.PRNGKey(0))
+    anchor = build_exact_bfs_ball(puzzle, solve_config, radius, max_states=_SUBWORD_BALL_MAX_STATES)
+    return partial(
+        shorten_trajectory_relative_subwords, puzzle, solve_config, anchor, max_window=window
+    )
+
+
+def subword_shortening_metrics(
+    raw_costs: jax.Array, shortened_costs: jax.Array | None
+) -> dict[str, jax.Array]:
+    """Summarize how far shortening lowered the values diffusion starts from."""
+    if shortened_costs is None:
+        return {}
+    reduction = raw_costs.reshape((-1,)) - shortened_costs
+    return {
+        "Metrics/diffusion_subword/mean_reduction": jnp.mean(reduction),
+        "Metrics/diffusion_subword/shortened_ratio": jnp.mean(reduction > 0, dtype=jnp.float32),
+    }

@@ -315,6 +315,19 @@ class DistTrainOptions(BaseModel):
             "(min(td_target, diffusion + slack)). Default 0.2."
         ),
     )
+    diffusion_subword_radius: int = Field(
+        0,
+        ge=0,
+        description=(
+            "Radius of the exact goal ball used to shorten trajectory subwords before "
+            "diffusion. Requires a left-invariant group puzzle; 0 disables shortening."
+        ),
+    )
+    diffusion_subword_window: int = Field(
+        10,
+        ge=2,
+        description="Longest trajectory subword, in moves, tested for a shortcut.",
+    )
     debug: bool = False
     multi_device: bool = True
     learning_rate: float = 1e-3

@@ -366,6 +366,22 @@ class TrainArgs:
             )
         ),
     ] = None
+    diffusion_subword_radius: Annotated[
+        Opt[int],
+        tyro.conf.arg(
+            help=(
+                "Shorten trajectory subwords with an exact goal ball of this radius before "
+                "diffusion (left-invariant group puzzles only). The ball may hold at most 2^20 "
+                "states, which is radius 6 on the 3x3x3 cube; default 0 (disabled)."
+            )
+        ),
+    ] = None
+    diffusion_subword_window: Annotated[
+        Opt[int],
+        tyro.conf.arg(
+            help="Longest trajectory subword, in moves, tested for a shortcut; default 10."
+        ),
+    ] = None
     temperature: Annotated[
         Opt[HumanFloat],
         tyro.conf.arg(aliases=["-tp"], help="Boltzmann temperature for action selection."),
@@ -1206,6 +1222,16 @@ def resolve_train_model(kwargs: dict, role: ModelRole) -> dict:
             f"--using-hindsight-target (-her) is not supported for fixed-target puzzle "
             f"'{puzzle_name}'; use a '*-random' puzzle variant instead."
         )
+    if train_options.diffusion_subword_radius > 0:
+        if train_options.using_hindsight_target:
+            raise ValueError(
+                "--diffusion-subword-radius does not support --using-hindsight-target (-her)."
+            )
+        if not puzzle.is_left_invariant_group:
+            raise ValueError(
+                f"--diffusion-subword-radius requires a left-invariant group puzzle; "
+                f"'{puzzle_name}' is not one."
+            )
 
     component_cls = _COMPONENT_CLASSES[role]
     if checkpoint is not None:

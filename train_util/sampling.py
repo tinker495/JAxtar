@@ -73,6 +73,7 @@ def prepare_shuffled_path_sampling(
     create_hindsight_target_shuffled_path: Callable,
     create_hindsight_target_triangular_shuffled_path: Callable,
     create_target_shuffled_path: Callable,
+    shorten_actions: Callable[[jax.Array], jax.Array] | None = None,
 ):
     """Build the shared shuffled-path sampler used by distance dataset builders."""
     if non_backtracking_steps < 0:
@@ -90,6 +91,9 @@ def prepare_shuffled_path_sampling(
         )
     else:
         create_fn = create_target_shuffled_path
+    if shorten_actions is not None:
+        # Only the target creator accepts this keyword; hindsight creators reject it.
+        create_fn = partial(create_fn, shorten_actions=shorten_actions)
 
     create_shuffled_path_fn = partial(
         create_fn,

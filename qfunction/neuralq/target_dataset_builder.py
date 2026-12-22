@@ -10,6 +10,10 @@ from puxle import Puzzle
 from xtructure import Xtructurable
 
 from neural_util.basemodel import DistanceModel
+from train_util.diffusion_refinement import (
+    build_subword_shortener,
+    subword_shortening_metrics,
+)
 from train_util.sampling import (
     compute_diffusion_targets,
     deduplicate_key_tree,
@@ -519,6 +523,7 @@ def _get_datasets_with_policy(
         fwd_costs,
         using_triangular_sampling=using_triangular_sampling,
     )
+    shortened_q_costs = _shortened_q_costs(shuffled_path)
     diffusion_q = _compute_diffusion_q(
         solve_configs,
         states,
@@ -530,6 +535,7 @@ def _get_datasets_with_policy(
         k_max,
         inverse_state_indices=inverse_state_indices,
         valid_rows=replay_valid,
+        initial_costs=shortened_q_costs,
     )
     # Diffusion Q values describe the trajectory action; cap only rows where the
     # sampled action matches it, with optional slack to avoid one-sided noise truncation.
@@ -544,7 +550,24 @@ def _get_datasets_with_policy(
         "distance": target_q,
         "action": actions,
         "target_mask": jnp.isfinite(target_q),
+        "scalars": subword_shortening_metrics(shuffled_path["move_costs"], shortened_q_costs),
     }
+
+
+def _shortened_q_costs(shuffled_path: dict[str, Any]) -> jax.Array | None:
+    """Return each row's action cost plus the shortened cost of the state it leads to.
+
+    ``Q(s, a)`` must still pay for ``a``, while a shorter route for ``s`` itself may start
+    with a different action.
+    """
+    state_costs = shuffled_path["shortened_move_costs"]
+    if state_costs is None:
+        return None
+    parent_indices = shuffled_path["parent_indices"]
+    # A row without a parent is one move from its goal.
+    return shuffled_path["action_costs"] + jnp.where(
+        parent_indices >= 0, state_costs[parent_indices], 0.0
+    )
 
 
 def _compute_diffusion_q(
@@ -558,9 +581,11 @@ def _compute_diffusion_q(
     k_max: int,
     inverse_state_indices: chex.Array | None = None,
     valid_rows: chex.Array | None = None,
+    initial_costs: jax.Array | None = None,
 ):
     raw_move_costs = move_costs.reshape((-1,))
     num_rows = solve_configs.shape[0]
+    initial_values = raw_move_costs if initial_costs is None else initial_costs
     if inverse_state_indices is None:
         _, inverse_state_indices = xnp.unique_mask(
             (solve_configs, states), exact=True, return_index=False, return_inverse=True
@@ -575,7 +600,7 @@ def _compute_diffusion_q(
     )
 
     return compute_diffusion_targets(
-        initial_values=raw_move_costs[:, jnp.newaxis],
+        initial_values=initial_values[:, jnp.newaxis],
         is_solved=is_solved,
         parent_indices=parent_indices,
         action_costs=action_costs,
@@ -636,6 +661,7 @@ def _get_datasets_with_diffusion_distance(
         using_triangular_sampling=using_triangular_sampling,
     )
 
+    shortened_q_costs = _shortened_q_costs(shuffled_path)
     target_q = _compute_diffusion_q(
         solve_configs_flat,
         states_flat,
@@ -646,6 +672,7 @@ def _get_datasets_with_diffusion_distance(
         parent_indices,
         k_max,
         valid_rows=replay_valid,
+        initial_costs=shortened_q_costs,
     )
 
     return {
@@ -654,6 +681,7 @@ def _get_datasets_with_diffusion_distance(
         "distance": target_q,
         "action": trajectory_actions,
         "target_mask": jnp.isfinite(target_q),
+        "scalars": subword_shortening_metrics(move_costs, shortened_q_costs),
     }
 
 
@@ -673,6 +701,8 @@ def get_qfunction_dataset_builder(
     diffusion_warmup_steps: int = 0,
     non_backtracking_steps: int = 3,
     diffusion_cap_slack: float = 0.2,
+    diffusion_subword_radius: int = 0,
+    diffusion_subword_window: int = 10,
 ):
     if label not in ("td", "diffusion", "warmup_td"):
         raise ValueError(f"Unknown training label: {label!r}")
@@ -701,6 +731,9 @@ def get_qfunction_dataset_builder(
             create_hindsight_target_triangular_shuffled_path
         ),
         create_target_shuffled_path=create_target_shuffled_path,
+        shorten_actions=build_subword_shortener(
+            puzzle, diffusion_subword_radius, diffusion_subword_window
+        ),
     )
 
     triangular_hindsight = bool(using_hindsight_target and using_triangular_sampling)
