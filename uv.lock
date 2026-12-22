@@ -2065,7 +2065,7 @@ wheels = [
 [[package]]
 name = "puxle"
 version = "0.2.1"
-source = { git = "https://github.com/tinker495/PuXle.git?rev=main#8b3194c18e0a9cbc19ecd818f45031aff8b0b8d2" }
+source = { git = "https://github.com/tinker495/PuXle.git?rev=main#1a4b53cd214603b8f153c66bee99187dd49835bd" }
 dependencies = [
     { name = "aqtp" },
     { name = "cayleypy" },
