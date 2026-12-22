@@ -2,7 +2,6 @@ import importlib
 import math
 import os
 import shutil
-from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 from types import ModuleType
@@ -101,7 +100,7 @@ def _normalize_wandb_table_rows(
     return normalized
 
 
-class BaseLogger(ABC):
+class BaseLogger:
     def __init__(self, log_dir_base: str, config: dict, run_name: str | None = None):
         self.config = config
         self.log_dir = self._create_log_dir(log_dir_base, run_name=run_name)
@@ -181,27 +180,21 @@ class BaseLogger(ABC):
         """Log structured tabular data at ``step`` (default no-op for custom subclasses)."""
         del tag, columns, rows, step
 
-    @abstractmethod
     def _log_git_info(self):
         pass
 
-    @abstractmethod
     def log_scalar(self, tag: str, value: float, step: int):
         pass
 
-    @abstractmethod
     def log_histogram(self, tag: str, values: np.ndarray, step: int):
         pass
 
-    @abstractmethod
     def log_image(self, tag: str, image, step: int, dataformats="HWC"):
         pass
 
-    @abstractmethod
     def log_figure(self, tag: str, figure, step: int):
         pass
 
-    @abstractmethod
     def log_artifact(
         self,
         artifact_path: str,
@@ -210,7 +203,6 @@ class BaseLogger(ABC):
     ):
         pass
 
-    @abstractmethod
     def close(self):
         pass
 
@@ -550,42 +542,7 @@ class NoOpLogger(BaseLogger):
     def _log_hyperparameters(self):
         pass
 
-    def _log_git_info(self):
-        pass
-
-    def log_scalar(self, tag: str, value: float, step: int):
-        pass
-
     def log_scalars(self, scalars: Mapping[str, float], step: int) -> None:
-        pass
-
-    def log_histogram(self, tag: str, values: np.ndarray, step: int):
-        pass
-
-    def log_image(self, tag: str, image, step: int, dataformats="HWC"):
-        pass
-
-    def log_figure(self, tag: str, figure, step: int):
-        pass
-
-    def log_table(
-        self,
-        tag: str,
-        columns: Sequence[str],
-        rows: Sequence[Sequence[Any]],
-        step: int,
-    ) -> None:
-        pass
-
-    def log_artifact(
-        self,
-        artifact_path: str,
-        artifact_name: str | None = None,
-        artifact_type: str = "model",
-    ):
-        pass
-
-    def close(self):
         pass
 
 
