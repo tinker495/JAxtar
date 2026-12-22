@@ -3,6 +3,9 @@ import os
 import jax.numpy as jnp
 
 # Search state and loop carries use KEY_DTYPE; cast Puzzle float32 costs at those boundaries.
+# float16 keeps search fast and compact, at a known range limit: from g = 2048 a unit step is
+# below one ULP, so g stops growing, cheaper rediscoveries go unnoticed, and optimality no
+# longer holds. Costs that round past 65504 become +inf.
 KEY_DTYPE = jnp.float16
 # Action ids run from 0 to action_size - 1, and the largest value is reserved as ACTION_PAD.
 ACTION_DTYPE = jnp.uint16
