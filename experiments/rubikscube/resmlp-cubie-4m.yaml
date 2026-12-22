@@ -1,0 +1,6 @@
+base: rubikscube/resmlp-4m
+encoder:
+  unit: cubie
+backbone:
+  initial_dim: 1536
+  hidden_dim: 640
