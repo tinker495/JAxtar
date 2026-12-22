@@ -1097,8 +1097,8 @@ wheels = [
 
 [package.optional-dependencies]
 cuda = [
-    { name = "jax-cuda12-plugin", extra = ["with-cuda"], marker = "extra == 'extra-6-jaxtar-cuda' or extra != 'extra-6-jaxtar-tpu' or extra == 'group-6-jaxtar-cuda'" },
-    { name = "jaxlib" },
+    { name = "jax-cuda12-plugin", extra = ["with-cuda"], marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-6-jaxtar-tpu') or extra == 'extra-6-jaxtar-cuda' or (extra == 'extra-6-jaxtar-tpu' and extra == 'group-6-jaxtar-cuda')" },
+    { name = "jaxlib", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-6-jaxtar-tpu') or extra == 'extra-6-jaxtar-cuda' or (extra == 'extra-6-jaxtar-tpu' and extra == 'group-6-jaxtar-cuda')" },
 ]
 tpu = [
     { name = "jaxlib" },
@@ -1120,7 +1120,7 @@ name = "jax-cuda12-plugin"
 version = "0.12.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "jax-cuda12-pjrt" },
+    { name = "jax-cuda12-pjrt", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-6-jaxtar-tpu') or extra == 'extra-6-jaxtar-cuda' or (extra == 'extra-6-jaxtar-tpu' and extra == 'group-6-jaxtar-cuda')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/66/98/0d5946f6126b0b5a7a39f1f54347a99b6991690b9272ead19a7bc92146be/jax_cuda12_plugin-0.12.1-cp312-cp312-manylinux_2_27_aarch64.whl", hash = "sha256:494ca5db52c624a73c9b235ceb7561e66160ed44713578a8cced4df76866b6a8", size = 11568295, upload-time = "2026-11-18T13:57:52.353Z" },
