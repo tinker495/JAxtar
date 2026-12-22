@@ -3,7 +3,7 @@
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, TypeVar
 
 import jax
 import tyro
@@ -77,6 +77,9 @@ BoolValue = Annotated[
     ),
 ]
 
+_T = TypeVar("_T")
+# Unset CLI overrides stay None so presets keep ownership of the default.
+Opt = Annotated[_T | None, tyro.conf.DisallowNone]
 
 PuzzleName = Annotated[
     str,
@@ -111,16 +114,14 @@ class TrainPuzzleArgs:
 @dataclass
 class BenchmarkArgs:
     benchmark_key: Annotated[
-        str | None,
-        tyro.conf.DisallowNone,
+        Opt[str],
         tyro.conf.arg(
             name="benchmark",
             help="Exact benchmark dataset. Defaults to 'rubikscube-deepcubea' unless --puzzle is set.",
         ),
     ] = None
     puzzle_key: Annotated[
-        PuzzleName | None,
-        tyro.conf.DisallowNone,
+        Opt[PuzzleName],
         tyro.conf.arg(
             name="puzzle",
             aliases=["-p"],
@@ -134,8 +135,7 @@ class BenchmarkArgs:
         str, tyro.conf.arg(help="JSON string with keyword arguments for the benchmark constructor.")
     ] = ""
     sample_limit: Annotated[
-        int | None,
-        tyro.conf.DisallowNone,
+        Opt[int],
         tyro.conf.arg(help="Maximum number of samples to evaluate from the benchmark dataset."),
     ] = None
     sample_ids: Annotated[
@@ -149,13 +149,10 @@ class BenchmarkArgs:
 @dataclass
 class SearchArgs:
     max_node_size: Annotated[
-        HumanInt | None,
-        tyro.conf.DisallowNone,
-        tyro.conf.arg(aliases=["-m"], help="Maximum number of nodes to search."),
+        Opt[HumanInt], tyro.conf.arg(aliases=["-m"], help="Maximum number of nodes to search.")
     ] = None
     batch_size: Annotated[
-        HumanInt | None,
-        tyro.conf.DisallowNone,
+        Opt[HumanInt],
         tyro.conf.arg(
             aliases=["-b"],
             help=(
@@ -167,13 +164,10 @@ class SearchArgs:
         ),
     ] = None
     cost_weight: Annotated[
-        HumanFloat | None,
-        tyro.conf.DisallowNone,
-        tyro.conf.arg(aliases=["-w"], help="Weight for the search cost."),
+        Opt[HumanFloat], tyro.conf.arg(aliases=["-w"], help="Weight for the search cost.")
     ] = None
     expansion_margin: Annotated[
-        HumanFloat | None,
-        tyro.conf.DisallowNone,
+        Opt[HumanFloat],
         tyro.conf.arg(
             aliases=["-em"],
             help=(
@@ -184,37 +178,26 @@ class SearchArgs:
         ),
     ] = None
     bound_step: Annotated[
-        HumanFloat | None,
-        tyro.conf.DisallowNone,
+        Opt[HumanFloat],
         tyro.conf.arg(help="ID{}* threshold grid size. 0 uses the exact next_bound ladder."),
     ] = None
     max_path_len: Annotated[
-        HumanInt | None,
-        tyro.conf.DisallowNone,
+        Opt[HumanInt],
         tyro.conf.arg(
             help="ID{}* action-history length; also caps search depth. Dominates stack memory."
         ),
     ] = None
     vmap_size: Annotated[
-        HumanInt | None,
-        tyro.conf.DisallowNone,
-        tyro.conf.arg(aliases=["-vm"], help="Size for the vmap"),
+        Opt[HumanInt], tyro.conf.arg(aliases=["-vm"], help="Size for the vmap")
     ] = None
-    debug: Annotated[bool | None, tyro.conf.DisallowNone, tyro.conf.arg(help="Debug mode")] = None
-    profile: Annotated[bool | None, tyro.conf.DisallowNone, tyro.conf.arg(help="Profile mode")] = (
-        None
-    )
-    show_compile_time: Annotated[
-        bool | None, tyro.conf.DisallowNone, tyro.conf.arg(help="Show compile time")
-    ] = None
+    debug: Annotated[Opt[bool], tyro.conf.arg(help="Debug mode")] = None
+    profile: Annotated[Opt[bool], tyro.conf.arg(help="Profile mode")] = None
+    show_compile_time: Annotated[Opt[bool], tyro.conf.arg(help="Show compile time")] = None
     emit_workload_signature: Annotated[
-        bool | None,
-        tyro.conf.DisallowNone,
-        tyro.conf.arg(help="Emit Xtructure workload signature (xtr_* metrics)."),
+        Opt[bool], tyro.conf.arg(help="Emit Xtructure workload signature (xtr_* metrics).")
     ] = None
     search_preset: Annotated[
-        str | None,
-        tyro.conf.DisallowNone,
+        Opt[str],
         tyro.conf.arg(
             help=(
                 "Search preset name ('default', 'small_batch' [1024], 'large_batch' [262144], "
@@ -228,8 +211,7 @@ class SearchArgs:
 @dataclass
 class EvalArgs:
     batch_size: Annotated[
-        str | None,
-        tyro.conf.DisallowNone,
+        Opt[str],
         tyro.conf.arg(
             aliases=["-b"],
             help=(
@@ -239,30 +221,22 @@ class EvalArgs:
             ),
         ),
     ] = None
-    show_compile_time: Annotated[
-        bool | None, tyro.conf.DisallowNone, tyro.conf.arg(help="Show compile time")
-    ] = None
+    show_compile_time: Annotated[Opt[bool], tyro.conf.arg(help="Show compile time")] = None
     emit_workload_signature: Annotated[
-        bool | None,
-        tyro.conf.DisallowNone,
-        tyro.conf.arg(help="Emit Xtructure workload signature (xtr_* metrics)."),
+        Opt[bool], tyro.conf.arg(help="Emit Xtructure workload signature (xtr_* metrics).")
     ] = None
     max_node_size: Annotated[
-        HumanInt | None,
-        tyro.conf.DisallowNone,
-        tyro.conf.arg(aliases=["-m"], help="Maximum number of nodes to search."),
+        Opt[HumanInt], tyro.conf.arg(aliases=["-m"], help="Maximum number of nodes to search.")
     ] = None
     cost_weight: Annotated[
-        str | None,
-        tyro.conf.DisallowNone,
+        Opt[str],
         tyro.conf.arg(
             aliases=["-w"],
             help="Weight(s) for cost in search. Supports single float or comma-separated sweep values (e.g., '0.6' or '0.6,0.9,0.3').",
         ),
     ] = None
     expansion_margin: Annotated[
-        str | None,
-        tyro.conf.DisallowNone,
+        Opt[str],
         tyro.conf.arg(
             aliases=["-em"],
             help=(
@@ -272,45 +246,34 @@ class EvalArgs:
         ),
     ] = None
     bound_step: Annotated[
-        HumanFloat | None,
-        tyro.conf.DisallowNone,
+        Opt[HumanFloat],
         tyro.conf.arg(help="ID{}* threshold grid size. 0 uses the exact next_bound ladder."),
     ] = None
     max_path_len: Annotated[
-        HumanInt | None,
-        tyro.conf.DisallowNone,
+        Opt[HumanInt],
         tyro.conf.arg(
             help="ID{}* action-history length; also caps search depth. Dominates stack memory."
         ),
     ] = None
     num_eval: Annotated[
-        HumanInt | None,
-        tyro.conf.DisallowNone,
-        tyro.conf.arg(aliases=["-ne"], help="Number of puzzles to evaluate."),
+        Opt[HumanInt], tyro.conf.arg(aliases=["-ne"], help="Number of puzzles to evaluate.")
     ] = None
     run_name: Annotated[
-        str | None,
-        tyro.conf.DisallowNone,
-        tyro.conf.arg(aliases=["-rn"], help="Name of the evaluation run."),
+        Opt[str], tyro.conf.arg(aliases=["-rn"], help="Name of the evaluation run.")
     ] = None
     use_early_stopping: Annotated[
-        BoolValue | None,
-        tyro.conf.DisallowNone,
-        tyro.conf.arg(help="Enable early stopping based on success rate threshold."),
+        Opt[BoolValue], tyro.conf.arg(help="Enable early stopping based on success rate threshold.")
     ] = None
     early_stop_patience: Annotated[
-        HumanInt | None,
-        tyro.conf.DisallowNone,
+        Opt[HumanInt],
         tyro.conf.arg(help="Number of samples to check before considering early stopping."),
     ] = None
     early_stop_threshold: Annotated[
-        HumanFloat | None,
-        tyro.conf.DisallowNone,
+        Opt[HumanFloat],
         tyro.conf.arg(help="Minimum success rate threshold for early stopping (0.0 to 1.0)."),
     ] = None
     eval_preset: Annotated[
-        str | None,
-        tyro.conf.DisallowNone,
+        Opt[str],
         tyro.conf.arg(
             help=(
                 "Evaluation preset name ('default', 'small_batch' [1024], "
@@ -325,8 +288,7 @@ class EvalArgs:
 @dataclass
 class BenchmarkModelArgs:
     model: Annotated[
-        str | None,
-        tyro.conf.DisallowNone,
+        Opt[str],
         tyro.conf.arg(
             help="Registered pretrained model alias (e.g. default, 4M, hlg, conv) or local checkpoint path (.pkl)."
         ),
@@ -363,64 +325,40 @@ class VisualizeArgs:
 
 @dataclass
 class TrainArgs:
-    steps: Annotated[HumanInt | None, tyro.conf.DisallowNone, tyro.conf.arg(aliases=["-s"])] = None
-    dataset_batch_size: Annotated[
-        HumanInt | None, tyro.conf.DisallowNone, tyro.conf.arg(aliases=["-db"])
-    ] = None
-    dataset_minibatch_size: Annotated[
-        HumanInt | None, tyro.conf.DisallowNone, tyro.conf.arg(aliases=["-dmb"])
-    ] = None
+    steps: Annotated[Opt[HumanInt], tyro.conf.arg(aliases=["-s"])] = None
+    dataset_batch_size: Annotated[Opt[HumanInt], tyro.conf.arg(aliases=["-db"])] = None
+    dataset_minibatch_size: Annotated[Opt[HumanInt], tyro.conf.arg(aliases=["-dmb"])] = None
     sampling_non_backtracking_steps: Annotated[
-        HumanInt | None,
-        tyro.conf.DisallowNone,
+        Opt[HumanInt],
         tyro.conf.arg(
             help="Number of previous states to avoid revisiting during dataset sampling."
         ),
     ] = None
-    train_minibatch_size: Annotated[
-        HumanInt | None, tyro.conf.DisallowNone, tyro.conf.arg(aliases=["-tmb"])
-    ] = None
-    key: Annotated[int | None, tyro.conf.DisallowNone, tyro.conf.arg(aliases=["-k"])] = None
-    loss_threshold: Annotated[
-        HumanFloat | None, tyro.conf.DisallowNone, tyro.conf.arg(aliases=["-lt"])
-    ] = None
-    update_interval: Annotated[
-        HumanInt | None, tyro.conf.DisallowNone, tyro.conf.arg(aliases=["-ui"])
-    ] = None
-    force_update_interval: Annotated[
-        HumanInt | None, tyro.conf.DisallowNone, tyro.conf.arg(aliases=["-fui"])
-    ] = None
-    use_soft_update: Annotated[
-        bool | None, tyro.conf.DisallowNone, tyro.conf.arg(aliases=["-su"])
-    ] = None
+    train_minibatch_size: Annotated[Opt[HumanInt], tyro.conf.arg(aliases=["-tmb"])] = None
+    key: Annotated[Opt[int], tyro.conf.arg(aliases=["-k"])] = None
+    loss_threshold: Annotated[Opt[HumanFloat], tyro.conf.arg(aliases=["-lt"])] = None
+    update_interval: Annotated[Opt[HumanInt], tyro.conf.arg(aliases=["-ui"])] = None
+    force_update_interval: Annotated[Opt[HumanInt], tyro.conf.arg(aliases=["-fui"])] = None
+    use_soft_update: Annotated[Opt[bool], tyro.conf.arg(aliases=["-su"])] = None
     use_double_dqn: Annotated[
-        bool | None,
-        tyro.conf.DisallowNone,
-        tyro.conf.arg(aliases=["-ddn"], help="Enable Double DQN target computation."),
+        Opt[bool], tyro.conf.arg(aliases=["-ddn"], help="Enable Double DQN target computation.")
     ] = None
-    using_hindsight_target: Annotated[
-        bool | None, tyro.conf.DisallowNone, tyro.conf.arg(aliases=["-her"])
-    ] = None
-    using_triangular_sampling: Annotated[
-        bool | None, tyro.conf.DisallowNone, tyro.conf.arg(aliases=["-ts"])
-    ] = None
+    using_hindsight_target: Annotated[Opt[bool], tyro.conf.arg(aliases=["-her"])] = None
+    using_triangular_sampling: Annotated[Opt[bool], tyro.conf.arg(aliases=["-ts"])] = None
     label: Annotated[
-        Literal["td", "diffusion", "warmup_td"] | None,
-        tyro.conf.DisallowNone,
+        Opt[Literal["td", "diffusion", "warmup_td"]],
         tyro.conf.arg(
             help="Training target generation: 'td' bootstrap targets (DAVI / Q-learning) min-capped by diffusion trajectory distances, 'diffusion' trajectory Bellman propagation, or 'warmup_td' diffusion targets for the first --warmup_ratio of steps before switching to td. Default: 'td'."
         ),
     ] = None
     warmup_ratio: Annotated[
-        HumanFloat | None,
-        tyro.conf.DisallowNone,
+        Opt[HumanFloat],
         tyro.conf.arg(
             help="Fraction of training steps using diffusion targets with --label warmup_td."
         ),
     ] = None
     diffusion_cap_slack: Annotated[
-        HumanFloat | None,
-        tyro.conf.DisallowNone,
+        Opt[HumanFloat],
         tyro.conf.arg(
             help=(
                 "Additive noise slack on the diffusion upper-bound cap for TD targets "
@@ -429,114 +367,93 @@ class TrainArgs:
         ),
     ] = None
     temperature: Annotated[
-        HumanFloat | None,
-        tyro.conf.DisallowNone,
+        Opt[HumanFloat],
         tyro.conf.arg(aliases=["-tp"], help="Boltzmann temperature for action selection."),
     ] = None
-    debug: Annotated[bool | None, tyro.conf.DisallowNone, tyro.conf.arg(aliases=["-d"])] = None
-    multi_device: Annotated[
-        BoolValue | None, tyro.conf.DisallowNone, tyro.conf.arg(aliases=["-md"])
-    ] = None
-    opt_state_reset: Annotated[
-        BoolValue | None, tyro.conf.DisallowNone, tyro.conf.arg(aliases=["-osr"])
-    ] = None
+    debug: Annotated[Opt[bool], tyro.conf.arg(aliases=["-d"])] = None
+    multi_device: Annotated[Opt[BoolValue], tyro.conf.arg(aliases=["-md"])] = None
+    opt_state_reset: Annotated[Opt[BoolValue], tyro.conf.arg(aliases=["-osr"])] = None
     optimizer: Annotated[str, tyro.conf.arg(help="Optimizer to use")] = "muon"
     optimizer_args: Annotated[
-        str | None,
-        tyro.conf.DisallowNone,
+        Opt[str],
         tyro.conf.arg(
             help='JSON object of additional keyword arguments for the optimizer, e.g. \'{"preconditioning":"aol","ns_steps":4}\'.'
         ),
     ] = None
-    learning_rate: Annotated[
-        HumanFloat | None, tyro.conf.DisallowNone, tyro.conf.arg(aliases=["-lr"])
-    ] = None
+    learning_rate: Annotated[Opt[HumanFloat], tyro.conf.arg(aliases=["-lr"])] = None
     lr_schedule: Annotated[
-        LRScheduleName | None,
-        tyro.conf.DisallowNone,
+        Opt[LRScheduleName],
         tyro.conf.arg(help="Learning-rate schedule: 'exponential' (default) or 'constant'."),
     ] = None
     min_lr_ratio: Annotated[
-        float | None,
-        tyro.conf.DisallowNone,
+        Opt[float],
         tyro.conf.arg(
             help="Optional minimum LR ratio floor for exponential decay (default: unbounded)."
         ),
     ] = None
     weight_decay_size: Annotated[
-        HumanFloat | None,
-        tyro.conf.DisallowNone,
+        Opt[HumanFloat],
         tyro.conf.arg(aliases=["-wd"], help="Weight decay size for regularization."),
     ] = None
     agc_clip: Annotated[
-        float | None,
-        tyro.conf.DisallowNone,
-        tyro.conf.arg(help="Optional Adaptive Gradient Clipping threshold (e.g. 0.01)."),
+        Opt[float], tyro.conf.arg(help="Optional Adaptive Gradient Clipping threshold (e.g. 0.01).")
     ] = None
     loss: Annotated[
-        Literal["mse", "huber", "logcosh", "asymmetric_huber", "asymmetric_logcosh"] | None,
-        tyro.conf.DisallowNone,
+        Opt[Literal["mse", "huber", "logcosh", "asymmetric_huber", "asymmetric_logcosh"]],
         tyro.conf.arg(help="Select training loss."),
     ] = None
     loss_args: Annotated[
-        str | None,
-        tyro.conf.DisallowNone,
+        Opt[str],
         tyro.conf.arg(
             help='JSON object of additional keyword arguments for the selected loss, e.g. \'{"huber_delta":0.2,"asymmetric_tau":0.1}\'.'
         ),
     ] = None
     eval_count: Annotated[
-        HumanInt | None,
-        tyro.conf.DisallowNone,
+        Opt[HumanInt],
         tyro.conf.arg(
             aliases=["-ec"], help="Number of evaluations to perform during training (default: 5)."
         ),
     ] = None
     accuracy_eval_count: Annotated[
-        HumanInt | None,
-        tyro.conf.DisallowNone,
+        Opt[HumanInt],
         tyro.conf.arg(
             help="Number of periodic JIT accuracy evaluations during training (default: 25; 0 disables)."
         ),
     ] = None
     eval_search_metric: Annotated[
-        Literal["astar", "astar_d", "bi_astar", "bi_astar_d", "beam", "qstar", "bi_qstar", "qbeam"]
-        | None,
-        tyro.conf.DisallowNone,
+        Opt[
+            Literal[
+                "astar", "astar_d", "bi_astar", "bi_astar_d", "beam", "qstar", "bi_qstar", "qbeam"
+            ]
+        ],
         tyro.conf.arg(
             help="Search algorithm to use for evaluation during training (heuristic: astar/astar_d/bi_astar/bi_astar_d/beam, qfunction: qstar/bi_qstar/qbeam)."
         ),
     ] = None
     k_max: Annotated[
-        HumanInt | None,
-        tyro.conf.DisallowNone,
+        Opt[HumanInt],
         tyro.conf.arg(
             aliases=["-km"], help="Override puzzle's default k_max (formerly shuffle_length)."
         ),
     ] = None
     logger: Annotated[
-        Literal["aim", "tensorboard", "wandb", "none"] | None,
-        tyro.conf.DisallowNone,
-        tyro.conf.arg(help="Logger to use."),
+        Opt[Literal["aim", "tensorboard", "wandb", "none"]], tyro.conf.arg(help="Logger to use.")
     ] = None
     logger_project: Annotated[
-        str | None,
-        tyro.conf.DisallowNone,
+        Opt[str],
         tyro.conf.arg(
             help="Override logger project/experiment name and local runs/ directory prefix."
         ),
     ] = None
     run_name: Annotated[
-        str | None,
-        tyro.conf.DisallowNone,
+        Opt[str],
         tyro.conf.arg(
             aliases=["-rn"],
             help="Optional display name for the training run (W&B/Aim run name and local runs/ folder label).",
         ),
     ] = None
     output_checkpoint: Annotated[
-        str | None,
-        tyro.conf.DisallowNone,
+        Opt[str],
         tyro.conf.arg(
             help=(
                 "Deterministic output path (.pkl) to atomically save the final checkpoint "
@@ -545,13 +462,10 @@ class TrainArgs:
         ),
     ] = None
     overwrite_checkpoint: Annotated[
-        bool | None,
-        tyro.conf.DisallowNone,
-        tyro.conf.arg(help="Allow overwriting an existing file at --output-checkpoint."),
+        Opt[bool], tyro.conf.arg(help="Allow overwriting an existing file at --output-checkpoint.")
     ] = None
     save_warmup_checkpoint: Annotated[
-        bool | None,
-        tyro.conf.DisallowNone,
+        Opt[bool],
         tyro.conf.arg(
             help=(
                 "For --label warmup_td, save a pure diffusion checkpoint right after the final "
@@ -560,8 +474,7 @@ class TrainArgs:
         ),
     ] = None
     log_step_offset: Annotated[
-        HumanInt | None,
-        tyro.conf.DisallowNone,
+        Opt[HumanInt],
         tyro.conf.arg(
             help=(
                 "Outer-loop step offset applied to all loggers, evaluations, and checkpoints "
@@ -570,8 +483,7 @@ class TrainArgs:
         ),
     ] = None
     lr_step_offset: Annotated[
-        HumanInt | None,
-        tyro.conf.DisallowNone,
+        Opt[HumanInt],
         tyro.conf.arg(
             help=(
                 "Cumulative gradient-update offset for continuous LR scheduling "
@@ -580,19 +492,16 @@ class TrainArgs:
         ),
     ] = None
     preset: Annotated[
-        str,
-        tyro.conf.arg(aliases=["-pre"], help="Training configuration preset."),
+        str, tyro.conf.arg(aliases=["-pre"], help="Training configuration preset.")
     ] = "davi"
 
 
 @dataclass
 class TrainModelArgs:
     blueprint: Annotated[
-        str | None,
-        tyro.conf.DisallowNone,
+        Opt[str],
         tyro.conf.arg(
-            aliases=["-bp"],
-            help="Blueprint preset name or YAML path for fresh training.",
+            aliases=["-bp"], help="Blueprint preset name or YAML path for fresh training."
         ),
     ] = None
     blueprint_override: Annotated[
@@ -604,8 +513,7 @@ class TrainModelArgs:
         ),
     ] = ()
     checkpoint: Annotated[
-        str | None,
-        tyro.conf.DisallowNone,
+        Opt[str],
         tyro.conf.arg(
             help="Local checkpoint path (.pkl) to warm-start weights and restore architecture from."
         ),
