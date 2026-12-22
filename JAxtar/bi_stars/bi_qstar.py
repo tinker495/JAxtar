@@ -52,10 +52,7 @@ def _bi_qstar_loop_builder(
     expansion_margin: float = jnp.inf,
     cost_weight: float = 1.0 - 1e-6,
     look_ahead_pruning: bool = True,
-    pessimistic_update: bool = True,
     use_backward_q: bool = True,
-    backward_mode: str = "auto",
-    terminate_on_first_solution: bool = True,
 ):
     """
     Build the loop components for bidirectional Q* search.
@@ -69,14 +66,13 @@ def _bi_qstar_loop_builder(
         expansion_margin: Additive score margin above the best candidate in a batch
         cost_weight: Weight for path cost in f = cost_weight * g + Q(s,a)
         look_ahead_pruning: Enable look-ahead pruning optimization
-        pessimistic_update: Use max Q-value for duplicates (True) or min (False)
+        use_backward_q: Score backward edges with the Q-function instead of step costs
 
     Returns:
         Tuple of (init_loop_state, loop_condition, loop_body) functions
     """
     statecls = puzzle.State
     action_size = puzzle.action_size
-    dist_sign = -1.0 if pessimistic_update else 1.0
     min_expand_states = resolve_min_expand_states(batch_size, action_size, puzzle.is_reversible)
 
     preferred_cap = q_fn.preferred_eval_batch_size
@@ -100,14 +96,9 @@ def _bi_qstar_loop_builder(
         effective_max_size=effective_max,
         clamp_negative=True,
     )
-    has_inverse_action_map = puzzle.is_reversible
-    backward_use_edge_q = use_backward_q and (
-        backward_mode == "edge_q" or (backward_mode == "auto" and has_inverse_action_map)
-    )
-    backward_use_value_heuristic = use_backward_q and (
-        backward_mode == "value_v" or (backward_mode == "auto" and (not has_inverse_action_map))
-    )
-    backward_use_q = backward_use_edge_q or backward_use_value_heuristic
+    # Q(parent, a) scores backward edges only through the inverse action map; other
+    # puzzles fall back to V(s) = min_a Q(s, a) on predecessor states.
+    backward_use_value_heuristic = use_backward_q and not puzzle.is_reversible
 
     def init_loop_state(
         solve_config: Puzzle.SolveConfig,
@@ -169,7 +160,7 @@ def _bi_qstar_loop_builder(
             loop_state.current_forward,
             loop_state.current_backward,
             cost_weight,
-            terminate_on_first_solution,
+            terminate_on_first_solution=True,
         )
 
     def _build_eval_deferred_q(
@@ -177,7 +168,6 @@ def _bi_qstar_loop_builder(
         is_forward: bool,
         use_q: bool,
         use_value_heuristic: bool,
-        can_optimize_bwd: bool,
     ):
         get_neighbours_fn = (
             puzzle.batched_get_neighbours if is_forward else puzzle.batched_get_inverse_neighbours
@@ -247,7 +237,7 @@ def _bi_qstar_loop_builder(
                     if use_q:
                         q_vals = variable_q_batch_switcher(q_params, states, filled)
                         q_vals = q_vals.transpose().astype(KEY_DTYPE)
-                        if (not is_forward) and can_optimize_bwd:
+                        if not is_forward:
                             q_vals = q_vals[puzzle.inverse_action_map, :]
                     else:
                         q_vals = ncosts.astype(KEY_DTYPE)
@@ -261,7 +251,7 @@ def _bi_qstar_loop_builder(
                         # sort key, so the wider dtype is free downstream.
                         distinct_score = flattened_look_ahead_costs.astype(
                             jnp.float32
-                        ) + dist_sign * 1e-5 * dists_flat.astype(jnp.float32)
+                        ) + -1e-5 * dists_flat.astype(jnp.float32)
                     else:
                         distinct_score = flattened_look_ahead_costs
 
@@ -286,12 +276,8 @@ def _bi_qstar_loop_builder(
                         # whose this-side dist is +inf, which would corrupt the
                         # pessimistic max; gate on a finite stored dist instead.
                         this_seen = jnp.isfinite(old_dists)
-                        if pessimistic_update:
-                            q_old_for_max = jnp.where(this_seen, q_old, -jnp.inf)
-                            dists_flat = jnp.maximum(dists_flat, q_old_for_max)
-                        else:
-                            q_old_for_min = jnp.where(this_seen, q_old, jnp.inf)
-                            dists_flat = jnp.minimum(dists_flat, q_old_for_min)
+                        q_old_for_max = jnp.where(this_seen, q_old, -jnp.inf)
+                        dists_flat = jnp.maximum(dists_flat, q_old_for_max)
 
                     better_cost_mask = jnp.less(flattened_look_ahead_costs, old_costs)
                     optimal_mask_flat = unique_mask & jnp.logical_or(~found, better_cost_mask)
@@ -311,7 +297,7 @@ def _bi_qstar_loop_builder(
                     if use_q:
                         q_vals = variable_q_batch_switcher(q_params, states, filled)
                         q_vals = q_vals.transpose().astype(KEY_DTYPE)
-                        if (not is_forward) and can_optimize_bwd:
+                        if not is_forward:
                             q_vals = q_vals[puzzle.inverse_action_map, :]
                     else:
                         q_vals = jnp.zeros_like(costs, dtype=KEY_DTYPE)
@@ -330,13 +316,11 @@ def _bi_qstar_loop_builder(
         is_forward=True,
         use_q=True,
         use_value_heuristic=False,
-        can_optimize_bwd=False,
     )
     eval_backward = _build_eval_deferred_q(
         is_forward=False,
-        use_q=backward_use_q,
+        use_q=use_backward_q,
         use_value_heuristic=backward_use_value_heuristic,
-        can_optimize_bwd=backward_use_edge_q,
     )
     expand_forward_direction = build_bi_deferred_expand_direction(
         puzzle,
@@ -380,11 +364,11 @@ def _bi_qstar_loop_builder(
             loop_state.filled_forward,
         )
 
-        bwd_filled = loop_state.filled_backward
-        if terminate_on_first_solution:
-            # A meeting found by the forward pass ends the loop after this body;
-            # the backward eval/PQ-insert would be dead work, so mask it off.
-            bwd_filled = jnp.logical_and(bwd_filled, jnp.logical_not(bi_result.meeting.found))
+        # A meeting found by the forward pass ends the loop after this body;
+        # the backward eval/PQ-insert would be dead work, so mask it off.
+        bwd_filled = jnp.logical_and(
+            loop_state.filled_backward, jnp.logical_not(bi_result.meeting.found)
+        )
 
         bi_result, new_bwd_current, new_bwd_states, new_bwd_filled = expand_backward_direction(
             bi_result,
@@ -421,16 +405,13 @@ def bi_qstar_builder(
     spec: SearchBuildSpec = DEFAULT_SEARCH_BUILD_SPEC,
     *,
     look_ahead_pruning: bool = True,
-    pessimistic_update: bool = True,
-    backward_mode: str = "auto",
-    terminate_on_first_solution: bool = True,
-    unsafe_allow_nonadmissible: bool = False,
 ):
     """
     Builds and returns a JAX-accelerated bidirectional Q* search function.
 
     Combines bidirectional search with Q-function evaluation for efficient
-    search in domains where Q-learning has been applied.
+    search in domains where Q-learning has been applied. The search stops at the first
+    meeting, since a learned Q gives no admissible lower bound to continue against.
 
     Args:
         puzzle: Puzzle instance (must support batched_get_inverse_neighbours)
@@ -441,53 +422,11 @@ def bi_qstar_builder(
         spec: Shared build-time tuning knobs for search construction (including
             `expansion_margin` and `cost_weight`)
         look_ahead_pruning: Enable look-ahead pruning optimization
-        pessimistic_update: Use max Q-value for duplicates (True) or min (False)
-        backward_mode: Backward-direction scoring mode:
-            - "auto": use "edge_q" if puzzle.inverse_action_map exists, else "value_v".
-            - "edge_q": use Q(parent, a) for backward edges via inverse_action_map.
-            - "value_v": use V(s)=min_a Q(s,a) as a heuristic on predecessor states.
-            - "dijkstra": ignore Q in backward direction and use true step costs.
-        terminate_on_first_solution: If True, stop as soon as any meeting is found.
-        unsafe_allow_nonadmissible: If True, allow `terminate_on_first_solution=False`
-            when backward mode is not "dijkstra". This can violate optimality claims.
 
     Returns:
         A JIT-compiled function that performs bidirectional Q* search
     """
-    import warnings
-
     _require_no_workload_signature(spec)
-    backward_mode = backward_mode.strip().lower()
-    valid_backward_modes = {"auto", "edge_q", "value_v", "dijkstra"}
-    if backward_mode not in valid_backward_modes:
-        raise ValueError(
-            f"Invalid backward_mode={backward_mode!r}. Expected one of {sorted(valid_backward_modes)}"
-        )
-
-    has_inverse_action_map = puzzle.is_reversible
-    if backward_mode == "edge_q" and (not has_inverse_action_map):
-        warnings.warn(
-            "bi_qstar backward_mode='edge_q' requires puzzle.inverse_action_map; "
-            "falling back to backward_mode='value_v'.",
-            UserWarning,
-        )
-        backward_mode = "value_v"
-
-    if (not terminate_on_first_solution) and backward_mode != "dijkstra":
-        if not unsafe_allow_nonadmissible:
-            raise ValueError(
-                "bi_qstar with terminate_on_first_solution=False requires an admissible lower "
-                "bound consistent with PQ keys. This is not guaranteed for learned/approximate Q "
-                "unless backward_mode='dijkstra'. Set unsafe_allow_nonadmissible=True only if you "
-                "accept potentially non-optimal early termination guarantees."
-            )
-        warnings.warn(
-            "bi_qstar running with terminate_on_first_solution=False and non-dijkstra "
-            "backward mode under unsafe_allow_nonadmissible=True. Optimality is not guaranteed.",
-            UserWarning,
-        )
-
-    use_backward_q = (not q_fn.is_fixed) and backward_mode != "dijkstra"
     init_loop_state, loop_condition, loop_body = _bi_qstar_loop_builder(
         puzzle,
         q_fn,
@@ -496,10 +435,7 @@ def bi_qstar_builder(
         spec.expansion_margin,
         spec.cost_weight,
         look_ahead_pruning,
-        pessimistic_update,
-        use_backward_q=use_backward_q,
-        backward_mode=backward_mode,
-        terminate_on_first_solution=terminate_on_first_solution,
+        use_backward_q=not q_fn.is_fixed,
     )
 
     def bi_qstar(
