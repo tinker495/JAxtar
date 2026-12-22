@@ -109,13 +109,15 @@ def _astar_loop_builder(
         flatten_nextcosts = nextcosts.flatten()
         flatten_parents = parent.flatten()
 
+        # Keep the cheapest path to each state. The insert elects no winner by cost.
+        unique_mask = xnp.unique_mask(flatten_neighbours, flatten_nextcosts, flatten_filleds)
         (
             search_result.hashtable,
             flatten_new_states_mask,
             cheapest_uniques_mask,
             hash_idx,
         ) = search_result.hashtable.parallel_insert(
-            flatten_neighbours, flatten_filleds, flatten_nextcosts
+            flatten_neighbours, unique_mask, assume_unique=True
         )
 
         def _update_insert_stats(sr: EagerSearchResult):
