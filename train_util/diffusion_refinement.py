@@ -130,9 +130,19 @@ def _padded_chunks(states: Xtructurable, size: int):
         yield states[jnp.minimum(rows, total - 1)], rows < total
 
 
+def require_group_identity_config(puzzle: Puzzle) -> Xtructurable:
+    """Return the config whose goal is the puzzle's group identity, or raise ``ValueError``."""
+    identity_config = puzzle.group_identity_config
+    if identity_config is None:
+        raise ValueError(
+            f"{type(puzzle).__name__} is not a left-invariant group; "
+            "relative subwords have no start-independent distance"
+        )
+    return identity_config
+
+
 def shorten_trajectory_relative_subwords(
     puzzle: Puzzle,
-    solve_config: Xtructurable,
     anchor: BFSBallAnchor,
     actions: jax.Array,
     *,
@@ -143,24 +153,20 @@ def shorten_trajectory_relative_subwords(
     ``actions[:, j]`` moves node ``j + 1`` to node ``j``, so node 0 is the walk's target and
     the result ``[trajectories, moves]`` holds the costs of nodes ``1..moves``. In a
     left-invariant group the distance across a subword is the anchor's distance to that
-    subword applied to the goal, whatever the actual states or per-trajectory goals are.
+    subword applied to the identity, whatever the actual states or per-trajectory goals are.
     Every subword of up to ``max_window`` moves whose anchor distance beats its walked cost
     becomes a shortcut edge, and a shortest-path pass combines the edges.
 
-    ``solve_config`` must be the one ``anchor`` was built from.
+    ``anchor`` must be built from ``puzzle.group_identity_config``.
     """
-    if not puzzle.is_left_invariant_group:
-        raise ValueError(
-            f"{type(puzzle).__name__} is not a left-invariant group; "
-            "relative subwords have no start-independent distance"
-        )
+    identity_config = require_group_identity_config(puzzle)
     num_trajectories, num_moves = actions.shape
     if num_moves == 0:
         return jnp.zeros(actions.shape, dtype=jnp.float32)
 
     columns = jnp.arange(num_moves)
-    goal = puzzle.solve_config_to_state_transform(solve_config)
-    start = jax.tree.map(lambda leaf: jnp.broadcast_to(leaf, (actions.size, *leaf.shape)), goal)
+    identity = puzzle.solve_config_to_state_transform(identity_config)
+    start = jax.tree.map(lambda leaf: jnp.broadcast_to(leaf, (actions.size, *leaf.shape)), identity)
 
     def extend_subword(
         carry: tuple[Xtructurable, jax.Array], offset: jax.Array
@@ -170,7 +176,7 @@ def shorten_trajectory_relative_subwords(
         states, walked = carry
         inside = jnp.broadcast_to(columns >= offset, actions.shape).reshape(-1)
         states, step_costs = puzzle.batched_get_actions(
-            solve_config, states, jnp.roll(actions, offset, axis=1).reshape(-1), inside
+            identity_config, states, jnp.roll(actions, offset, axis=1).reshape(-1), inside
         )
         walked = walked + step_costs
         slots, found = anchor.table.lookup_parallel(states, inside)
