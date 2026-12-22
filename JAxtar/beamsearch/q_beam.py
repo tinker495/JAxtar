@@ -1,6 +1,5 @@
 import jax
 import jax.numpy as jnp
-import xtructure.numpy as xnp
 from puxle import Puzzle
 
 from JAxtar.utils.jax_compile import compile_search_builder
@@ -15,7 +14,6 @@ from JAxtar.beamsearch.search_base import (
     BeamSearchResult,
     build_beam_loop_condition,
     finalize_beam_result,
-    non_backtracking_mask,
 )
 from JAxtar.utils.array_ops import safe_weighted_f
 from JAxtar.utils.batch_switcher import variable_batch_switcher_builder
@@ -71,57 +69,33 @@ def _qbeam_loop_builder(
 
     def loop_body(loop_state: BeamSearchLoopState):
         search_result = loop_state.search_result
-        solve_config = loop_state.solve_config
-        q_parameters = loop_state.params
-
-        filled_mask = search_result.filled_mask()
-        beam_states = search_result.beam
-        sr_beam_width = search_result.beam_width
-        sr_action_size = search_result.action_size
-        child_shape = (sr_action_size, sr_beam_width)
-        flat_count = sr_action_size * sr_beam_width
-
-        neighbours, transition_cost = puzzle.batched_get_neighbours(
-            solve_config, beam_states, filled_mask
-        )
-
-        base_costs = search_result.cost
-        child_costs = (base_costs[jnp.newaxis, :] + transition_cost).astype(KEY_DTYPE)
-        child_valid = jnp.logical_and(filled_mask[jnp.newaxis, :], jnp.isfinite(child_costs))
-        child_costs = jnp.where(child_valid, child_costs, jnp.inf)
+        children = loop_state.expand(puzzle)
 
         # Q(s,a) = h(s') + c(s,a), so h(s') = Q(s,a) - c(s,a).
-        parent_q = variable_q_batch_switcher(q_parameters, beam_states, filled_mask)
+        parent_q = variable_q_batch_switcher(
+            loop_state.params, search_result.beam, children.parent_valid
+        )
         q_vals = (
-            jnp.where(child_valid, parent_q.T.astype(KEY_DTYPE), jnp.inf) - transition_cost
+            jnp.where(children.valid, parent_q.T.astype(KEY_DTYPE), jnp.inf)
+            - children.transition_costs
         ).astype(KEY_DTYPE)
 
-        scores = safe_weighted_f(cost_weight, child_costs, q_vals, child_valid, dtype=KEY_DTYPE)
+        scores = safe_weighted_f(
+            cost_weight, children.costs, q_vals, children.valid, dtype=KEY_DTYPE
+        )
 
-        flat_states = neighbours.reshape((flat_count,))
-        flat_cost = child_costs.reshape((flat_count,))
+        flat_count = children.valid.size
+        flat_states = children.states.reshape((flat_count,))
+        flat_cost = children.costs.reshape((flat_count,))
         flat_q = q_vals.reshape((flat_count,))
         flat_scores = scores.reshape((flat_count,))
-        flat_valid = child_valid.reshape((flat_count,))
-
-        # Deduplicate and filter backtracking children before select_beam so
-        # expansion_margin == 0 (min_keep=1) cannot keep only a backtracking top-1
-        # child and starve the beam. Also keeps selected_valid prefix-contiguous for
-        # variable_q_batch_switcher.
-        unique_valid = xnp.unique_mask(flat_states, key=flat_scores, filled=flat_valid)
-        flat_valid = jnp.logical_and(flat_valid, unique_valid)
-        if non_backtracking_steps:
-            parent_trace_matrix = jnp.broadcast_to(
-                search_result.active_trace[jnp.newaxis, :], child_shape
-            )
-            allowed_mask = non_backtracking_mask(
-                flat_states,
-                parent_trace_matrix.reshape(flat_count),
-                search_result.trace_state,
-                search_result.trace_parent,
-                non_backtracking_steps,
-            )
-            flat_valid = jnp.logical_and(flat_valid, allowed_mask)
+        flat_valid = search_result.filter_children(
+            flat_states,
+            children.valid.reshape(flat_count),
+            flat_key=flat_scores,
+            lookback=non_backtracking_steps,
+        )
+        # Keep selected rows prefix-contiguous for the next parent evaluation.
         flat_scores = jnp.where(flat_valid, flat_scores, jnp.inf)
 
         return loop_state.select_and_advance(

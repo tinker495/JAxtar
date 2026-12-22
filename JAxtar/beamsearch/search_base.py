@@ -9,12 +9,13 @@ builders.
 
 import math
 from functools import partial
-from typing import Any
+from typing import Any, NamedTuple
 
 import chex
 import jax
 import jax.numpy as jnp
 import numpy as np
+import xtructure.numpy as xnp
 from puxle import Puzzle
 from xtructure import Xtructurable, base_dataclass
 
@@ -64,11 +65,30 @@ def _read_trace_block(states, dists, actions, rows):
     return tuple(states[row] for row in rows), dists[rows], actions[rows]
 
 
+class _BeamExpansion(NamedTuple):
+    """Action-major children with the original step costs for Q evaluation."""
+
+    states: Xtructurable
+    transition_costs: jax.Array
+    parent_valid: jax.Array
+    costs: jax.Array
+    valid: jax.Array
+
+
 @base_dataclass
 class BeamSearchLoopState:
     search_result: "BeamSearchResult"
     solve_config: Puzzle.SolveConfig
     params: Any
+
+    def expand(self, puzzle: Puzzle) -> _BeamExpansion:
+        result = self.search_result
+        filled = result.filled_mask()
+        states, steps = puzzle.batched_get_neighbours(self.solve_config, result.beam, filled)
+        # A finite transition can overflow when the path cost enters the beam.
+        costs = (result.cost[jnp.newaxis, :] + steps).astype(KEY_DTYPE)
+        valid = jnp.logical_and(filled[jnp.newaxis, :], jnp.isfinite(costs))
+        return _BeamExpansion(states, steps, filled, jnp.where(valid, costs, jnp.inf), valid)
 
     def select_and_advance(
         self,
@@ -181,6 +201,29 @@ class BeamSearchResult:
 
     def filled_mask(self) -> jax.Array:
         return jnp.isfinite(self.cost)
+
+    def filter_children(
+        self,
+        flat_states: Xtructurable,
+        valid: jax.Array,
+        *,
+        flat_key: jax.Array,
+        lookback: int,
+    ) -> jax.Array:
+        """Choose representatives by key, then exclude ancestors in the input mask's shape."""
+        unique = xnp.unique_mask(flat_states, key=flat_key, filled=valid.reshape(-1))
+        keep = jnp.logical_and(valid, unique.reshape(valid.shape))
+        if not lookback:
+            return keep
+
+        # Filter before top-k so a backtracking best score cannot exhaust a zero-margin beam.
+        parents = jnp.broadcast_to(
+            self.active_trace[jnp.newaxis, :], (self.action_size, self.beam_width)
+        )
+        allowed = non_backtracking_mask(
+            flat_states, parents.reshape(-1), self.trace_state, self.trace_parent, lookback
+        )
+        return jnp.logical_and(keep, allowed.reshape(valid.shape))
 
     def get_state(self, idx: int) -> Puzzle.State:
         """Return the state at `idx` in the current beam."""
