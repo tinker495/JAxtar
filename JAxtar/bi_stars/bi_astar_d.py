@@ -53,8 +53,6 @@ def _bi_astar_d_loop_builder(
     cost_weight: float = 1.0 - 1e-6,
     look_ahead_pruning: bool = True,
     use_backward_heuristic: bool = True,
-    backward_value_lookahead: bool = False,
-    backward_value_lookahead_k: int | None = None,
     terminate_on_first_solution: bool = True,
 ):
     """
@@ -99,23 +97,6 @@ def _bi_astar_d_loop_builder(
         preferred_batch_size=preferred_cap,
         direct_eval=preferred_cap is None,
     )
-    backup_k = (
-        batch_size
-        if backward_value_lookahead_k is None
-        else min(int(backward_value_lookahead_k), batch_size, flat_size_total)
-    )
-    backup_switcher = (
-        variable_heuristic_batch_switcher
-        if backup_k == batch_size
-        else variable_batch_switcher_builder(
-            heuristic.batched_distance,
-            max_batch_size=backup_k,
-            min_batch_size=MIN_EVAL_BATCH_SIZE,
-            pad_value=jnp.inf,
-            preferred_batch_size=preferred_cap,
-            direct_eval=preferred_cap is None,
-        )
-    )
 
     def init_loop_state(
         solve_config: Puzzle.SolveConfig,
@@ -146,9 +127,6 @@ def _bi_astar_d_loop_builder(
             )
         else:
             heuristic_params_backward = heuristic_params_forward
-
-        if backward_value_lookahead:
-            heuristic_params_backward = (heuristic_params_backward, solve_config)
 
         (
             fwd_filled,
@@ -189,13 +167,12 @@ def _bi_astar_d_loop_builder(
         get_neighbours_fn,
         *,
         use_heuristic: bool,
-        enable_backward_value_lookahead: bool,
     ):
         def _eval_deferred_heuristic(
             puzzle: Puzzle,
             search_result: Any,
             solve_config: Puzzle.SolveConfig,
-            params: Any,
+            heuristic_params: Any,
             states: Puzzle.State,
             costs: chex.Array,
             filled_tiles: chex.Array,
@@ -203,16 +180,8 @@ def _bi_astar_d_loop_builder(
             look_ahead_pruning: bool,
             cost_weight: float,
         ) -> tuple[chex.Array, chex.Array, chex.Array]:
-            if enable_backward_value_lookahead:
-                # params is packed as (heuristic_params, forward_solve_config)
-                heuristic_params, forward_solve_config = params
-            else:
-                heuristic_params = params
-                forward_solve_config = None
-
             action_size = search_result.action_size
             sr_batch_size = search_result.batch_size
-            flat_size = action_size * sr_batch_size
             flattened_filled_tiles = filled_tiles.flatten()
 
             if look_ahead_pruning:
@@ -269,53 +238,6 @@ def _bi_astar_d_loop_builder(
                     heuristic_vals = jnp.zeros_like(look_a_head_costs, dtype=KEY_DTYPE)
                     heuristic_vals = jnp.where(filled_tiles, heuristic_vals, jnp.inf)
 
-                if enable_backward_value_lookahead and use_heuristic:
-                    base_keys = safe_weighted_f(
-                        cost_weight,
-                        look_a_head_costs,
-                        heuristic_vals,
-                        filled_tiles,
-                        dtype=KEY_DTYPE,
-                    )
-                    flat_keys = base_keys.flatten()
-                    masked_flat_keys = jnp.where(optimal_mask_flat, flat_keys, jnp.inf)
-
-                    k = (
-                        sr_batch_size
-                        if backward_value_lookahead_k is None
-                        else backward_value_lookahead_k
-                    )
-                    k = min(k, sr_batch_size, flat_size)
-                    sel_keys, sel_idx = xnp.topk(
-                        masked_flat_keys,
-                        jnp.arange(flat_size, dtype=jnp.int32),
-                        k,
-                        axis=0,
-                        largest=False,
-                    )
-                    sel_valid = jnp.isfinite(sel_keys)
-
-                    sel_states = flattened_neighbour_look_head[sel_idx]
-                    succ_states, succ_costs = puzzle.batched_get_neighbours(
-                        forward_solve_config, sel_states, sel_valid
-                    )
-
-                    def _scan_backup(carry, inputs):
-                        succ_slice, cost_slice = inputs
-                        h_succ = backup_switcher(heuristic_params, succ_slice, sel_valid).astype(
-                            KEY_DTYPE
-                        )
-                        q_est = h_succ + cost_slice.astype(KEY_DTYPE)
-                        return carry, q_est
-
-                    _, q_chunks = jax.lax.scan(_scan_backup, None, (succ_states, succ_costs))
-                    v_sel = jnp.min(q_chunks, axis=0).astype(KEY_DTYPE)
-
-                    heur_flat = heuristic_vals.flatten()
-                    updated = jnp.where(sel_valid, v_sel, heur_flat[sel_idx])
-                    heur_flat = heur_flat.at[sel_idx].set(updated)
-                    heuristic_vals = heur_flat.reshape((action_size, sr_batch_size))
-
                 neighbour_keys = safe_weighted_f(
                     cost_weight,
                     look_a_head_costs,
@@ -348,12 +270,10 @@ def _bi_astar_d_loop_builder(
     eval_forward = _build_eval_deferred_heuristic(
         puzzle.batched_get_neighbours,
         use_heuristic=True,
-        enable_backward_value_lookahead=False,
     )
     eval_backward = _build_eval_deferred_heuristic(
         puzzle.batched_get_inverse_neighbours,
         use_heuristic=use_backward_heuristic,
-        enable_backward_value_lookahead=backward_value_lookahead,
     )
 
     expand_forward_direction = build_bi_deferred_expand_direction(
@@ -439,8 +359,6 @@ def bi_astar_d_builder(
     spec: SearchBuildSpec = DEFAULT_SEARCH_BUILD_SPEC,
     *,
     look_ahead_pruning: bool = True,
-    experimental_backward_value_lookahead: bool = False,
-    experimental_backward_value_lookahead_k: int | None = None,
     terminate_on_first_solution: bool = True,
 ):
     """
@@ -461,10 +379,6 @@ def bi_astar_d_builder(
             Note: Bidirectional deferred search requires look_ahead_pruning=True
             for correct termination condition. If False is passed, it will be
             forced to True with a warning.
-        experimental_backward_value_lookahead: Experimental value-lookahead for
-            backward deferred expansion. Disabled by default for stars parity.
-        experimental_backward_value_lookahead_k: Number of backward candidates
-            to refine when experimental_backward_value_lookahead=True.
 
     Returns:
         A JIT-compiled function that performs bidirectional A* deferred search
@@ -481,13 +395,6 @@ def bi_astar_d_builder(
         )
         look_ahead_pruning = True
 
-    if experimental_backward_value_lookahead:
-        warnings.warn(
-            "experimental_backward_value_lookahead=True enables non-parity "
-            "experimental behavior in bi_astar_d backward expansion.",
-            UserWarning,
-        )
-
     _require_no_workload_signature(spec)
     use_backward_heuristic = not heuristic.is_fixed
     init_loop_state, loop_condition, loop_body = _bi_astar_d_loop_builder(
@@ -499,8 +406,6 @@ def bi_astar_d_builder(
         spec.cost_weight,
         look_ahead_pruning,
         use_backward_heuristic=use_backward_heuristic,
-        backward_value_lookahead=experimental_backward_value_lookahead,
-        backward_value_lookahead_k=experimental_backward_value_lookahead_k,
         terminate_on_first_solution=terminate_on_first_solution,
     )
 
