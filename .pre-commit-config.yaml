@@ -30,7 +30,7 @@ repos:
       - id: check-seam-leaks
         name: Check seam and package-layer boundaries
         entry: python .github/scripts/check_seam_leaks.py
-        language: python
+        language: system
         pass_filenames: false
         files: \.py$
       - id: check-skills
