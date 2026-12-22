@@ -370,8 +370,8 @@ class TrainArgs:
         Opt[int],
         tyro.conf.arg(
             help=(
-                "Shorten trajectory subwords with an exact goal ball of this radius before "
-                "diffusion (left-invariant group puzzles only). The ball may hold at most 2^20 "
+                "Replace trajectory subwords with equivalents found within this radius before "
+                "diffusion (left-invariant group puzzles only). The table may hold at most 2^20 "
                 "states, which is radius 6 on the 3x3x3 cube; default 0 (disabled)."
             )
         ),

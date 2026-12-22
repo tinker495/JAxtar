@@ -319,7 +319,7 @@ class DistTrainOptions(BaseModel):
         0,
         ge=0,
         description=(
-            "Radius of the exact goal ball used to shorten trajectory subwords before "
+            "Radius searched for cheaper equivalents of trajectory subwords before "
             "diffusion. Requires a left-invariant group puzzle; 0 disables shortening."
         ),
     )
