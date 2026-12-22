@@ -43,6 +43,7 @@ class ResMLPSpec(BackboneBase):
     activation: str = "swish"
     resblock_fn: str = "standard"
     use_swiglu: bool = False
+    residual_swiglu_dim: int | None = Field(None, gt=0, exclude_if=lambda dim: dim is None)
     hidden_node_multiplier: int = Field(1, gt=0)
     tail_head_precision: int = Field(0, ge=0)
 
@@ -62,6 +63,21 @@ class ResMLPSpec(BackboneBase):
                 )
             raise ValueError(f"unknown {info.field_name} '{value}'; choose from {list(registry)}")
         return value
+
+    @model_validator(mode="after")
+    def _valid_residual_swiglu(self) -> ResMLPSpec:
+        if self.residual_swiglu_dim is None:
+            return self
+        if self.resblock_fn != "standard" or not self.Res_N or not self.hidden_N:
+            raise ValueError(
+                "residual_swiglu_dim requires standard residual blocks with hidden layers"
+            )
+        if self.use_swiglu or self.hidden_node_multiplier != 1:
+            raise ValueError(
+                "residual_swiglu_dim replaces width scaling and requires "
+                "use_swiglu=False and hidden_node_multiplier=1"
+            )
+        return self
 
     @model_validator(mode="after")
     def _valid_tail_head_precision(self) -> ResMLPSpec:

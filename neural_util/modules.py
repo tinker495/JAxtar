@@ -188,6 +188,7 @@ class ResBlock(nn.Module):
     dtype: DTypeLike = DTYPE
     param_dtype: DTypeLike | None = None
     dot_general_cls: Any = None
+    swiglu_dim: int | None = None
 
     @nn.compact
     def __call__(self, x0, training=False):
@@ -197,9 +198,10 @@ class ResBlock(nn.Module):
         x = x0_cast
         out_dim = x0.shape[-1]
         for _ in range(self.hidden_N):
-            if self.use_swiglu:
+            if self.use_swiglu or self.swiglu_dim is not None:
                 x = Swiglu(
-                    self.node_size,
+                    self.swiglu_dim if self.swiglu_dim is not None else self.node_size,
+                    param_size_equal=self.swiglu_dim is None,
                     norm_fn=self.norm_fn,
                     dtype=dtype,
                     param_dtype=param_dtype,

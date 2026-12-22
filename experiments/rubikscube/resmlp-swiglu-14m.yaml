@@ -1,0 +1,3 @@
+base: rubikscube/resmlp
+backbone:
+  residual_swiglu_dim: 664

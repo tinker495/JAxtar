@@ -60,6 +60,8 @@ class ResMLPModel(DistanceModel):
         fn = resblock_fn.func if isinstance(resblock_fn, partial) else resblock_fn
         if isinstance(fn, type) and issubclass(fn, KeelResBlock):
             block_kwargs["total_layers"] = cfg.Res_N
+        if cfg.residual_swiglu_dim is not None:
+            block_kwargs["swiglu_dim"] = cfg.residual_swiglu_dim
 
         def resblock(**dtype_kwargs):
             return resblock_fn(

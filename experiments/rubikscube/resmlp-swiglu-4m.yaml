@@ -1,0 +1,5 @@
+base: rubikscube/resmlp-4m
+backbone:
+  initial_dim: 2000
+  hidden_dim: 640
+  residual_swiglu_dim: 288
