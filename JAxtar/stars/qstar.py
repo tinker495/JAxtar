@@ -1,7 +1,6 @@
 from typing import Any
 
 import jax.numpy as jnp
-import xtructure.numpy as xnp
 from puxle import Puzzle
 
 from JAxtar.utils.jax_compile import compile_search_builder
@@ -89,32 +88,25 @@ def qstar_builder(
 
             distinct_score = flattened_look_a_head_costs + dist_sign * 1e-5 * dists
 
-            unique_mask = xnp.unique_mask(
+            current_hash_idxs, history = search_result.lookup_representatives(
                 flattened_neighbour_look_head,
                 distinct_score,
                 flattened_filled_tiles,
             )
-            current_hash_idxs, found = search_result.hashtable.lookup_parallel(
-                flattened_neighbour_look_head,
-                unique_mask,
-                assume_unique=True,
-            )
-            old_costs = search_result.get_cost(current_hash_idxs)
             old_dists = search_result.get_dist(current_hash_idxs)
 
             if pessimistic_update:
                 step_cost = ncosts.flatten().astype(KEY_DTYPE)
                 q_old = old_dists.astype(KEY_DTYPE) + step_cost
-                q_old_for_max = jnp.where(found, q_old, -jnp.inf)
+                q_old_for_max = jnp.where(history.found, q_old, -jnp.inf)
                 dists = jnp.maximum(dists, q_old_for_max)
             else:
                 step_cost = ncosts.flatten().astype(KEY_DTYPE)
                 q_old = old_dists.astype(KEY_DTYPE) + step_cost
-                q_old_for_min = jnp.where(found, q_old, jnp.inf)
+                q_old_for_min = jnp.where(history.found, q_old, jnp.inf)
                 dists = jnp.minimum(dists, q_old_for_min)
 
-            better_cost_mask = jnp.less(flattened_look_a_head_costs, old_costs)
-            optimal_mask = unique_mask & (jnp.logical_or(~found, better_cost_mask))
+            optimal_mask = history.improving_mask(flattened_look_a_head_costs)
         else:
             optimal_mask = flattened_filled_tiles
 

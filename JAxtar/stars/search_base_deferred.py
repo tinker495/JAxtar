@@ -9,7 +9,7 @@ queue holds `DeferredEdge` entries. Shared buffers and queue helpers live in
 
 from dataclasses import replace
 from functools import partial
-from typing import Annotated, Any, Callable
+from typing import Annotated, Any, Callable, NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -50,6 +50,19 @@ DeferredEvaluator = Callable[
     ],
     tuple[jax.Array, jax.Array, jax.Array],
 ]
+
+
+class _CandidateCosts(NamedTuple):
+    """Representative rows and their cost history in the current direction."""
+
+    unique: jax.Array
+    found: jax.Array
+    previous: jax.Array
+
+    def improving_mask(self, costs: jax.Array) -> jax.Array:
+        """Check actual path costs after Q adjustment or a fresh pop lookup."""
+        cheaper = jnp.less(costs, self.previous)
+        return self.unique & jnp.logical_or(~self.found, cheaper)
 
 
 class DeferredEdge(Xtructurable):
@@ -187,6 +200,25 @@ class DeferredSearchResult(SearchResult):
         """
         return self.hashtable.size * self.estimated_successors
 
+    def lookup_representatives(
+        self, states: Puzzle.State, scores: jax.Array, filled: jax.Array
+    ) -> tuple[HashIdx, _CandidateCosts]:
+        """Rank flat look-ahead rows by score, which may include a Q tie-break."""
+        unique = xnp.unique_mask(states, scores, filled)
+        indices, found = self.hashtable.lookup_parallel(states, unique, assume_unique=True)
+        return indices, _CandidateCosts(unique, found, self.get_cost(indices))
+
+    def select_lookahead(
+        self, states: Puzzle.State, costs: jax.Array, filled: jax.Array
+    ) -> tuple[HashIdx, jax.Array, jax.Array]:
+        """Return indices, table hits and eligible rows before heuristic evaluation."""
+        indices, history = self.lookup_representatives(states, costs, filled)
+        # Cost-ranked evaluators trace the miss check before the cost comparison.
+        eligible = history.unique & jnp.logical_or(
+            ~history.found, jnp.less(costs, history.previous)
+        )
+        return indices, history.found, eligible
+
     def insert_edges(
         self, edges: DeferredEdge, *, flat_keys: jax.Array, flat_mask: jax.Array
     ) -> "DeferredSearchResult":
@@ -295,15 +327,8 @@ class DeferredSearchResult(SearchResult):
                 search_result,
             )
 
-            old_costs = search_result.get_cost(current_hash_idxs)
-            # Only consider nodes that are either:
-            # 1. Not found in the hash table (new nodes), or
-            # 2. Found but have better cost than existing
-            better_cost_mask = jnp.less(current_costs, old_costs)
-            optimal_mask = unique_mask & (jnp.logical_or(~found, better_cost_mask))
-
-            # Mask unoptimal keys with infinity
-            filtered_key = jnp.where(optimal_mask, key, jnp.inf)
+            history = _CandidateCosts(unique_mask, found, search_result.get_cost(current_hash_idxs))
+            filtered_key = jnp.where(history.improving_mask(current_costs), key, jnp.inf)
 
             return (
                 search_result,
@@ -332,7 +357,7 @@ class DeferredSearchResult(SearchResult):
         popped0 = jnp.sum(jnp.isfinite(min_key)).astype(jnp.int32)
 
         # _expand_and_filter already selected at most one active representative per
-        # state, and optimal_mask only removes entries.
+        # state, and filtering by path cost can only remove representatives.
 
         # Initialize buffer for overflow (inf)
         buffer_key = jnp.full((batch_size,), jnp.inf, dtype=KEY_DTYPE)
