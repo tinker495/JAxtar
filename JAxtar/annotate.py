@@ -4,7 +4,8 @@ import jax.numpy as jnp
 
 # Search state and loop carries use KEY_DTYPE; cast Puzzle float32 costs at those boundaries.
 KEY_DTYPE = jnp.float16
-ACTION_DTYPE = jnp.uint8
+# Action ids run from 0 to action_size - 1, and the largest value is reserved as ACTION_PAD.
+ACTION_DTYPE = jnp.uint16
 ACTION_PAD = jnp.array(jnp.iinfo(ACTION_DTYPE).max, dtype=ACTION_DTYPE)
 HASH_SIZE_MULTIPLIER = int(os.environ.get("JAXTAR_HASH_SIZE_MULTIPLIER", "1"))
 CUCKOO_TABLE_N = int(os.environ.get("JAXTAR_HASH_BUCKET_SIZE", "16"))
@@ -23,3 +24,13 @@ MIN_EVAL_BATCH_SIZE = 128
 TRACE_INDEX_DTYPE = jnp.uint32
 TRACE_INVALID_INT = int(jnp.iinfo(TRACE_INDEX_DTYPE).max)
 TRACE_INVALID = jnp.array(TRACE_INVALID_INT, dtype=TRACE_INDEX_DTYPE)
+
+
+def validate_action_size(action_size: int) -> None:
+    """Reject puzzles whose action ids would wrap or collide with ``ACTION_PAD``."""
+    limit = int(jnp.iinfo(ACTION_DTYPE).max)
+    if action_size > limit:
+        raise ValueError(
+            f"action_size={action_size} exceeds the {limit} actions that "
+            f"{jnp.dtype(ACTION_DTYPE).name} action ids support."
+        )

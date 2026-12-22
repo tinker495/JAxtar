@@ -92,7 +92,7 @@ def _astar_loop_builder(
             KEY_DTYPE
         )  # [n_neighbours, batch_size]
         filleds = jnp.isfinite(nextcosts)  # [n_neighbours, batch_size]
-        # Use int32 for indexing; ACTION_DTYPE (uint8) overflows when batch_size > 255.
+        # Batch lanes index with int32; ACTION_DTYPE only covers action ids.
         parent_index = jnp.tile(
             jnp.arange(sr_batch_size, dtype=jnp.int32)[jnp.newaxis, :],
             (action_size, 1),
