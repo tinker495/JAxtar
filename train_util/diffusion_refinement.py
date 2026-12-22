@@ -211,11 +211,13 @@ def build_subword_shortener(
     """
     if radius == 0:
         return None
-    solve_config = puzzle.get_solve_config(jax.random.PRNGKey(0))
-    anchor = build_exact_bfs_ball(puzzle, solve_config, radius, max_states=_SUBWORD_BALL_MAX_STATES)
-    return partial(
-        shorten_trajectory_relative_subwords, puzzle, solve_config, anchor, max_window=window
+    anchor = build_exact_bfs_ball(
+        puzzle,
+        require_group_identity_config(puzzle),
+        radius,
+        max_states=_SUBWORD_BALL_MAX_STATES,
     )
+    return partial(shorten_trajectory_relative_subwords, puzzle, anchor, max_window=window)
 
 
 def subword_shortening_metrics(
