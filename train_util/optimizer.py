@@ -624,24 +624,6 @@ def _masked_wd_builder(
     return _builder
 
 
-def _build_adopt(*, nesterov: bool) -> OptimizerBuilder:
-    def _builder(
-        learning_rate: optax.ScalarOrSchedule,
-        weight_decay: float,
-        wd_mask: optax.MaskOrFn,
-        extra: Mapping[str, Any],
-    ) -> optax.GradientTransformation:
-        transforms: list[optax.GradientTransformation] = [
-            optax.contrib.scale_by_adopt(nesterov=nesterov, **extra)
-        ]
-        if weight_decay > 0.0:
-            transforms.append(optax.add_decayed_weights(weight_decay, wd_mask))
-        transforms.append(optax.scale_by_learning_rate(learning_rate))
-        return optax.chain(*transforms)
-
-    return _builder
-
-
 def _build_schedule_free_adamw(
     learning_rate: optax.ScalarOrSchedule,
     weight_decay: float,
@@ -723,19 +705,12 @@ def _build_rmsprop(
 _OPTIMIZER_SPECS: dict[str, _OptimizerSpec] = {
     "muon": _OptimizerSpec(_build_muon),
     "adam": _OptimizerSpec(_masked_wd_builder(optax.adamw)),
-    "nadam": _OptimizerSpec(_masked_wd_builder(optax.nadamw)),
-    "adopt": _OptimizerSpec(_build_adopt(nesterov=False)),
-    "nadopt": _OptimizerSpec(_build_adopt(nesterov=True)),
-    "ademamix": _OptimizerSpec(_masked_wd_builder(optax.contrib.ademamix)),
-    "simplified_ademamix": _OptimizerSpec(_masked_wd_builder(optax.contrib.simplified_ademamix)),
-    "lion": _OptimizerSpec(_masked_wd_builder(optax.lion)),
     "schedule_free_adamw": _OptimizerSpec(_build_schedule_free_adamw, constant_schedule=True),
     "prodigy": _OptimizerSpec(
         _masked_wd_builder(optax.contrib.prodigy, mask_kwarg="weight_decay_mask"),
         constant_schedule=True,
         unit_base_lr=True,
     ),
-    "lamb_adam": _OptimizerSpec(_masked_wd_builder(optax.lamb)),
     "rmsprop": _OptimizerSpec(_build_rmsprop),
 }
 
