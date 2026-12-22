@@ -12,9 +12,9 @@ import xtructure.numpy as xnp
 from puxle import Puzzle
 
 from JAxtar.annotate import ACTION_DTYPE
-from JAxtar.solution_trace import SolutionTrace
+from JAxtar.solution_trace import SolutionTrace, action_pad_int
 
-ACTION_PAD_INT = int(np.iinfo(np.dtype(ACTION_DTYPE)).max)
+ACTION_PAD_INT = action_pad_int(ACTION_DTYPE)
 
 # Reuse compiled shapes across path lengths. Transition blocks stay small
 # to bound the work and memory spent past an unreachable action.

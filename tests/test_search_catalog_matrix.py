@@ -14,9 +14,12 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from puxle import LightsOut
 from xtructure import HashIdx
 
 from config.algorithm_registry import SEARCH_ALGORITHM_CATALOG, SearchAlgorithmEntry
+from heuristic.lightsout_heuristic import LightsOutHeuristic
+from JAxtar.annotate import ACTION_DTYPE
 from JAxtar.expansion_trace import ExpansionTrace
 from JAxtar.parent_chain import INVALID_PARENT_SENTINEL, walk_parent_chain
 from JAxtar.search_build_spec import SearchBuildSpec
@@ -246,6 +249,39 @@ def test_finite_expansion_margin_and_look_ahead_pruning_disabled(expansion_margi
 
 
 # Author: tinker495.
+# Regression for #329: uint8 action ids treated action 255 as ACTION_PAD and wrapped 256 to 0,
+# so solvers reported solved with an empty or wrong path, or missed the solution. LightsOut(17)
+# has 289 actions, and pressing one button from the goal is undone only by pressing it again,
+# which fixes the expected path independently of the solver. 254 is the last id that worked.
+@pytest.mark.parametrize(
+    "entry",
+    SEARCH_ALGORITHM_CATALOG,
+    ids=[entry.python_id for entry in SEARCH_ALGORITHM_CATALOG],
+)
+def test_action_ids_beyond_uint8_survive_every_algorithm(entry: SearchAlgorithmEntry) -> None:
+    with jax.default_device(jax.devices("cpu")[0]):
+        puzzle = LightsOut(size=17)
+        solve_config = puzzle.get_solve_config()
+        starts = {
+            action: puzzle.get_actions(solve_config, solve_config.GoalSpec, action)[0]
+            for action in (254, 255, 256, 288)
+        }
+        search = _build_catalog_solver(
+            entry,
+            puzzle,
+            LightsOutHeuristic(puzzle),
+            solve_config,
+            starts[254],
+            batch_size=4,
+            max_nodes=4096,
+        )
+        for action, start in starts.items():
+            trace = search(solve_config, start).to_solution_trace(puzzle=puzzle)
+            assert trace.actions == (action,)
+            assert replay_solution_trace(puzzle, solve_config, start, trace) == 1.0
+
+
+# Author: tinker495.
 # walk_parent_chain unrolls 16 hops per device dispatch; chains exceeding 16 hops must stitch
 # consecutive blocks in exact target-to-root order, and cyclic tables must raise RuntimeError.
 def test_walk_parent_chain_crosses_unrolled_block_and_detects_cycles() -> None:
@@ -254,7 +290,7 @@ def test_walk_parent_chain_crosses_unrolled_block_and_detects_cycles() -> None:
         parent_idx = np.arange(n_nodes, dtype=np.uint32)
         parent_idx[0] = np.uint32(INVALID_PARENT_SENTINEL)
         parent_idx[1:] = np.arange(n_nodes - 1, dtype=np.uint32)
-        actions = np.arange(n_nodes, dtype=np.uint8)
+        actions = np.arange(n_nodes, dtype=ACTION_DTYPE)
         table = Parent(hashidx=HashIdx(index=jnp.asarray(parent_idx)), action=jnp.asarray(actions))
 
         indices, walked_actions = walk_parent_chain(table, start_index=25, max_steps=30)
@@ -263,7 +299,7 @@ def test_walk_parent_chain_crosses_unrolled_block_and_detects_cycles() -> None:
 
         # Introduce a 2-cycle (1 -> 2 -> 1) and ensure walk_parent_chain fails loudly.
         cyc_idx = np.array([INVALID_PARENT_SENTINEL, 2, 1], dtype=np.uint32)
-        cyc_act = np.array([0, 1, 2], dtype=np.uint8)
+        cyc_act = np.array([0, 1, 2], dtype=ACTION_DTYPE)
         cyc_table = Parent(hashidx=HashIdx(index=jnp.asarray(cyc_idx)), action=jnp.asarray(cyc_act))
         with pytest.raises(RuntimeError, match="max_steps"):
             walk_parent_chain(cyc_table, start_index=1, max_steps=10)

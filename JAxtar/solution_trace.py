@@ -65,7 +65,11 @@ class SearchAlgorithmResult(Protocol):
 
     @property
     def solved_cost(self) -> jax.Array:
-        """Path cost of the found solution; meaningful only when `solved`."""
+        """Search-internal cost of the found solution; meaningful only when `solved`.
+
+        Accumulated in ``KEY_DTYPE``, so it stalls at 2048 for unit costs. Replay the
+        solution trace for the exact path cost, as `helpers/path_steps.py` does.
+        """
         ...
 
     def to_solution_trace(self, *, puzzle: Any | None = None) -> SolutionTrace: ...
