@@ -17,67 +17,26 @@ from xtructure import FieldDescriptor, Stack, Xtructurable, base_dataclass
 from JAxtar.utils.jax_compile import warmup_search_fn
 from JAxtar.annotate import (
     ACTION_DTYPE,
+    ACTION_PAD,
     KEY_DTYPE,
     TRACE_INDEX_DTYPE,
     TRACE_INVALID,
 )
 from JAxtar.expansion_trace import ExpansionTrace
 from JAxtar.id_stars.id_frontier import (
-    ACTION_PAD,
+    ChildRows,
     FrontierNodeBatch,
     IDFrontier,
     IDNodeBatch,
-    build_flat_children,
     compact_scores,
     take_nodes,
-    update_action_history,
     validate_non_backtracking_steps,
 )
 from JAxtar.solution_trace import (
     SolutionTrace,
     action_pad_int,
 )
-from JAxtar.utils.array_ops import batched_state_equal, safe_weighted_f
-
-
-def apply_non_backtracking(
-    candidate_states: Puzzle.State,
-    parent_states: Puzzle.State,
-    parent_trail: Puzzle.State,
-    parent_depths: jnp.ndarray,
-    valid_mask: jnp.ndarray,
-    non_backtracking_steps: int,
-    action_size: int,
-    flat_size: int,
-    trail_indices: jnp.ndarray,
-    batch_size: int,
-) -> jnp.ndarray:
-    if non_backtracking_steps <= 0:
-        return valid_mask
-
-    parent_states_tiled = xnp.stack([parent_states] * action_size, axis=0)
-    flat_parent_states = xnp.reshape(parent_states_tiled, (flat_size,))
-    blocked = batched_state_equal(candidate_states, flat_parent_states)
-    blocked = jnp.logical_and(blocked, valid_mask)
-
-    parent_trail_tiled = xnp.stack([parent_trail] * action_size, axis=0)
-    flat_trail = xnp.reshape(parent_trail_tiled, (flat_size, non_backtracking_steps))
-    flat_parent_depths = jnp.broadcast_to(parent_depths, (action_size, batch_size)).reshape(
-        (flat_size,)
-    )
-
-    def _loop(i, carry):
-        trail_state = xnp.take(flat_trail, trail_indices[i], axis=1)
-        matches = batched_state_equal(candidate_states, trail_state)
-        valid_trail = trail_indices[i] < flat_parent_depths
-        matches = jnp.logical_and(matches, valid_trail)
-        return jnp.logical_or(carry, matches)
-
-    # Inline short trails in both frontier and DFS so they need no nested device loop.
-    blocked = jax.lax.fori_loop(
-        0, non_backtracking_steps, _loop, blocked, unroll=non_backtracking_steps <= 3
-    )
-    return jnp.logical_and(valid_mask, jnp.logical_not(blocked))
+from JAxtar.utils.array_ops import safe_weighted_f
 
 
 def build_frontier_cond(batch_size: int, max_steps: int = 100):
@@ -748,41 +707,6 @@ class IDSearchResult:
         )
 
 
-def apply_standard_deduplication(
-    flat_neighbours: Xtructurable,
-    flat_g: jax.Array,
-    flat_valid: jax.Array,
-    parents: Xtructurable,
-    parent_trails: Xtructurable,
-    parent_depths: jax.Array,
-    non_backtracking_steps: int,
-    action_size: int,
-    flat_size: int,
-    trail_indices: jax.Array,
-    batch_size: int,
-) -> jax.Array:
-    """Apply in-batch deduplication and non-backtracking; return the filtered valid mask."""
-    unique_mask = xnp.unique_mask(
-        flat_neighbours,
-        key=flat_g,
-        filled=flat_valid,
-    )
-    flat_valid = jnp.logical_and(flat_valid, unique_mask)
-
-    return apply_non_backtracking(
-        flat_neighbours,
-        parents,
-        parent_trails,
-        parent_depths,
-        flat_valid,
-        non_backtracking_steps,
-        action_size,
-        flat_size,
-        trail_indices,
-        batch_size,
-    )
-
-
 @dataclass(frozen=True)
 class FrontierExpansion:
     """One action-major batch. The first solution survives filtering and top-k."""
@@ -791,24 +715,11 @@ class FrontierExpansion:
     children: FrontierNodeBatch
     valid: jax.Array
     solution: tuple[jax.Array, Xtructurable, jax.Array, jax.Array]
-    action_size: int
-    trail_indices: jax.Array
+    rows: ChildRows
 
     def eligible_mask(self) -> jax.Array:
         """ID-Q* scores parents before this filter. ID-A* evaluates children afterwards."""
-        return apply_standard_deduplication(
-            self.children.state,
-            self.children.cost,
-            self.valid,
-            self.parents.states,
-            self.parents.trail,
-            self.parents.depths,
-            self.trail_indices.size,
-            self.action_size,
-            self.valid.size,
-            self.trail_indices,
-            self.parents.valid_mask.size,
-        )
+        return self.rows.eligible_mask(self.children, self.valid)
 
     def select(self, scores: jax.Array, eligible: jax.Array) -> IDFrontier:
         return self.parents.select_top_k(
@@ -829,37 +740,20 @@ def expand_frontier(
     empty_trail_flat: Xtructurable,
 ) -> FrontierExpansion:
     """Record the first legal goal in action order before discarding any candidates."""
-    batch_size, max_path_len = frontier.action_history.shape
-    flat_size = action_ids.size * batch_size
     neighbours, step_costs = puzzle.batched_get_neighbours(
         solve_config, frontier.states, frontier.valid_mask
     )
-    states, costs, depths, trail, valid = build_flat_children(
-        neighbours,
-        step_costs,
+    rows = ChildRows(
+        frontier.states,
         frontier.costs,
         frontier.depths,
-        frontier.states,
         frontier.trail,
-        action_ids.size,
-        batch_size,
-        flat_size,
-        trail_indices.size,
-        empty_trail_flat,
         frontier.valid_mask,
-    )
-
-    # Frontier histories seed the immutable prefix of the DFS trace arena.
-    history = update_action_history(
-        frontier.action_history,
-        frontier.depths,
         action_ids,
-        action_ids.size,
-        batch_size,
-        flat_size,
-        max_path_len,
+        trail_indices,
     )
-    history = jnp.where(valid[:, None], history, jnp.full_like(history, ACTION_PAD))
+    states, costs, depths, trail, valid = rows.expand(neighbours, step_costs, empty_trail_flat)
+    history = rows.frontier_history(frontier.action_history, valid)
     solved, state, cost, actions, _ = IDSearchResult.detect_solution(
         puzzle, solve_config, states, costs, history, valid
     )
@@ -868,8 +762,7 @@ def expand_frontier(
         children=FrontierNodeBatch(states, costs, depths, trail, history),
         valid=valid,
         solution=merge_frontier_solution(frontier, solved, state, cost, actions),
-        action_size=action_ids.size,
-        trail_indices=trail_indices,
+        rows=rows,
     )
 
 
@@ -973,9 +866,7 @@ def finalize_builder(
 class DFSExpansion(NamedTuple):
     """Scoring inputs for one stack batch, with lazy deduplication and backtracking."""
 
-    parents: Xtructurable
-    parent_costs: jax.Array
-    parent_valid: jax.Array
+    rows: ChildRows
     children: IDNodeBatch
     eligible_mask: Callable[[], jax.Array]
 
@@ -1038,46 +929,26 @@ class DFSLoopBuilder:
                 self.puzzle, loop_state.solve_config, self.batch_size
             )
 
-            states, costs, depths, trail, valid = build_flat_children(
-                neighbours,
-                step_costs,
+            rows = ChildRows(
+                parents,
                 parent_costs,
                 parent_depths,
-                parents,
                 parent_trails,
-                self.action_size,
-                self.batch_size,
-                self.flat_size,
-                self.non_backtracking_steps,
-                self.empty_trail_flat,
                 parent_valid,
+                self.action_ids,
+                self.trail_indices,
             )
-            children = IDNodeBatch(
-                state=states,
-                cost=costs,
-                depth=depths,
-                trail=trail,
-                parent_trace=jnp.tile(parent_traces, self.action_size),
-                action=jnp.repeat(self.action_ids.astype(ACTION_DTYPE), self.batch_size),
+            states, costs, depths, trail, valid = rows.expand(
+                neighbours, step_costs, self.empty_trail_flat
             )
+            children = IDNodeBatch(states, costs, depths, trail, *rows.trace_links(parent_traces))
             # ID-Q* scores parents first. ID-A* needs the filtered mask for child evaluation.
             eligible_mask = partial(
-                apply_standard_deduplication,
-                states,
-                costs,
-                jnp.logical_and(valid, depths <= result.max_path_len),
-                parents,
-                parent_trails,
-                parent_depths,
-                self.non_backtracking_steps,
-                self.action_size,
-                self.flat_size,
-                self.trail_indices,
-                self.batch_size,
+                rows.eligible_mask, children, jnp.logical_and(valid, depths <= result.max_path_len)
             )
             scores, eligible = score(
                 loop_state.params,
-                DFSExpansion(parents, parent_costs, parent_valid, children, eligible_mask),
+                DFSExpansion(rows, children, eligible_mask),
             )
 
             # Duplicates and backtracks would lower next_bound and force redundant passes.

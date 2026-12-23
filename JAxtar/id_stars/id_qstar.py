@@ -22,9 +22,13 @@ from JAxtar.id_stars.search_base import (
     FrontierSelector,
     finalize_builder,
 )
-from JAxtar.utils.array_ops import safe_weighted_f
 from JAxtar.utils.batch_switcher import variable_batch_switcher_builder
 from qfunction.q_base import QFunction
+
+
+def _masked_q_values(values: jax.Array, valid: jax.Array) -> jax.Array:
+    values = values.astype(KEY_DTYPE)
+    return jnp.maximum(0.0, jnp.where(valid[:, None], values, jnp.inf))
 
 
 def _id_qstar_loop_builder(
@@ -55,10 +59,10 @@ def _id_qstar_loop_builder(
     frontier_q = build_parent_switcher()
 
     def _min_q(q_params, states, valid_mask):
-        q_vals = variable_q_parent_switcher(q_params, states, valid_mask).astype(KEY_DTYPE)
-        q_vals = jnp.where(valid_mask[:, None], q_vals, jnp.inf)
-        q_vals = jnp.maximum(0.0, q_vals)  # Ensure non-negative Q-values
-        return jnp.min(q_vals, axis=-1)
+        return jnp.min(
+            _masked_q_values(variable_q_parent_switcher(q_params, states, valid_mask), valid_mask),
+            axis=-1,
+        )
 
     def prepare_frontier(
         solve_config: Puzzle.SolveConfig, **kwargs
@@ -66,34 +70,18 @@ def _id_qstar_loop_builder(
         params = q_fn.prepare_q_parameters(solve_config, **kwargs)
 
         def select(expansion: FrontierExpansion) -> IDFrontier:
-            frontier = expansion.parents
-            q_vals = frontier_q(params, frontier.states, frontier.valid_mask).astype(KEY_DTYPE)
-            q_vals = jnp.where(frontier.valid_mask[:, None], q_vals, jnp.inf)
-            q_vals = jnp.maximum(0.0, q_vals).transpose()
-            f_vals = safe_weighted_f(
-                cost_weight,
-                frontier.costs[jnp.newaxis, :],
-                q_vals,
-                frontier.valid_mask[jnp.newaxis, :],
-                dtype=KEY_DTYPE,
-            )
-            return expansion.select(f_vals.reshape((dfs.flat_size,)), expansion.eligible_mask())
+            rows = expansion.rows
+            values = frontier_q(params, rows.parent_states, rows.parent_valid)
+            scores = rows.weighted_scores(cost_weight, _masked_q_values(values, rows.parent_valid))
+            return expansion.select(scores, expansion.eligible_mask())
 
         return params, select
 
     def score(params: Any, expansion: DFSExpansion) -> tuple[jax.Array, jax.Array]:
-        valid = expansion.parent_valid
-        q_vals = variable_q_parent_switcher(params, expansion.parents, valid).astype(KEY_DTYPE)
-        q_vals = jnp.where(valid[:, None], q_vals, jnp.inf)
-        q_vals = jnp.maximum(0.0, q_vals).transpose()
-        f_vals = safe_weighted_f(
-            cost_weight,
-            expansion.parent_costs[jnp.newaxis, :],
-            q_vals,
-            valid[jnp.newaxis, :],
-            dtype=KEY_DTYPE,
-        )
-        return f_vals.reshape((dfs.flat_size,)), expansion.eligible_mask()
+        rows = expansion.rows
+        values = variable_q_parent_switcher(params, rows.parent_states, rows.parent_valid)
+        scores = rows.weighted_scores(cost_weight, _masked_q_values(values, rows.parent_valid))
+        return scores, expansion.eligible_mask()
 
     return dfs.build(
         max_nodes=max_nodes,
