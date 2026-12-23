@@ -18,7 +18,6 @@ from JAxtar.beamsearch.search_base import (
     BeamSearchResult,
     build_beam_loop_condition,
     finalize_beam_result,
-    non_backtracking_mask,
 )
 from JAxtar.utils.batch_switcher import build_eval_radices
 from JAxtar.utils.array_ops import safe_weighted_f
@@ -100,55 +99,24 @@ def _heuristic_beam_loop_builder(
 
     def loop_body(loop_state: BeamSearchLoopState):
         search_result = loop_state.search_result
-        solve_config = loop_state.solve_config
-        heuristic_parameters = loop_state.params
-        filled_mask = search_result.filled_mask()
-        beam_states = search_result.beam
-        sr_beam_width = search_result.beam_width
-        sr_action_size = search_result.action_size
-        child_shape = (sr_action_size, sr_beam_width)
-        flat_count = sr_action_size * sr_beam_width
-
-        neighbours, transition_cost = puzzle.batched_get_neighbours(
-            solve_config, beam_states, filled_mask
+        children = loop_state.expand(puzzle)
+        child_shape = children.valid.shape
+        flat_count = children.valid.size
+        flat_states = children.states.reshape((flat_count,))
+        child_valid = search_result.filter_children(
+            flat_states,
+            children.valid,
+            flat_key=children.costs.reshape(flat_count),
+            lookback=non_backtracking_steps,
         )
-
-        base_costs = search_result.cost
-        child_costs = (base_costs[jnp.newaxis, :] + transition_cost).astype(KEY_DTYPE)
-        child_valid = jnp.logical_and(filled_mask[jnp.newaxis, :], jnp.isfinite(child_costs))
-        child_costs = jnp.where(child_valid, child_costs, jnp.inf)
-
-        flat_states = neighbours.reshape((flat_count,))
-        flat_cost = child_costs.reshape((flat_count,))
-        flat_valid = child_valid.reshape((flat_count,))
-
-        child_valid = jnp.logical_and(
-            child_valid,
-            xnp.unique_mask(flat_states, key=flat_cost, filled=flat_valid).reshape(child_shape),
-        )
-
-        if non_backtracking_steps:
-            parent_trace_matrix = jnp.broadcast_to(
-                search_result.active_trace[jnp.newaxis, :], child_shape
-            )
-            flat_parent_trace = parent_trace_matrix.reshape(flat_count)
-            allowed_mask = non_backtracking_mask(
-                flat_states,
-                flat_parent_trace,
-                search_result.trace_state,
-                search_result.trace_parent,
-                non_backtracking_steps,
-            ).reshape(child_shape)
-            child_valid = jnp.logical_and(child_valid, allowed_mask)
-
-        child_costs = jnp.where(child_valid, child_costs, jnp.inf)
+        child_costs = jnp.where(child_valid, children.costs, jnp.inf)
 
         parent_matrix = jnp.broadcast_to(
-            jnp.arange(sr_beam_width, dtype=jnp.int32), (sr_action_size, sr_beam_width)
+            jnp.arange(search_result.beam_width, dtype=jnp.int32), child_shape
         )
 
         dists = masked_heuristic_eval(
-            heuristic_parameters,
+            loop_state.params,
             flat_states,
             child_valid.reshape(flat_count),
         ).reshape(child_shape)
@@ -156,7 +124,7 @@ def _heuristic_beam_loop_builder(
         scores = safe_weighted_f(cost_weight, child_costs, dists, child_valid, dtype=KEY_DTYPE)
 
         return loop_state.select_and_advance(
-            flat_states=neighbours.reshape((flat_count,)),
+            flat_states=children.states.reshape((flat_count,)),
             flat_costs=child_costs.reshape((flat_count,)),
             flat_dists=dists.reshape((flat_count,)),
             flat_scores=scores.reshape((flat_count,)),
