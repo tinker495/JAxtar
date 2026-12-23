@@ -8,6 +8,12 @@ import jax.numpy as jnp
 import xtructure.numpy as xnp
 from xtructure import Xtructurable
 
+from train_util.trajectory_dataset_adapter import (
+    create_hindsight_target_shuffled_path,
+    create_hindsight_target_triangular_shuffled_path,
+    create_target_shuffled_path,
+)
+
 
 def minibatch_datasets(
     *train_datasets: Xtructurable | chex.Array,
@@ -70,9 +76,6 @@ def prepare_shuffled_path_sampling(
     using_triangular_sampling: bool,
     include_action_costs: bool,
     non_backtracking_steps: int,
-    create_hindsight_target_shuffled_path: Callable,
-    create_hindsight_target_triangular_shuffled_path: Callable,
-    create_target_shuffled_path: Callable,
 ):
     """Build the shared shuffled-path sampler used by distance dataset builders."""
     if non_backtracking_steps < 0:
@@ -102,6 +105,19 @@ def prepare_shuffled_path_sampling(
     return nn_minibatch_size, shuffle_parallel, steps, jax.jit(create_shuffled_path_fn)
 
 
+def validate_label_options(
+    *, label: str, diffusion_warmup_steps: int, diffusion_cap_slack: float
+) -> None:
+    if label not in ("td", "diffusion", "warmup_td"):
+        raise ValueError(f"Unknown training label: {label!r}")
+    if label == "warmup_td" and diffusion_warmup_steps <= 0:
+        raise ValueError("label='warmup_td' requires diffusion_warmup_steps > 0")
+    if not math.isfinite(diffusion_cap_slack) or diffusion_cap_slack < 0.0:
+        raise ValueError(
+            f"diffusion_cap_slack must be finite and non-negative, got {diffusion_cap_slack!r}"
+        )
+
+
 def make_diffusion_step_selector(
     *,
     label: str,
@@ -121,6 +137,30 @@ def deduplicate_key_tree(
         key_tree, exact=True, return_index=True, return_inverse=True
     )
     return mask, indices, inverse, jnp.sum(mask, dtype=jnp.int32)
+
+
+def update_in_chunks(
+    count: jax.Array,
+    chunk_size: int,
+    initial: jax.Array,
+    update_chunk: Callable[[jax.Array, jax.Array, jax.Array], jax.Array],
+) -> jax.Array:
+    """Fold ``update_chunk(chunk_idx, offset, result)`` over the chunks covering ``count`` rows.
+
+    The trip count follows the runtime ``count``, so callers evaluate the network only on
+    the compacted unique rows of a statically sized batch.
+    """
+
+    def condition(carry):
+        chunk_idx, _ = carry
+        return chunk_idx * chunk_size < count
+
+    def body(carry):
+        chunk_idx, result = carry
+        return chunk_idx + 1, update_chunk(chunk_idx, chunk_idx * chunk_size, result)
+
+    _, result = jax.lax.while_loop(condition, body, (jnp.int32(0), initial))
+    return result
 
 
 def compute_diffusion_targets(

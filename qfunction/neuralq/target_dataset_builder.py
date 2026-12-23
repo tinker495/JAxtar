@@ -1,4 +1,3 @@
-import math
 from functools import partial
 from typing import Any, Callable
 
@@ -15,12 +14,9 @@ from train_util.sampling import (
     deduplicate_key_tree,
     make_diffusion_step_selector,
     prepare_shuffled_path_sampling,
+    update_in_chunks,
+    validate_label_options,
     wrap_dataset_runner,
-)
-from train_util.trajectory_dataset_adapter import (
-    create_hindsight_target_shuffled_path,
-    create_hindsight_target_triangular_shuffled_path,
-    create_target_shuffled_path,
 )
 from train_util.util import boltzmann_action_selection
 
@@ -176,13 +172,7 @@ def _compute_row_independent_policy_targets(
         eval_online_q, solve_configs[:minibatch_size], states[:minibatch_size], key
     )
 
-    def q_state_cond(carry):
-        chunk_idx, _ = carry
-        return chunk_idx * minibatch_size < unique_state_count
-
-    def q_state_body(carry):
-        chunk_idx, unique_q = carry
-        offset = chunk_idx * minibatch_size
+    def update_state_q(chunk_idx, offset, unique_q):
         selected = jax.lax.dynamic_slice(unique_state_indices, (offset,), (minibatch_size,))
         safe_selected = jnp.clip(selected, 0, total - 1)
         chunk_q = eval_online_q(
@@ -190,13 +180,13 @@ def _compute_row_independent_policy_targets(
             states[safe_selected],
             jax.random.fold_in(key, chunk_idx),
         )
-        unique_q = jax.lax.dynamic_update_slice(unique_q, chunk_q, (offset, 0))
-        return chunk_idx + 1, unique_q
+        return jax.lax.dynamic_update_slice(unique_q, chunk_q, (offset, 0))
 
-    _, unique_state_q = jax.lax.while_loop(
-        q_state_cond,
-        q_state_body,
-        (jnp.int32(0), jnp.zeros((total, q_spec.shape[1]), dtype=q_spec.dtype)),
+    unique_state_q = update_in_chunks(
+        unique_state_count,
+        minibatch_size,
+        jnp.zeros((total, q_spec.shape[1]), dtype=q_spec.dtype),
+        update_state_q,
     )
 
     minibatched_solve_configs = solve_configs.reshape((-1, minibatch_size))
@@ -279,55 +269,41 @@ def _compute_row_independent_policy_targets(
     safe_unique_next_indices = jnp.clip(unique_next_indices, 0, total - 1)
     target_root_key, online_root_key = jax.random.split(next_key)
 
+    min_next_q = partial(
+        _compute_min_next_q,
+        puzzle,
+        preproc_fn,
+        q_model,
+        target_q_params,
+        q_params,
+        use_double_dqn=use_double_dqn,
+    )
     min_next_q_dtype = jax.eval_shape(
-        lambda sc, s_next, tk, ok: _compute_min_next_q(
-            puzzle,
-            preproc_fn,
-            q_model,
-            target_q_params,
-            q_params,
-            sc,
-            s_next,
-            tk,
-            ok,
-            use_double_dqn,
-        ),
+        min_next_q,
         solve_configs[:minibatch_size],
         selected_neighbors[:minibatch_size],
         target_root_key,
         online_root_key,
     ).dtype
 
-    def q_next_cond(carry):
-        chunk_idx, _ = carry
-        return chunk_idx * minibatch_size < eval_next_count
-
-    def q_next_body(carry):
-        chunk_idx, unique_min_next_q = carry
-        offset = chunk_idx * minibatch_size
+    def update_next_q(chunk_idx, offset, unique_min_next_q):
         chunk_groups = jax.lax.dynamic_slice(active_next_groups, (offset,), (minibatch_size,))
         slot_valid = chunk_groups < total
         safe_groups = jnp.where(slot_valid, chunk_groups, chunk_groups[0])
         chunk_rows = safe_unique_next_indices[safe_groups]
-        chunk_min_next_q = _compute_min_next_q(
-            puzzle,
-            preproc_fn,
-            q_model,
-            target_q_params,
-            q_params,
+        chunk_min_next_q = min_next_q(
             solve_configs[chunk_rows],
             selected_neighbors[chunk_rows],
             jax.random.fold_in(target_root_key, chunk_idx),
             jax.random.fold_in(online_root_key, chunk_idx),
-            use_double_dqn,
         )
-        unique_min_next_q = unique_min_next_q.at[chunk_groups].set(chunk_min_next_q, mode="drop")
-        return chunk_idx + 1, unique_min_next_q
+        return unique_min_next_q.at[chunk_groups].set(chunk_min_next_q, mode="drop")
 
-    _, unique_min_next_q = jax.lax.while_loop(
-        q_next_cond,
-        q_next_body,
-        (jnp.int32(0), jnp.zeros((total,), dtype=min_next_q_dtype)),
+    unique_min_next_q = update_in_chunks(
+        eval_next_count,
+        minibatch_size,
+        jnp.zeros((total,), dtype=min_next_q_dtype),
+        update_next_q,
     )
 
     target_q = selected_cost + jnp.where(
@@ -605,30 +581,24 @@ def _get_datasets_with_diffusion_distance(
 ):
     trajectory_actions_1d = shuffled_path["actions"].reshape((-1,)).astype(jnp.int32)
     trajectory_actions = trajectory_actions_1d.reshape((-1, 1))
-    solve_configs = shuffled_path["solve_configs"]
-    states = shuffled_path["states"]
-    move_costs = shuffled_path["move_costs"]
-    action_costs = shuffled_path["action_costs"].reshape((-1, 1))
+    solve_configs = shuffled_path["solve_configs"].reshape((-1,))
+    states = shuffled_path["states"].reshape((-1,))
     parent_indices = shuffled_path["parent_indices"]
 
-    # Flatten strictly for compute_diffusion logic inside
-    solve_configs_flat = solve_configs.reshape((-1,))
-    states_flat = states.reshape((-1,))
-
-    is_solved = puzzle.batched_is_solved(
-        solve_configs_flat, states_flat, multi_solve_config=True
-    ).reshape((-1,))
+    is_solved = puzzle.batched_is_solved(solve_configs, states, multi_solve_config=True).reshape(
+        (-1,)
+    )
     fwd_next_states, fwd_costs = _compute_forward_transitions_scan(
         puzzle,
         minibatch_size,
-        solve_configs_flat,
-        states_flat,
+        solve_configs,
+        states,
         trajectory_actions_1d,
     )
     replay_valid = _evaluate_replay_valid(
         puzzle,
-        solve_configs_flat,
-        states_flat,
+        solve_configs,
+        states,
         is_solved,
         parent_indices,
         fwd_next_states,
@@ -637,20 +607,20 @@ def _get_datasets_with_diffusion_distance(
     )
 
     target_q = _compute_diffusion_q(
-        solve_configs_flat,
-        states_flat,
+        solve_configs,
+        states,
         is_solved,
         trajectory_actions,
-        move_costs,
-        action_costs,
+        shuffled_path["move_costs"],
+        shuffled_path["action_costs"].reshape((-1, 1)),
         parent_indices,
         k_max,
         valid_rows=replay_valid,
     )
 
     return {
-        "solve_config": solve_configs_flat,
-        "state": states_flat,
+        "solve_config": solve_configs,
+        "state": states,
         "distance": target_q,
         "action": trajectory_actions,
         "target_mask": jnp.isfinite(target_q),
@@ -674,14 +644,11 @@ def get_qfunction_dataset_builder(
     non_backtracking_steps: int = 3,
     diffusion_cap_slack: float = 0.2,
 ):
-    if label not in ("td", "diffusion", "warmup_td"):
-        raise ValueError(f"Unknown training label: {label!r}")
-    if label == "warmup_td" and diffusion_warmup_steps <= 0:
-        raise ValueError("label='warmup_td' requires diffusion_warmup_steps > 0")
-    if not math.isfinite(diffusion_cap_slack) or diffusion_cap_slack < 0.0:
-        raise ValueError(
-            f"diffusion_cap_slack must be finite and non-negative, got {diffusion_cap_slack!r}"
-        )
+    validate_label_options(
+        label=label,
+        diffusion_warmup_steps=diffusion_warmup_steps,
+        diffusion_cap_slack=diffusion_cap_slack,
+    )
     (
         nn_minibatch_size,
         _,
@@ -696,11 +663,6 @@ def get_qfunction_dataset_builder(
         using_triangular_sampling=using_triangular_sampling,
         include_action_costs=False,
         non_backtracking_steps=non_backtracking_steps,
-        create_hindsight_target_shuffled_path=create_hindsight_target_shuffled_path,
-        create_hindsight_target_triangular_shuffled_path=(
-            create_hindsight_target_triangular_shuffled_path
-        ),
-        create_target_shuffled_path=create_target_shuffled_path,
     )
 
     triangular_hindsight = bool(using_hindsight_target and using_triangular_sampling)
