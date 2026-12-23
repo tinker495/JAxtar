@@ -2065,7 +2065,7 @@ wheels = [
 [[package]]
 name = "puxle"
 version = "0.2.1"
-source = { git = "https://github.com/tinker495/PuXle.git?rev=main#545d9aad235d623df5d68b5e9df3519dde8344a7" }
+source = { git = "https://github.com/tinker495/PuXle.git?rev=main#3460091cd12414e12fc5907451342d1f03eac676" }
 dependencies = [
     { name = "aqtp" },
     { name = "cayleypy" },
@@ -2777,7 +2777,7 @@ wheels = [
 [[package]]
 name = "xtructure"
 version = "0.1.5"
-source = { git = "https://github.com/tinker495/xtructure.git?rev=main#8c30151cfcdf5e0d092dc1743aba282f1a6ccb66" }
+source = { git = "https://github.com/tinker495/xtructure.git?rev=main#c0e0ccad5be79572de8bd71d1d4ff17e9aa2f2e6" }
 dependencies = [
     { name = "absl-py" },
     { name = "chex" },
