@@ -408,6 +408,8 @@ def _run_distance_training(
         "diffusion_warmup_steps": diffusion_warmup_steps,
         "non_backtracking_steps": train_options.sampling_non_backtracking_steps,
         "diffusion_cap_slack": train_options.diffusion_cap_slack,
+        "diffusion_subword_radius": train_options.diffusion_subword_radius,
+        "diffusion_subword_window": train_options.diffusion_subword_window,
     }
     if dataset_extra_kwargs:
         dataset_kwargs.update(dataset_extra_kwargs)
@@ -471,6 +473,8 @@ def _run_distance_training(
         key, subkey = jax.random.split(key)
         dataset = get_datasets(state, subkey, i)
         target = dataset["distance"]
+        # Multi-device datasets carry one value per device.
+        dataset_scalars = jax.tree.map(jnp.mean, dataset["scalars"])
         state, loss, log_infos, diagnostics = train_fn(key, dataset, state)
         del dataset
         log_info_leaves = jax.tree_util.tree_leaves(
@@ -480,7 +484,7 @@ def _run_distance_training(
             (
                 loss,
                 get_learning_rate(state.opt_state),
-                diagnostics["scalars"],
+                diagnostics["scalars"] | dataset_scalars,
                 *_distance_scalars(log_info_leaves, target),
             )
         )

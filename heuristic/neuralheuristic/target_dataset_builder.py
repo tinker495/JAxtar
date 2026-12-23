@@ -11,6 +11,10 @@ from puxle import Puzzle
 from xtructure import Xtructurable
 
 from neural_util.basemodel import DistanceModel
+from train_util.diffusion_refinement import (
+    build_subword_shortener,
+    subword_shortening_metrics,
+)
 from train_util.sampling import (
     compute_diffusion_targets,
     deduplicate_key_tree,
@@ -295,6 +299,7 @@ def _get_datasets(
         shuffled_path["parent_indices"],
         k_max,
         inverse_indices=inverse_indices,
+        initial_costs=shuffled_path["shortened_move_costs"],
     )
     target_heuristic = jnp.minimum(target_heuristic, diffusion_heuristic + diffusion_cap_slack)
 
@@ -302,6 +307,9 @@ def _get_datasets(
         "solve_config": solve_configs,
         "state": states,
         "distance": target_heuristic,
+        "scalars": subword_shortening_metrics(
+            shuffled_path["move_costs"], shuffled_path["shortened_move_costs"]
+        ),
     }
 
 
@@ -315,6 +323,7 @@ def _compute_diffusion_distance(
     parent_indices: chex.Array,
     k_max: int,
     inverse_indices: chex.Array | None = None,
+    initial_costs: jax.Array | None = None,
 ):
     raw_move_costs = move_costs.reshape((-1,))
     action_costs = action_costs.reshape((-1,))
@@ -329,7 +338,7 @@ def _compute_diffusion_distance(
         )
 
     return compute_diffusion_targets(
-        initial_values=raw_move_costs,
+        initial_values=raw_move_costs if initial_costs is None else initial_costs,
         is_solved=is_solved,
         parent_indices=parent_indices,
         action_costs=action_costs,
@@ -375,12 +384,14 @@ def _get_datasets_with_diffusion_distance(
         action_costs,
         parent_indices,
         k_max,
+        initial_costs=shuffled_path["shortened_move_costs"],
     )
 
     return {
         "solve_config": solve_configs,
         "state": states,
         "distance": target_heuristic,
+        "scalars": subword_shortening_metrics(move_costs, shuffled_path["shortened_move_costs"]),
     }
 
 
@@ -399,6 +410,8 @@ def get_heuristic_dataset_builder(
     diffusion_warmup_steps: int = 0,
     non_backtracking_steps: int = 3,
     diffusion_cap_slack: float = 0.2,
+    diffusion_subword_radius: int = 0,
+    diffusion_subword_window: int = 10,
 ):
     if label not in ("td", "diffusion", "warmup_td"):
         raise ValueError(f"Unknown training label: {label!r}")
@@ -427,6 +440,9 @@ def get_heuristic_dataset_builder(
             create_hindsight_target_triangular_shuffled_path
         ),
         create_target_shuffled_path=create_target_shuffled_path,
+        shorten_actions=build_subword_shortener(
+            puzzle, diffusion_subword_radius, diffusion_subword_window
+        ),
     )
 
     base_get_datasets = partial(
