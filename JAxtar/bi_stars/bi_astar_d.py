@@ -17,7 +17,6 @@ from typing import Any
 import chex
 import jax
 import jax.numpy as jnp
-import xtructure.numpy as xnp
 from puxle import Puzzle
 
 from JAxtar.utils.jax_compile import compile_search_builder
@@ -191,20 +190,10 @@ def _bi_astar_d_loop_builder(
                 flattened_neighbour_look_head = neighbour_look_a_head.flatten()
                 flattened_look_a_head_costs = look_a_head_costs.flatten().astype(KEY_DTYPE)
 
-                unique_mask = xnp.unique_mask(
+                current_hash_idxs, _, optimal_mask_flat = search_result.select_lookahead(
                     flattened_neighbour_look_head,
                     flattened_look_a_head_costs,
                     flattened_filled_tiles,
-                )
-                current_hash_idxs, found = search_result.hashtable.lookup_parallel(
-                    flattened_neighbour_look_head,
-                    unique_mask,
-                    assume_unique=True,
-                )
-                old_costs = search_result.get_cost(current_hash_idxs)
-
-                optimal_mask_flat = unique_mask & jnp.logical_or(
-                    ~found, jnp.less(flattened_look_a_head_costs, old_costs)
                 )
                 optimal_mask = optimal_mask_flat.reshape(action_size, sr_batch_size)
 
