@@ -1,0 +1,3 @@
+base: rubikscube/resmlp
+encoder:
+  unit: cubie
