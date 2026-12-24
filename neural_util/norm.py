@@ -45,7 +45,7 @@ class DyTan(nn.Module):
 class BatchReNorm(nn.Module):
     use_running_average: Optional[bool] = None
     axis: int = -1
-    momentum: float = 0.99
+    momentum: float = 0.9
     epsilon: float = 0.001
     dtype: Optional[Any] = None
     param_dtype: Any = jnp.float32
