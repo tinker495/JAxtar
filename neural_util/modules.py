@@ -9,7 +9,10 @@ from jax.typing import DTypeLike
 from .dtypes import DTYPE, PARAM_DTYPE
 from .norm import BatchReNorm, DyTan
 
-DEFAULT_NORM_FN = partial(nn.BatchNorm, param_dtype=PARAM_DTYPE)
+# Use a 0.9 EMA decay (~10-minibatch window) rather than Flax's 0.99 (~100-minibatch lag)
+# so saved running statistics track moving weights closely under large minibatches.
+DEFAULT_BN_MOMENTUM = 0.9
+DEFAULT_NORM_FN = partial(nn.BatchNorm, momentum=DEFAULT_BN_MOMENTUM, param_dtype=PARAM_DTYPE)
 
 
 # Norm application helper to handle BatchNorm/BatchReNorm running stats.
@@ -24,9 +27,9 @@ def apply_norm(norm_fn, x, training):
 
 # Norm function registry for config-driven selection
 NORM_FN_REGISTRY = {
-    "batch": partial(nn.BatchNorm, param_dtype=PARAM_DTYPE),
+    "batch": DEFAULT_NORM_FN,
     "batch0999": partial(nn.BatchNorm, momentum=0.999, param_dtype=PARAM_DTYPE),
-    "batchrenorm": partial(BatchReNorm, param_dtype=PARAM_DTYPE),
+    "batchrenorm": partial(BatchReNorm, momentum=DEFAULT_BN_MOMENTUM, param_dtype=PARAM_DTYPE),
     "batchrenorm0999": partial(BatchReNorm, momentum=0.999, param_dtype=PARAM_DTYPE),
     "instance": partial(nn.InstanceNorm, param_dtype=PARAM_DTYPE),
     "layer": partial(nn.LayerNorm, param_dtype=PARAM_DTYPE),
