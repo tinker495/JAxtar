@@ -18,6 +18,7 @@ from neural_util.dtypes import DTYPE
 from neural_util.preprocessing import (
     lightsout_pre_process,
     pancake_pre_process,
+    rubikscube_cubie_one_hot,
     rubikscube_pre_process,
     rubikscube_random_pre_process,
     slidepuzzle_diff_pos,
@@ -62,8 +63,21 @@ def _rubikscube_classes(puzzle: Any) -> int:
 class RubiksCubeOneHotEncoder(_GoalEncoder):
     supported_puzzles: ClassVar[tuple[str, ...]] = ("RubiksCube",)
     kind: Literal["rubikscube_onehot"] = "rubikscube_onehot"
+    unit: Literal["sticker", "cubie"] = Field("sticker", exclude_if=lambda unit: unit == "sticker")
 
     def encode(self, puzzle, solve_config, current) -> chex.Array:
+        if self.unit == "cubie":
+            if (
+                not self.is_fixed
+                or puzzle.size != 3
+                or puzzle.metric != "QTM"
+                or not puzzle.color_embedding
+            ):
+                raise ValueError(
+                    "Cubie one-hot encoding requires a fixed-goal 3x3 QTM cube with color embedding"
+                )
+            return rubikscube_cubie_one_hot(current.faces_unpacked)
+
         def one_hot(faces: chex.Array) -> chex.Array:
             return jax.nn.one_hot(faces, num_classes=_rubikscube_classes(puzzle))
 
