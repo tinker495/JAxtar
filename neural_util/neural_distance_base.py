@@ -25,6 +25,7 @@ from neural_util.dtypes import DTYPE, INFERENCE_PARAM_DTYPE, PARAM_DTYPE
 from neural_util.hardware_specs import get_active_device, query_active_gpu_hardware_specs
 from neural_util.param_manager import (
     CheckpointTrainingMetadata,
+    align_inference_params_dtype,
     align_params_dtype,
     load_params_with_metadata,
     merge_params,
@@ -294,12 +295,7 @@ class NeuralDistanceBase:
                 **self.model_kwargs,
             )
             if INFERENCE_PARAM_DTYPE is not None:
-                # Downcast everything except the frozen 'aqt' collection: its int8
-                # qvalues must stay int8 and its scale dtypes drive dequant dtypes.
-                params = {
-                    col: (tree if col == "aqt" else align_params_dtype(tree, INFERENCE_PARAM_DTYPE))
-                    for col, tree in params.items()
-                }
+                params = align_inference_params_dtype(params, INFERENCE_PARAM_DTYPE)
             self.model.apply(
                 params,
                 self._sample_input(),
@@ -308,7 +304,7 @@ class NeuralDistanceBase:
             )
             self.params = params
         elif INFERENCE_PARAM_DTYPE is not None:
-            self.params = align_params_dtype(self.params, INFERENCE_PARAM_DTYPE)
+            self.params = align_inference_params_dtype(self.params, INFERENCE_PARAM_DTYPE)
         return self
 
     def display_metadata(self) -> dict[str, Any]:

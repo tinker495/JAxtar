@@ -22,7 +22,7 @@ from helpers.eval_accuracy import ModelAccuracyEvaluator
 from helpers.eval_reporter import EvalReporter
 from helpers.metrics import AccuracyReport
 from neural_util.dtypes import INFERENCE_PARAM_DTYPE
-from neural_util.param_manager import CheckpointTrainingMetadata, align_params_dtype
+from neural_util.param_manager import CheckpointTrainingMetadata, align_inference_params_dtype
 from train_util.optimizer import setup_optimizer
 from train_util.train_state import TrainStateExtended
 
@@ -201,10 +201,10 @@ def run_training_eval(
             eval_params: Any = None
             try:
                 if INFERENCE_PARAM_DTYPE is not None and orig_params is not None:
-                    # Align search-eval weights to INFERENCE_PARAM_DTYPE (bf16) to match
-                    # checkpoint serving while keeping saved checkpoints and training
-                    # master weights in fp32.
-                    eval_params = align_params_dtype(orig_params, INFERENCE_PARAM_DTYPE)
+                    # Align 2D+ body weights to INFERENCE_PARAM_DTYPE (bf16) to match
+                    # checkpoint serving (to_inference) while preserving batch_stats,
+                    # 1D parameters, and HEAD_DTYPE subtrees in fp32.
+                    eval_params = align_inference_params_dtype(orig_params, INFERENCE_PARAM_DTYPE)
                     ctx.search_model.params = eval_params
 
                 evaluator = SearchSweepEvaluator(

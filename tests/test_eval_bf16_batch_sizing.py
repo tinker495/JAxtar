@@ -14,6 +14,7 @@ import jax.numpy as jnp
 import numpy as np
 import pandas as pd
 import pytest
+from flax.core.frozen_dict import FrozenDict, freeze
 from puxle import RubiksCube, SlidePuzzle
 
 from cli.train_commands import train_session
@@ -50,7 +51,11 @@ from neural_util.neural_distance_base import (
     _SM_FLOOR_WAVES,
     _TPU_PREFERRED_EVAL_BATCH_SIZE,
 )
-from neural_util.param_manager import align_params_dtype, load_params_with_metadata
+from neural_util.param_manager import (
+    align_inference_params_dtype,
+    align_params_dtype,
+    load_params_with_metadata,
+)
 
 
 def _analytical_resmlp_fallback_cap(backbone: ResMLPSpec, effective_param_bytes: int) -> int:
@@ -650,13 +655,14 @@ def test_batch_switcher_halfstep_radices_monotonicity_and_divisibility() -> None
 
 
 # Author: tinker495.
-# Training evaluation must align search-sweep weights to INFERENCE_PARAM_DTYPE (bf16) so
-# in-training Eval/search matches checkpoint serving (to_inference), while enforcing all
-# three training invariants: (1) finalize_training checkpoints stay float32, (2) Stage 1
-# accuracy evaluation runs before the bf16 swap on float32 orig_params to avoid double-JIT
-# of ModelAccuracyEvaluator._predict, and (3) orig_params is unconditionally restored on
-# normal return and on exceptions (including align_params_dtype failure), with no-op guards
-# when INFERENCE_PARAM_DTYPE is None or orig_params is None.
+# Training evaluation must align 2D+ body weights to INFERENCE_PARAM_DTYPE (bf16) while
+# keeping batch_stats, 1D parameters, and HEAD_DTYPE subtrees in float32 so in-training
+# Eval/search matches checkpoint serving (to_inference) without bf16 epilogue/BN drift,
+# while enforcing all three training invariants: (1) finalize_training checkpoints stay
+# float32, (2) Stage 1 accuracy evaluation runs before the swap on float32 orig_params to
+# avoid double-JIT of ModelAccuracyEvaluator._predict, and (3) orig_params is unconditionally
+# restored on normal return and on exceptions (including align_inference_params_dtype
+# failure), with no-op guards when INFERENCE_PARAM_DTYPE is None or orig_params is None.
 def test_run_training_eval_aligns_search_params_and_restores_fp32(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -738,7 +744,7 @@ def test_run_training_eval_aligns_search_params_and_restores_fp32(
         monkeypatch.setattr(train_session, "print_config", lambda *args, **kwargs: None)
         monkeypatch.setattr(train_session, "SearchSweepEvaluator", _FakeSweepEvaluator)
 
-        # 1. Normal path: fp32 Stage 1 accuracy -> bf16 Stage 2 sweep -> fp32 restore -> report.
+        # 1. Normal path: fp32 Stage 1 accuracy -> selective bf16 Stage 2 sweep -> fp32 restore.
         run_training_eval(
             ctx=ctx,
             step=10,
@@ -750,15 +756,15 @@ def test_run_training_eval_aligns_search_params_and_restores_fp32(
             "batch_stats": {"float32"},
             "meta": {"int32"},
         }
-        expected_bf16_dtypes = {
-            "params": {"bfloat16"},
-            "batch_stats": {"bfloat16"},
+        expected_inference_dtypes = {
+            "params": {"bfloat16", "float32"},
+            "batch_stats": {"float32"},
             "meta": {"int32"},
         }
         assert [name for name, _, _ in events] == ["accuracy", "sweep_init", "sweep_run", "report"]
         assert events[0] == ("accuracy", True, expected_fp32_dtypes)
-        assert events[1] == ("sweep_init", False, expected_bf16_dtypes)
-        assert events[2] == ("sweep_run", False, expected_bf16_dtypes)
+        assert events[1] == ("sweep_init", False, expected_inference_dtypes)
+        assert events[2] == ("sweep_run", False, expected_inference_dtypes)
         assert events[3] == ("report", True, expected_fp32_dtypes)
         assert model.params is orig_params
         assert _collection_dtypes(orig_params) == expected_fp32_dtypes
@@ -780,11 +786,11 @@ def test_run_training_eval_aligns_search_params_and_restores_fp32(
         assert model.params is orig_params
         assert _collection_dtypes(model.params) == expected_fp32_dtypes
 
-        # 3. Exception in align_params_dtype() restores orig_params without UnboundLocalError.
+        # 3. Exception in align_inference_params_dtype() restores orig_params cleanly.
         with monkeypatch.context() as mp:
             mp.setattr(
                 train_session,
-                "align_params_dtype",
+                "align_inference_params_dtype",
                 lambda *_args, **_kwargs: (_ for _ in ()).throw(MemoryError("simulated oom")),
             )
             with pytest.raises(MemoryError, match="simulated oom"):
@@ -829,7 +835,7 @@ def test_run_training_eval_aligns_search_params_and_restores_fp32(
         ]
         assert model.params is None
 
-        # 6. finalize_training saves float32 checkpoint before bf16 search eval and restores fp32.
+        # 6. finalize_training saves float32 checkpoint before search eval and restores fp32.
         events.clear()
         fp32_final_params = NeuralHeuristic.from_blueprint(puzzle, bp).params
         model.params = fp32_final_params
@@ -862,15 +868,142 @@ def test_run_training_eval_aligns_search_params_and_restores_fp32(
         assert events[1] == (
             "sweep_init",
             False,
-            {"params": {"bfloat16"}, "batch_stats": {"bfloat16"}},
+            {"params": {"bfloat16", "float32"}, "batch_stats": {"float32"}},
         )
         assert events[2] == (
             "sweep_run",
             False,
-            {"params": {"bfloat16"}, "batch_stats": {"bfloat16"}},
+            {"params": {"bfloat16", "float32"}, "batch_stats": {"float32"}},
         )
         assert model.params is fp32_final_params
         assert _collection_dtypes(model.params) == {
             "params": {"float32"},
             "batch_stats": {"float32"},
         }
+
+
+# Author: tinker495.
+# Regression spec for #371: downcasting batch_stats, 1D biases/norm/activation leaves, or
+# HEAD_DTYPE subtrees (final_dense, tail_head_resblocks_*, logit_scale) to bfloat16 causes
+# XLA GEMM epilogue truncation before BatchNorm and BN/head precision loss. Verify that
+# align_inference_params_dtype / to_inference casts only 2D+ body kernels inside 'params'
+# across ResMLP (standard, tail_head_precision=1, hlg), ConvResModel, and FrozenDict/'aqt'
+# containers, and preserves float32 master-weight predictions.
+def test_align_inference_params_dtype_preserves_precision_and_matches_fp32() -> None:
+    with jax.default_device(jax.devices("cpu")[0]):
+        rc = RubiksCube()
+        sp = SlidePuzzle(size=3)
+
+        cases: list[tuple[str, Any, str, tuple[str, ...]]] = [
+            (
+                "resmlp_standard",
+                rc,
+                "rubikscube/resmlp-4m",
+                ("backbone.Res_N=1", "backbone.initial_dim=32", "backbone.hidden_dim=16"),
+            ),
+            (
+                "resmlp_tail_head",
+                rc,
+                "rubikscube/resmlp-4m",
+                (
+                    "backbone.Res_N=2",
+                    "backbone.initial_dim=32",
+                    "backbone.hidden_dim=16",
+                    "backbone.tail_head_precision=1",
+                ),
+            ),
+            (
+                "resmlp_hlg",
+                rc,
+                "rubikscube/resmlp-hlg",
+                ("backbone.Res_N=1", "backbone.initial_dim=32", "backbone.hidden_dim=16"),
+            ),
+            (
+                "conv_res",
+                sp,
+                "slidepuzzle/conv",
+                ("backbone.channels=8", "backbone.dense_dim=16"),
+            ),
+        ]
+
+        for label, puzzle, bp_name, overrides in cases:
+            bp = resolve_blueprint_for_puzzle(bp_name, overrides, puzzle)
+            model = NeuralHeuristic.from_blueprint(puzzle, bp)
+            leaves, treedef = jax.tree_util.tree_flatten_with_path(model.params)
+            keys = jax.random.split(jax.random.PRNGKey(371), len(leaves))
+            perturbed_leaves = []
+            for (path, leaf), key in zip(leaves, keys, strict=True):
+                path_keys = [e.key for e in path if isinstance(e, jax.tree_util.DictKey)]
+                if jnp.issubdtype(leaf.dtype, jnp.floating):
+                    val = leaf + jax.random.normal(key, leaf.shape, dtype=jnp.float32) * 0.5
+                    if path_keys and path_keys[0] == "batch_stats" and path_keys[-1] == "var":
+                        val = jnp.abs(val) + 0.05
+                    perturbed_leaves.append(val)
+                else:
+                    perturbed_leaves.append(leaf)
+            fp32_params = jax.tree_util.tree_unflatten(treedef, perturbed_leaves)
+
+            model.params = fp32_params
+            scs, sts = jax.vmap(lambda k: puzzle.get_inits(k))(
+                jax.random.split(jax.random.PRNGKey(7), 8)
+            )
+            xs = jax.vmap(model.pre_process)(scs, sts)
+            y_fp32 = np.asarray(model.model.apply(fp32_params, xs, training=False))
+
+            model.to_inference()
+            inf_params = model.params
+
+            saw_body_bf16 = False
+            for path, leaf in jax.tree_util.tree_leaves_with_path(inf_params):
+                path_keys = [e.key for e in path if isinstance(e, jax.tree_util.DictKey)]
+                in_head = any(
+                    isinstance(k, str)
+                    and (k in ("final_dense", "logit_scale") or k.startswith("tail_head_resblocks"))
+                    for k in path_keys[1:]
+                )
+                is_body_kernel = (
+                    bool(path_keys) and path_keys[0] == "params" and not in_head and leaf.ndim >= 2
+                )
+                if is_body_kernel:
+                    assert leaf.dtype == jnp.bfloat16, (label, path_keys, leaf.dtype)
+                    saw_body_bf16 = True
+                else:
+                    assert leaf.dtype == jnp.float32, (label, path_keys, leaf.dtype)
+            assert saw_body_bf16, label
+
+            y_inf = np.asarray(model.model.apply(inf_params, xs, training=False))
+            np.testing.assert_allclose(y_inf, y_fp32, atol=1e-5, rtol=0.0, err_msg=label)
+
+        # FrozenDict container and non-'params' collections ('aqt', 'batch_stats') stay intact.
+        frozen_vars = freeze(
+            {
+                "params": {
+                    "initial_mlp": {
+                        "Dense_0": {
+                            "kernel": jnp.ones((8, 8), dtype=jnp.float32),
+                            "bias": jnp.ones((8,), dtype=jnp.float32),
+                        }
+                    },
+                    "final_dense": {
+                        "kernel": jnp.ones((8, 1), dtype=jnp.float32),
+                        "bias": jnp.ones((1,), dtype=jnp.float32),
+                    },
+                },
+                "batch_stats": {"initial_mlp": {"BatchNorm_0": {"mean": jnp.ones((8,))}}},
+                "aqt": {
+                    "q": jnp.ones((8, 8), dtype=jnp.int8),
+                    "scale": jnp.ones((8, 8), dtype=jnp.float32),
+                },
+            }
+        )
+        aligned_frozen = align_inference_params_dtype(frozen_vars, jnp.bfloat16)
+        assert isinstance(aligned_frozen, FrozenDict)
+        assert aligned_frozen["params"]["initial_mlp"]["Dense_0"]["kernel"].dtype == jnp.bfloat16
+        assert aligned_frozen["params"]["initial_mlp"]["Dense_0"]["bias"].dtype == jnp.float32
+        assert aligned_frozen["params"]["final_dense"]["kernel"].dtype == jnp.float32
+        assert aligned_frozen["params"]["final_dense"]["bias"].dtype == jnp.float32
+        assert (
+            aligned_frozen["batch_stats"]["initial_mlp"]["BatchNorm_0"]["mean"].dtype == jnp.float32
+        )
+        assert aligned_frozen["aqt"]["q"].dtype == jnp.int8
+        assert aligned_frozen["aqt"]["scale"].dtype == jnp.float32
