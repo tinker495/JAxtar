@@ -5,9 +5,10 @@ DTYPE = jnp.bfloat16
 HEAD_DTYPE = jnp.float32
 # Default parameter dtype (aligned to DTYPE for efficiency)
 PARAM_DTYPE = jnp.float32
-# Parameter dtype used when loading a checkpoint for inference (search / eval /
-# benchmark via NeuralDistanceBase.load_model). The body matmuls already compute in
-# DTYPE (bfloat16) and Flax downcasts f32 kernels to it at every apply, so storing the
-# loaded params in bf16 does not change the body math but halves the parameter HBM
-# bandwidth those matmuls are bound by. Set to None to keep PARAM_DTYPE (f32) on load.
+# Parameter dtype used for 2D+ body matmul/conv kernels when serving a checkpoint
+# (to_inference / in-training search eval). Body matmuls already compute in DTYPE
+# (bfloat16), so storing their 2D+ kernels in bf16 halves parameter HBM bandwidth while
+# keeping batch_stats, 1D parameters (Dense/Conv biases, norm affine params, activation
+# params), and HEAD_DTYPE subtrees in fp32 to match float32 master weights and prevent
+# bf16 epilogue truncation before BatchNorm. Set to None to keep PARAM_DTYPE (f32).
 INFERENCE_PARAM_DTYPE = jnp.bfloat16

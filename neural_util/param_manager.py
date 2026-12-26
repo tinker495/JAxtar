@@ -9,10 +9,11 @@ from typing import Any, Dict, Tuple
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 from flax.core.frozen_dict import FrozenDict, freeze, unfreeze
 from flax.traverse_util import flatten_dict, unflatten_dict
 
-from neural_util.dtypes import PARAM_DTYPE
+from neural_util.dtypes import INFERENCE_PARAM_DTYPE, PARAM_DTYPE
 
 TRAINING_METADATA_FIELDS: tuple[str, ...] = (
     "training_stage",
@@ -293,3 +294,39 @@ def align_params_dtype(params: Any, target_dtype: Any = PARAM_DTYPE) -> Any:
         return x
 
     return jax.tree_util.tree_map(_cast_leaf, params)
+
+
+_HEAD_PRECISION_SUBTREES = frozenset({"final_dense", "logit_scale"})
+
+
+def align_inference_params_dtype(params: Any, target_dtype: Any = INFERENCE_PARAM_DTYPE) -> Any:
+    """Align 2D+ body weight tensors inside ``params`` to ``target_dtype`` for serving.
+
+    Non-``params`` collections (``batch_stats``, ``aqt``, metadata), 1D parameters
+    (Dense/Conv biases, normalization affine parameters, activation parameters,
+    ``logit_scale``), and ``HEAD_DTYPE`` subtrees (``final_dense``,
+    ``tail_head_resblocks_*``) remain in their stored precision so inference matches
+    float32 master weights while halving body matmul/conv weight HBM bandwidth.
+    """
+    if params is None or target_dtype is None:
+        return params
+
+    def _cast_leaf(path: tuple[Any, ...], x: Any) -> Any:
+        if not isinstance(x, (jax.Array, np.ndarray)):
+            return x
+        if x.dtype == target_dtype or not jnp.issubdtype(x.dtype, jnp.floating):
+            return x
+        if x.ndim < 2:
+            return x
+        keys = [entry.key for entry in path if isinstance(entry, jax.tree_util.DictKey)]
+        if not keys or keys[0] != "params":
+            return x
+        if any(
+            isinstance(key, str)
+            and (key in _HEAD_PRECISION_SUBTREES or key.startswith("tail_head_resblocks"))
+            for key in keys[1:]
+        ):
+            return x
+        return x.astype(target_dtype)
+
+    return jax.tree_util.tree_map_with_path(_cast_leaf, params)
