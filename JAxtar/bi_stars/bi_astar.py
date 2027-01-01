@@ -247,12 +247,14 @@ def _bi_astar_loop_builder(
         optimal_mask = jnp.less(flatten_nextcosts, search_result.get_cost(hash_idx))
         final_process_mask = jnp.logical_and(cheapest_uniques_mask, optimal_mask)
 
-        # Update cost and parent
+        # cheapest_uniques_mask selects at most one entry per hash index, so the
+        # masked scatter needs no first-true-wins resolution (unique_indices).
         search_result.cost, search_result.parent = xnp.update_on_condition(
             (search_result.cost, search_result.parent),
             hash_idx.index,
             final_process_mask,
             (flatten_nextcosts, flatten_parents),
+            unique_indices=True,
         )
 
         # A rediscovery can meet the opposite frontier at its stored g-value.
