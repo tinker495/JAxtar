@@ -5,9 +5,13 @@ These functions are used identically by both heuristic and qfunction implementat
 so they are centralized here to avoid code duplication.
 """
 
+from functools import cache
+
 import chex
 import jax
 import jax.numpy as jnp
+import numpy as np
+from puxle import RubiksCube
 
 from neural_util.dtypes import DTYPE
 
@@ -145,6 +149,48 @@ def rubikscube_face_one_hot(
         face_no_centers = remove_face_centers(flatten_face, puzzle_size)
         # Create a one-hot encoding of the flattened face without centre stickers
         return one_hot_fn(face_no_centers).flatten()
+
+
+@cache
+def _cubie_tables() -> tuple[np.ndarray, np.ndarray]:
+    """Derive the 3x3 QTM observation once from public tile-ID moves."""
+    with jax.ensure_compile_time_eval():
+        cube = RubiksCube(size=3, metric="QTM", color_embedding=False)
+        solved = cube.get_target_state()
+        neighbours, _ = cube.get_neighbours(cube.get_solve_config(), solved)
+        tiles = solved.faces_unpacked
+        colors = np.asarray(cube.convert_tile_to_color_embedding(tiles)).reshape(-1)
+        moved = np.asarray(neighbours.faces_unpacked != tiles).reshape(cube.action_size, -1)
+
+    # Stickers on the same piece move under exactly the same set of turns.
+    # Sort by solved colors to keep feature order independent of the face layout.
+    groups: dict[bytes, list[int]] = {}
+    for index, turns in enumerate(moved.T):
+        if turns.any():
+            groups.setdefault(turns.tobytes(), []).append(index)
+    pieces = [sorted(group, key=lambda i: int(colors[i])) for group in groups.values()]
+    pieces.sort(key=lambda piece: tuple(colors[piece]))
+    if sorted(map(len, pieces)) != [2] * 12 + [3] * 8:
+        raise ValueError("Expected 12 edges and 8 corners on a 3x3 QTM cube")
+
+    # At a fixed corner two ordered stickers determine the third by handedness.
+    # Edges enumerate the same 24 possible ordered color pairs as corners.
+    pairs = np.array([piece[:2] for piece in pieces], dtype=np.int32)
+    edges = np.array([piece for piece in pieces if len(piece) == 2])
+    first, second = colors[edges].T
+    adjacent = np.zeros((6, 6), dtype=bool)
+    adjacent[first, second] = adjacent[second, first] = True
+    codes = np.full((6, 6), 24, dtype=np.uint8)
+    codes[adjacent] = np.arange(24)
+    return pairs, codes
+
+
+def rubikscube_cubie_one_hot(faces: chex.Array) -> chex.Array:
+    """Encode each movable piece as one of 24 oriented cubies."""
+    pairs, codes = _cubie_tables()
+    first, second = faces.reshape(-1)[pairs].T
+    one_hot = jax.nn.one_hot(jnp.asarray(codes)[first, second], 24, dtype=DTYPE)
+    return 2 * one_hot.reshape(-1) - 1
 
 
 def rubikscube_pre_process(
